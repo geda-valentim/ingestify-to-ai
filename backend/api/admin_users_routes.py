@@ -114,10 +114,11 @@ class RemoteSpend(BaseModel):
 
 
 class RemoteSpendUpdate(BaseModel):
+    # Required, null included: a body without the field must not clear an override silently.
     remote_spend_limit_usd: Optional[Decimal] = Field(
-        None, max_digits=12, decimal_places=6,
+        ..., max_digits=12, decimal_places=6,
         description="Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. "
-                    "null: vale o `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto.",
+                    "Obrigatório: null volta ao `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto.",
     )
 
 

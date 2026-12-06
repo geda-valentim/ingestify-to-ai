@@ -16346,10 +16346,13 @@
               }
             ],
             "title": "Remote Spend Limit Usd",
-            "description": "Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. null: vale o `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto."
+            "description": "Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. Obrigatório: null volta ao `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto."
           }
         },
         "type": "object",
+        "required": [
+          "remote_spend_limit_usd"
+        ],
         "title": "RemoteSpendUpdate"
       },
       "RevisionCreate": {

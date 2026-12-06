@@ -407,3 +407,90 @@ def test_a_user_reads_only_their_own_spend(spend, client):
     other = _get(client, spend.op, "/auth/me/remote-spend").json()
     assert other["user_id"] == spend.op.id and other["committed_usd"] == 0.0
     assert other["features"][0]["remaining_usd"] == 5.0
+
+
+def test_a_body_without_the_field_clears_nothing(spend, client, db):
+    db.get(User, spend.alice.id).remote_spend_limit_usd = Decimal("0")
+    db.commit()
+    r = client.put(f"/admin/users/{spend.alice.id}/remote-spend", json={"remote_spend_limt_usd": None},
+                   headers={"x-test-user": spend.root.id, **JWT})
+    assert r.status_code == 422
+    db.expire_all()
+    assert db.get(User, spend.alice.id).remote_spend_limit_usd == Decimal("0")
+    assert db.query(AdminAudit).filter_by(action="user.set_remote_spend_limit").count() == 0
+
+
+# --- items without a user ---------------------------------------------------------------
+
+
+def test_an_item_without_a_user_has_no_per_user_cap(world, monkeypatch):
+    """As before the override existed: even a route limit of 0 charges no one"""
+    mode(monkeypatch, "enforce")
+    fake = add_remote(world)
+    world.set_route([fake], remote_allowed_for="all", user_period_limit_usd=Decimal("0"))
+    item = world.add_item(user=None, remote_allowed=True, media=10)
+    assert placed_on(world.tick())[item] == "fake_1"
+
+
+# --- schema: boot upgrade and alembic f6d10027b8e4 -------------------------------------
+
+
+def _old_users_table():
+    import sqlalchemy as sa
+    from sqlalchemy.pool import StaticPool
+
+    engine = sa.create_engine("sqlite://", poolclass=StaticPool)
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE users (id VARCHAR(36) PRIMARY KEY, email VARCHAR(255))"))
+        conn.execute(sa.text("INSERT INTO users (id, email) VALUES ('a', 'a@x.io')"))
+    return engine
+
+
+def _has_column(engine):
+    import sqlalchemy as sa
+    return "remote_spend_limit_usd" in {c["name"] for c in sa.inspect(engine).get_columns("users")}
+
+
+def test_boot_upgrade_adds_the_column_to_an_old_users_table():
+    import sqlalchemy as sa
+
+    from shared.database import _add_missing_columns
+
+    engine = _old_users_table()
+    _add_missing_columns(engine)
+    _add_missing_columns(engine)  # idempotent
+    assert _has_column(engine)
+    with engine.begin() as conn:
+        assert conn.execute(sa.text("SELECT remote_spend_limit_usd FROM users")).scalar() is None
+        conn.execute(sa.text("UPDATE users SET remote_spend_limit_usd = 2.5"))
+
+
+def test_migration_round_trip_from_an_old_users_table():
+    import importlib.util
+    from pathlib import Path
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = Path(__file__).resolve().parents[2] / "alembic" / "versions" / "f6d10027b8e4_users_remote_spend_limit.py"
+    spec = importlib.util.spec_from_file_location("rev_remote_spend", path)
+    revision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(revision)
+
+    def run(engine, fn):
+        with engine.begin() as conn:
+            with Operations.context(MigrationContext.configure(conn)):
+                getattr(revision, fn)()
+
+    engine = _old_users_table()
+    run(engine, "upgrade")
+    run(engine, "upgrade")  # idempotent
+    assert _has_column(engine)
+    run(engine, "downgrade")
+    assert not _has_column(engine)
+    with engine.connect() as conn:
+        assert conn.execute(sa.text("SELECT email FROM users")).scalar() == "a@x.io"
+    run(engine, "downgrade")  # nothing left to drop
+    run(engine, "upgrade")
+    assert _has_column(engine)

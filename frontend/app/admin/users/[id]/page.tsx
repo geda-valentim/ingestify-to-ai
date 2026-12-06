@@ -128,6 +128,12 @@ function SummaryCard({ user }: { user: AdminUserDetail }) {
   );
 }
 
+/** A date-only "YYYY-MM-DD" as dd/mm/yyyy, with no time zone shift (it is the engine's local day). */
+function formatDay(day: string): string {
+  const [y, m, d] = day.split("-");
+  return y && m && d ? `${d}/${m}/${y}` : day;
+}
+
 /**
  * Remote (paid) engine spend of the current budget period and the user's monthly
  * limit. The override replaces every route's per-user limit (empty: each route's
@@ -170,7 +176,7 @@ function RemoteSpendCard({ user }: { user: AdminUserDetail }) {
           <Cloud className="h-4 w-4" aria-hidden /> Gasto remoto
         </CardTitle>
         <CardDescription>
-          Período iniciado em {formatDate(spend.period_start)}, reinicia em {formatDate(spend.period_end)} (o da
+          Período iniciado em {formatDay(spend.period_start)}, reinicia em {formatDate(spend.period_end)} (o da
           engine remota).
           O teto vale também para administradores e não libera uso remoto.
         </CardDescription>

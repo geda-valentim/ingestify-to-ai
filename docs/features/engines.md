@@ -339,8 +339,10 @@ Admin: `GET`/`PUT /admin/users/{user_id}/remote-spend` (ver
 [monitoring-and-admin.md](monitoring-and-admin.md#usuários-platformusersread-platformusersupdate)) e a
 tela Admin → Usuários. O próprio usuário vê o seu gasto e teto em `GET /auth/me/remote-spend` (mesmo
 formato). A coluna entra pela revisão alembic `f6d10027b8e4` e também é criada no boot da `api`
-(`shared.database._add_missing_columns`); o `worker-dispatch` não faz esse ALTER, então a coluna
-precisa existir antes de ele subir com o código novo.
+(`shared.database._add_missing_columns`). Só a `api` faz esse ALTER, e todo processo com o código novo
+lê `users` com a coluna (o `worker-dispatch`, os `worker*`): aplique `alembic upgrade head` (ou suba a
+`api` nova) **antes** dos workers. O código antigo ignora a coluna, então aplicar a migração primeiro é
+seguro.
 
 ## O caminho de um item com rota
 

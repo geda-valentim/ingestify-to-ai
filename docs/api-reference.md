@@ -2910,7 +2910,7 @@ Content-Type: `application/json`. Esquema: [RemoteSpendUpdate](#model-remotespen
 
 | Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- |
-| `remote_spend_limit_usd` | não | number / string / null |  | Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. null: vale o `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto. |
+| `remote_spend_limit_usd` | sim | number / string / null |  | Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. Obrigatório: null volta ao `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto. |
 
 Respostas declaradas:
 
@@ -15392,7 +15392,7 @@ Esquema JSON completo:
 
 | Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- |
-| `remote_spend_limit_usd` | não | number / string / null |  | Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. null: vale o `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto. |
+| `remote_spend_limit_usd` | sim | number / string / null |  | Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. Obrigatório: null volta ao `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto. |
 
 Esquema JSON completo:
 
@@ -15413,10 +15413,13 @@ Esquema JSON completo:
         }
       ],
       "title": "Remote Spend Limit Usd",
-      "description": "Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. null: vale o `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto."
+      "description": "Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. Obrigatório: null volta ao `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto."
     }
   },
   "type": "object",
+  "required": [
+    "remote_spend_limit_usd"
+  ],
   "title": "RemoteSpendUpdate"
 }
 ```

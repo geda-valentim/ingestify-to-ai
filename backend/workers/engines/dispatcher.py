@@ -411,11 +411,12 @@ def _user_limit(tick: _Tick, db: Session, route, cand: JobDispatch) -> Optional[
     The item's user's remote spend limit on this route: users.remote_spend_limit_usd
     when set, else route.user_period_limit_usd (shared.engines.user_limits). The
     override is read at most once per user per tick (one primary-key read of one
-    column), like `_may_use_remote`. An item without a user has the route's limit.
+    column), like `_may_use_remote`. An item without a user has no per-user limit
+    (as before the override existed: there is no one to charge it to).
     """
     key = cand.user_id
     if not key:
-        return user_limits.effective_limit(None, route.user_period_limit_usd)
+        return None
     if key not in tick.spend_override:
         try:
             tick.spend_override[key] = user_limits.read_override(db, key)
