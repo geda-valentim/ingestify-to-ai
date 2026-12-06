@@ -275,7 +275,8 @@ gravado no submit, é só um filtro: o dispatcher decide de novo, uma vez por us
 antes de cada placement remoto. Uma revogação alcança o que já está na fila (páginas ainda não
 colocadas vão para o caminho local ou seguem `on_no_engine`, e a reserva de skip-starvation
 num motor remoto é descartada). **Mudança intencional (CA10):** `user_period_limit_usd` vale
-também em rotas `admins`, bootstrap incluído. O dispatcher (`worker-dispatch`) e o `worker`
+também em rotas `admins`, bootstrap incluído (assim como o teto do próprio usuário, ver
+[abaixo](#teto-de-gasto-remoto-por-usuário)). O dispatcher (`worker-dispatch`) e o `worker`
 decidem essa permissão: precisam de `ADMIN_USER_IDS` e `IAM_MODE` iguais aos da `api` (o
 `docker-compose.yml` repassa ambos). Divergências de shadow vindas do dispatcher saem com
 `route=dispatcher`, no máximo uma a cada 10 min por usuário. O custo por tick (CA11) é medido
@@ -307,6 +308,39 @@ $E set-capacity local vision --workers 1 --gpu-ref gpu0
 $E routes set vision --step local
 $E routes delete transcription      # 202: drena o backlog de volta ao caminho de hoje
 ```
+
+### Teto de gasto remoto por usuário
+
+O teto por usuário é `users.remote_spend_limit_usd` quando definido, senão o
+`user_period_limit_usd` da rota:
+
+| `users.remote_spend_limit_usd` | Teto efetivo do usuário |
+|---|---|
+| `NULL` (padrão) | o `user_period_limit_usd` de cada rota (comportamento anterior; `NULL` na rota = sem teto por usuário) |
+| valor > 0 | esse valor, em **todas** as funcionalidades, no lugar do teto da rota (vale também numa rota sem teto) |
+| `0` | o usuário nunca roda remoto: o motor remoto fica inelegível (recusa `user_cap`, antes de `full`/`blocked`), o item vai para um passo local ou segue `on_no_engine` (`hold` espera; `fail` falha com `budget_exhausted`) |
+
+- **Por usuário, não por funcionalidade:** o dispatcher compara o teto com
+  `budget.user_committed`, que soma o liquidado + reservado do usuário em todas as funcionalidades e
+  motores do período. Um teto por funcionalidade seria comparado com uma soma de todas.
+- **Período:** é o do motor remoto (`period_anchor_day` e `period_tz`, mensal), não o mês civil fixo.
+  Com corte no dia 1, é o mês do calendário no fuso do motor. O dispatcher compara as linhas do ledger
+  do usuário cujo `period_start` é o período atual do motor onde vai colocar o item.
+- **Não concede uso remoto:** `remote_allowed_for` e `engines.remote.use` continuam decidindo quem pode
+  ir para a nuvem; o teto só limita o dinheiro e vale também para admins e bootstrap (CA10).
+- **Custo no dispatcher:** o valor é lido uma vez por usuário por tick (uma leitura por chave primária,
+  guardada em `_Tick.spend_override`), antes do lock da linha do motor. Se a leitura falhar, o
+  dispatcher assume 0 (nada remoto para esse usuário naquele tick) e registra um aviso.
+- Um item com teto 0 não acumula skips nem segura a reserva de skip-starvation de um motor remoto.
+- `vision` (colocado na hora pela API, `place_now`) não lê teto: nenhum motor remoto é elegível ali e a
+  reserva custa 0.
+
+Admin: `GET`/`PUT /admin/users/{user_id}/remote-spend` (ver
+[monitoring-and-admin.md](monitoring-and-admin.md#usuários-platformusersread-platformusersupdate)) e a
+tela Admin → Usuários. O próprio usuário vê o seu gasto e teto em `GET /auth/me/remote-spend` (mesmo
+formato). A coluna entra pela revisão alembic `f6d10027b8e4` e também é criada no boot da `api`
+(`shared.database._add_missing_columns`); o `worker-dispatch` não faz esse ALTER, então a coluna
+precisa existir antes de ele subir com o código novo.
 
 ## O caminho de um item com rota
 
@@ -530,6 +564,7 @@ ecoam valores de credenciais.
 | `GET /admin/engines/{id}/benchmarks?feature=` | benchmarks e velocidade aprendida |
 | `GET /admin/routing` · `PUT` · `DELETE /admin/routing/{feature}` | rotas e backlog por feature |
 | `GET /admin/engines/status` | lease, em voo/capacidade por motor e feature, vivos × configurados, backlog |
+| `GET` · `PUT /admin/users/{user_id}/remote-spend` | gasto remoto do usuário no período e o teto dele (ver [Teto de gasto remoto por usuário](#teto-de-gasto-remoto-por-usuário)); `platform.users.read` / `platform.users.update` |
 
 A UI fica em `/admin/engines`, `/admin/gpus`, `/admin/routing` e `/admin/status`.
 O item Compute e suas abas respeitam as permissões do usuário. Os comandos Docker

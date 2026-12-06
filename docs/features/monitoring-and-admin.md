@@ -60,22 +60,27 @@ estas rotas. As rotas de monitoramento abaixo não têm UI no frontend; as de us
 curl -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:8000/admin/stats
 ```
 
-### Usuários (`platform.users.read`)
+### Usuários (`platform.users.read`, `platform.users.update`)
 
-Visão só de leitura de todos os usuários. `platform.users.read` é concedida só pelo papel
+Visão de todos os usuários. `platform.users.read` é concedida só pelo papel
 `platform_admin` (e, portanto, ao admin de bootstrap e ao root); o `platform_auditor` e o
-`platform_operator` não a têm, porque a resposta traz e-mails e as API keys de todos.
+`platform_operator` não a têm, porque a resposta traz e-mails e as API keys de todos. A única
+escrita é o teto mensal de gasto remoto do usuário, com `platform.users.update` (também só do
+`platform_admin`) e sessão de login (JWT; API key ⇒ `403 LOGIN_SESSION_REQUIRED`).
 
 | Método e caminho | O que faz |
 |---|---|
 | `GET /admin/users?q=&sort=&order=&limit=50&offset=0` | Todos os usuários (ativos e inativos) com o resumo de uso: jobs por status, bytes enviados, páginas, último job, chaves utilizáveis (ativas e não expiradas), projetos e último uso de chave. `q` filtra por e-mail ou username; `sort` = `created_at`, `last_job_at` (padrão), `jobs_total` ou `bytes_uploaded`; quem não tem o campo vai para o fim. `orphan_jobs` conta jobs cujo dono foi apagado. |
-| `GET /admin/users/{user_id}` | O resumo mais as API keys (metadados; nunca o segredo nem o hash), os projetos com pastas e jobs, o uso por tipo de fonte e nos últimos 30 dias, e os bindings de IAM ativos. `404 USER_NOT_FOUND`. |
+| `GET /admin/users/{user_id}` | O resumo mais as API keys (metadados; nunca o segredo nem o hash), os projetos com pastas e jobs, o uso por tipo de fonte e nos últimos 30 dias, os bindings de IAM ativos e `remote_spend` (abaixo). `404 USER_NOT_FOUND`. |
+| `GET /admin/users/{user_id}/remote-spend` | Gasto do usuário em engines remotas no período atual e o teto efetivo por funcionalidade (ver [Teto de gasto remoto por usuário](engines.md#teto-de-gasto-remoto-por-usuário)). `404 USER_NOT_FOUND`. |
+| `PUT /admin/users/{user_id}/remote-spend` | `{"remote_spend_limit_usd": <número ≥ 0 \| null>}`: define ou limpa o teto do usuário (`platform.users.update` + JWT). Cada chamada grava `admin_audit` (`action=user.set_remote_spend_limit`, `target_type=user`, `before`/`after`). Valor negativo ⇒ `422 INVALID_REMOTE_SPEND_LIMIT`. |
 
 O uso conta só jobs `MAIN`, os mesmos que o usuário vê em `GET /jobs`, e `jobs_by_status` usa os
 nomes de status da API (`queued`, `processing`, `completed`, `failed`, `partial`, `cancelled`). Com `q`,
 `orphan_jobs` vale 0. Bindings de engines só aparecem no detalhe para uma sessão de login com autoridade
-de engines, e só os que a decisão 0009 mantém ativos, como em `GET /admin/iam/bindings`. Nenhuma das duas
-rotas grava nada.
+de engines, e só os que a decisão 0009 mantém ativos, como em `GET /admin/iam/bindings`. As leituras não
+gravam nada. A lista também traz `remote_spend_usd` (liquidado + reservado no período) e
+`remote_spend_limit_usd` (o teto do usuário; `null` = vale o de cada rota), numa consulta agrupada a mais.
 
 ## Tarefas periódicas
 

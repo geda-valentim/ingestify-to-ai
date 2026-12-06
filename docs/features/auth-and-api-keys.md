@@ -32,6 +32,7 @@ Endpoints públicos: `GET /`, `GET /health`, `POST /auth/register`, `POST /auth/
 | `POST /auth/login` | **form-urlencoded** `username` (username **ou** e-mail), `password` | `{access_token, token_type: "bearer"}` |
 | `POST /auth/refresh` | header `Authorization: Bearer <jwt ainda válido>` | Novo JWT com validade renovada. API key não é aceita. |
 | `GET /auth/me` | JWT ou API key | O usuário autenticado. |
+| `GET /auth/me/remote-spend` | JWT ou API key | O gasto do próprio usuário em engines remotas no período atual e o teto que vale para ele por funcionalidade ([detalhes](engines.md#teto-de-gasto-remoto-por-usuário)). |
 
 ```bash
 curl -X POST http://localhost:8000/auth/register -H "Content-Type: application/json" \
