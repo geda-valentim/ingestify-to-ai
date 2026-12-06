@@ -2,6 +2,86 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: diretório de usuários, teto de gasto remoto por usuário e vídeo sem áudio (API 1.16.0)
+
+**Por que é minor:** há endpoints novos, campos opcionais novos, duas permissões novas e
+códigos de erro novos que o cliente pode tratar. Nenhum campo ou endpoint existente é
+removido. Uma falha de transcrição troca a mensagem genérica por um `code` (abaixo, com a
+migração).
+
+**Novo**
+- **Diretório de usuários (#139):** `GET /admin/users` lista todos os usuários com um resumo
+  de uso: jobs por status, bytes enviados, páginas, último job, API keys utilizáveis e
+  projetos. Tem busca, ordenação e paginação. `GET /admin/users/{user_id}` traz o detalhe:
+  metadados das keys (nunca o segredo), projetos, uso por origem e nos últimos 30 dias, e
+  vínculos IAM. Permissão nova `platform.users.read`, só do `platform_admin`. A seção
+  **Usuários** aparece no admin do front. É só leitura e não grava auditoria.
+- **Teto de gasto remoto por usuário (#141, spec 0003):** cada usuário pode ter um teto
+  próprio de gasto mensal em engines remotas (Modal), no lugar do `user_period_limit_usd`
+  da rota:
+  - vazio (`null`): vale o teto da rota, como antes;
+  - um valor: substitui o teto da rota para esse usuário, também numa rota sem teto;
+  - `0`: o usuário nunca roda remoto; o item vai para um passo local ou segue
+    `on_no_engine`.
+  
+  O teto soma todas as funcionalidades e vale também para admins. O "mês" é o período de
+  orçamento da engine (`period_anchor_day` no `period_tz`); com dia 1, é o mês do
+  calendário. O teto nunca dá acesso remoto a quem não tem. Endpoints:
+  - `GET /admin/users/{user_id}/remote-spend` (`platform.users.read`): teto próprio,
+    período, gasto liquidado, reservado e comprometido, e o teto efetivo por rota remota;
+  - `PUT /admin/users/{user_id}/remote-spend`: permissão nova `platform.users.update`
+    (só `platform_admin`) e sessão de login. Corpo `{"remote_spend_limit_usd": número|null}`,
+    com o campo obrigatório. Cada mudança grava `AdminAudit`
+    (`user.set_remote_spend_limit`);
+  - `GET /auth/me/remote-spend`: o próprio usuário vê o gasto e o teto dele;
+  - `GET /admin/users` ganha `remote_spend_usd` e `remote_spend_limit_usd`; o detalhe ganha
+    `remote_spend`;
+  - código novo `INVALID_REMOTE_SPEND_LIMIT` (422).
+  
+  No admin, a lista de usuários ganha a coluna "Remoto (mês)" e a página do usuário, um
+  card para ver e editar o teto.
+
+**Mudança de comportamento: arquivo sem faixa de áudio (#142)**
+- Um vídeo sem som (sem faixa de áudio) quebrava o decodificador com
+  `Failed to transcribe audio: tuple index out of range`. O job era tentado 3 vezes e
+  falhava com essa mensagem. Agora ele falha **uma vez, sem novas tentativas**, com o
+  código `AUDIO_STREAM_MISSING` e a mensagem do catálogo ("O arquivo não tem faixa de
+  áudio…"). Vale no faster-whisper local, no WhisperX e no Modal.
+- **Migração:** quem procurava `tuple index out of range` no `error` deve ler o código
+  `AUDIO_STREAM_MISSING`. Assim como as outras recusas de áudio, ele aparece no caminho
+  roteado (fila de engines) e no texto do catálogo.
+
+**Correções**
+- **Agente do host (#134, spec 0007):** quando uma chamada do agente à API falhava, a
+  operação terminava com a mensagem do Python (`HTTP Error 403: Forbidden`) e perdia o
+  `code` da recusa. Agora a operação registra o `detail.code` da API (`ACCESS_REVOKED`,
+  `HOST_AGENT_NOT_READY`…), `HTTP_<status>` quando não há código, ou o nome da exceção.
+- **Admissão sem perfil na engine local (#135, spec 0007):** uma funcionalidade sem perfil
+  de execução pegava ticket em todas as linhas da engine. Assim, uma conversão de documento
+  segurava a chave do serviço de transcrição e travava a drenagem dele. Agora ela pega só
+  os serviços da própria funcionalidade. Na colocação, o lock de uma operação automática de
+  **outra** funcionalidade não bloqueia mais.
+- **Overlay do túnel (#140):** `docker-compose.tunnel.yml` e `deploy/cloudflare/` passam a
+  ser versionados. O Caddy confia só em `CF-Connecting-IP`; antes, um cliente local podia
+  forjar o IP usado no rate limit e na auditoria. `TUNNEL_HOSTNAME` passa a ser
+  obrigatório. O `.gitignore` cobre os backups `.env.*`.
+
+**Rollout**
+- **Migration (#141):** rode `alembic upgrade head` (revisão `f6d10027b8e4`, coluna
+  `users.remote_spend_limit_usd`) **antes** de reiniciar os workers. A API nova também
+  cria a coluna no boot. O código antigo ignora a coluna, então migrar primeiro é seguro.
+- **Imagens:** API, workers e frontend precisam de rebuild. O frontend tem páginas novas e
+  o OpenAPI embutido mudou.
+- **Modal: precisa de redeploy (#142).** `whisper_core.py`, `whisperx_core.py` e
+  `modal_apps/runner.py` fazem parte do fingerprint. Depois do deploy, toda engine Modal
+  aparece como `needs_redeploy`, e a rota de transcrição deixa de usá-la até o redeploy.
+  Faça a operação `deploy` do controle de engines em cada conta (`modal_1`…`modal_4`) e
+  confira que `remote_problems` volta vazio.
+- **Agente do host (#134):** depois do deploy,
+  `systemctl restart ingestify-engine-host-agent`.
+- **Túnel (#140):** defina `TUNNEL_HOSTNAME` no `.env` antes de subir o overlay. O
+  `ingestify-tunnel-proxy` lê o Caddyfile novo no próximo restart.
+
 ## 2026-10: códigos próprios nas recusas do controle de engines e opt-in do desligamento por ociosidade (API 1.15.0)
 
 **Por que é minor:** há códigos de erro novos que o cliente pode tratar e um campo opcional
