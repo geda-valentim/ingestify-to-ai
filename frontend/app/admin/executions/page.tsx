@@ -141,6 +141,12 @@ export default function ExecutionsPage() {
           ) : (
             <>
               {query.error ? <UsersError error={query.error} what="os dados atualizados" /> : null}
+              {query.data!.truncated && (
+                <p className="text-sm text-muted-foreground">
+                  Mostrando os {query.data!.max_groups} grupos com mais tentativas. Containers remotos duram minutos:
+                  use um período menor ou agrupe por engine para ver tudo.
+                </p>
+              )}
               <StatsTable rows={query.data!.rows} groupBy={query.data!.group_by} />
               <p className="text-xs text-muted-foreground">
                 <strong>Medido</strong>: local, do início ao fim no worker (arquivo, modelo e saídas); remoto, do

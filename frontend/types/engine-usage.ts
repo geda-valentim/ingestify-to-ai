@@ -39,6 +39,9 @@ export interface UsageStats {
   feature: Feature | null;
   group_by: UsageGroupBy;
   rows: UsageStatsRow[];
+  /** More groups than `max_groups` exist: `rows` keeps those with the most attempts. */
+  truncated: boolean;
+  max_groups: number;
 }
 
 export interface UsageAttempt {

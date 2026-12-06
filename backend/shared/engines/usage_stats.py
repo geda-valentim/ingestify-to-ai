@@ -27,7 +27,7 @@ Only routed work is in the ledger: today's direct path (no route) is not counted
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, case, func, null, or_
+from sqlalchemy import and_, case, func, null, or_, true, tuple_
 from sqlalchemy.orm import Session
 
 from shared.models import Engine, EngineUsage, JobDispatch
@@ -37,6 +37,7 @@ GROUP_BY = ("engine", "worker")
 OPEN = ("reserved", "spawning", "running")
 FAILED = ("failed", "lost")
 MAX_JOB_ATTEMPTS = 200
+MAX_GROUPS = 200  # rows of one answer: the groups with the most attempts; `truncated` says more exist
 
 
 def _worker_key():
@@ -69,7 +70,8 @@ def _rows(db: Session, *, feature: Optional[str], since: datetime, by_worker: bo
     query = (db.query(
                 Engine.id.label("engine_id"), Engine.slug.label("slug"), Engine.display_name.label("name"),
                 Engine.adapter_type.label("adapter"),
-                (_worker_key() if by_worker else null()).label("worker"),
+                # '' rather than NULL: a group key that compares equal (IN, joins) in every query
+                (func.coalesce(_worker_key(), "") if by_worker else null()).label("worker"),
                 EngineUsage.id.label("id"), EngineUsage.status.label("status"),
                 EngineUsage.outcome.label("outcome"), EngineUsage.error_code.label("error_code"),
                 case((ok, 1), else_=0).label("ok"),
@@ -141,13 +143,21 @@ def stats(db: Session, *, period: str = "24h", feature: Optional[str] = None, gr
         func.sum(when(timed, a.c.media)), func.sum(when(timed, a.c.measured)),
         func.sum(when(timed_exec, a.c.media)), func.sum(when(timed_exec, executed)),
         func.sum(when(settled, a.c.usd)), func.max(a.c.created_at),
-    ).group_by(*group).all()
+    ).group_by(*group).order_by(func.count(a.c.id).desc(), a.c.engine_id).limit(MAX_GROUPS + 1).all()
+    # A Modal container lives minutes: per worker, a long period has thousands of them
+    truncated = len(rows) > MAX_GROUPS
+    rows = rows[:MAX_GROUPS]
+
+    error_group = [a.c.engine_id] + ([a.c.worker] if by_worker else [])
+    kept = true()
+    if truncated:
+        kept = (tuple_(a.c.engine_id, a.c.worker).in_([(r[0], r[4]) for r in rows]) if by_worker
+                else a.c.engine_id.in_([r[0] for r in rows]))
 
     # 2: failures per error code
-    error_group = [a.c.engine_id] + ([a.c.worker] if by_worker else [])
     errors: Dict[Tuple, Dict[str, int]] = {}
     for row in (db.query(*error_group, a.c.error_code, func.count(a.c.id))
-                .filter(settled, a.c.outcome.in_(FAILED)).group_by(*error_group, a.c.error_code).all()):
+                .filter(settled, a.c.outcome.in_(FAILED), kept).group_by(*error_group, a.c.error_code).all()):
         engine_id, label = row[0], (row[1] if by_worker else None)
         code, n = row[-2], row[-1]
         errors.setdefault(key_of(engine_id, label), {})[code or "UNKNOWN"] = int(n)
@@ -157,7 +167,7 @@ def stats(db: Session, *, period: str = "24h", feature: Optional[str] = None, gr
         a.c.engine_id, a.c.worker, a.c.measured,
         func.row_number().over(partition_by=error_group, order_by=(a.c.measured, a.c.id)).label("rn"),
         func.count(a.c.id).over(partition_by=error_group).label("n"),
-    ).filter(ok, a.c.measured.isnot(None)).subquery("ranked"))
+    ).filter(ok, a.c.measured.isnot(None), kept).subquery("ranked"))
     percentiles: Dict[Tuple, Dict[str, float]] = {}
     for engine_id, label, seconds, rn, n in db.query(
             ranked.c.engine_id, ranked.c.worker, ranked.c.measured, ranked.c.rn, ranked.c.n).filter(
@@ -178,7 +188,7 @@ def stats(db: Session, *, period: str = "24h", feature: Optional[str] = None, gr
             "engine": slug,
             "engine_name": name,
             "adapter_type": adapter,
-            "worker": label,
+            "worker": label or None,
             "attempts": int(attempts or 0),
             "succeeded": int(succeeded or 0),
             "failed": int(failed or 0),
@@ -199,7 +209,7 @@ def stats(db: Session, *, period: str = "24h", feature: Optional[str] = None, gr
         })
     out.sort(key=lambda r: (r["adapter_type"] != "local", r["engine"], r["worker"] or ""))
     return {"period": period, "since": since.isoformat(), "until": now.isoformat(), "feature": feature,
-            "group_by": group_by, "rows": out}
+            "group_by": group_by, "rows": out, "truncated": truncated, "max_groups": MAX_GROUPS}
 
 
 def _as_datetime(value):

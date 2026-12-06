@@ -608,6 +608,8 @@ velocidade (segundos de mídia por segundo). Em 2026-12-06 a GPU local transcrev
 o tempo real (média de 2 s por item de ~59 s), e o Modal ~7× medido e ~15–20× executado.
 Falhas mostram o `error_code` (`LOST` para uma tentativa cujo worker parou de bater o
 heartbeat). p50 e p95 são por posto mais próximo, só das tentativas com sucesso.
+Cada container Modal vive minutos, então o agrupamento por worker num período longo tem
+milhares de grupos: a resposta traz os 200 com mais tentativas e `truncated: true`.
 
 Na mesma tela, **Tentativas de um job** aceita o id de um job (ou de uma página) e lista
 cada tentativa com motor, worker, espera (reserva → início), tempos, mídia, custo e erro.

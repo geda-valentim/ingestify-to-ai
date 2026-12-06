@@ -170,6 +170,31 @@ def test_stats_run_a_fixed_number_of_queries(db):
         event.remove(db.get_bind(), "before_cursor_execute", listener)
 
 
+def test_stats_keep_the_busiest_groups_and_say_so(db, monkeypatch):
+    _engines(db)
+    monkeypatch.setattr(usage_stats, "MAX_GROUPS", 2)
+    for worker, attempts in (("w@quiet", 1), ("w@busy", 4), ("w@mid", 2)):
+        for n in range(attempts):
+            _usage(db, measured=1.0 + n, media=10.0, container_id=worker)
+    _usage(db, "eng-m1", outcome="failed", error_code="TIMEOUT", holder="remote:1:9")  # worker '' -> None
+    _usage(db, "eng-m1", outcome="failed", error_code="TIMEOUT", holder="remote:1:9")
+    _usage(db, "eng-m1", outcome="failed", error_code="INTERNAL", holder="remote:1:9")
+    statements = []
+    listener = lambda *a, **k: statements.append(a[2])  # noqa: E731
+    event.listen(db.get_bind(), "before_cursor_execute", listener)
+    try:
+        out = usage_stats.stats(db, group_by="worker", now=NOW)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", listener)
+    assert len(statements) == 3
+    assert out["truncated"] is True and out["max_groups"] == 2
+    assert [(r["engine"], r["worker"], r["attempts"]) for r in out["rows"]] == \
+        [("local", "w@busy", 4), ("modal_1", None, 3)]
+    assert out["rows"][1]["failed_by_code"] == {"TIMEOUT": 2, "INTERNAL": 1}
+    assert out["rows"][0]["p95_measured_seconds"] == 4.0
+    assert usage_stats.stats(db, group_by="engine", now=NOW)["truncated"] is False
+
+
 def test_stats_reject_an_unknown_period_or_grouping(db):
     with pytest.raises(ValueError):
         usage_stats.stats(db, period="1y")
