@@ -174,6 +174,37 @@
         "x-access": "user"
       }
     },
+    "/auth/me/remote-spend": {
+      "get": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Meu gasto remoto no período",
+        "description": "O gasto do próprio usuário em engines remotas (pagas) no período de orçamento atual e o teto que vale\npara ele em cada funcionalidade com engine remota. Mesmo formato de\n`GET /admin/users/{user_id}/remote-spend`; só lê os dados de quem chama.\n\n- `committed_usd` = `settled_usd` (liquidado) + `reserved_usd` (reservado em andamento): é o valor\n  comparado com o teto antes de cada execução remota.\n- `features[].limit_usd`: o teto efetivo (`override_usd` definido por um admin, senão o\n  `user_period_limit_usd` da rota; `null` = sem teto por usuário; `0` = não roda remoto).\n- O período é o da engine remota (dia de corte e fuso dela); com corte no dia 1, o mês do calendário.",
+        "operationId": "get_my_remote_spend_auth_me_remote_spend_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteSpend"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "x-access": "user"
+      }
+    },
     "/api-keys/": {
       "get": {
         "tags": [
@@ -940,6 +971,115 @@
           }
         },
         "x-access": "admin"
+      }
+    },
+    "/admin/users/{user_id}/remote-spend": {
+      "get": {
+        "tags": [
+          "Admin - Users"
+        ],
+        "summary": "Gasto remoto do usuário no período",
+        "description": "Gasto do usuário em engines remotas (pagas) no período de orçamento atual: liquidado (`settled_usd`),\nreservado em andamento (`reserved_usd`) e a soma (`committed_usd`), que é o valor que o dispatcher compara\ncom o teto. `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este\nusuário (o `override_usd` quando definido, senão o da rota) e quanto ainda cabe. O período é o da engine\nremota (dia de corte e fuso dela; com corte no dia 1, o mês do calendário).",
+        "operationId": "get_user_remote_spend_admin_users__user_id__remote_spend_get",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteSpend"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-access": "admin"
+      },
+      "put": {
+        "tags": [
+          "Admin - Users"
+        ],
+        "summary": "Definir teto mensal de gasto remoto do usuário",
+        "description": "Substitui, para este usuário e em todas as funcionalidades, o `user_period_limit_usd` das rotas.\n`null` volta ao teto de cada rota; `0` impede o usuário de rodar em engines remotas (o item roda local\nou espera/falha conforme `on_no_engine`). Não concede uso remoto: `remote_allowed_for` e\n`engines.remote.use` continuam decidindo quem pode ir para a nuvem, e o teto vale também para admins.\nExige sessão de login (JWT) e fica na auditoria (`user.set_remote_spend_limit`).",
+        "operationId": "put_user_remote_spend_admin_users__user_id__remote_spend_put",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteSpendUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteSpend"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-access": "admin-session"
       }
     },
     "/images/faces/capabilities": {
@@ -8007,6 +8147,25 @@
             ],
             "title": "Last Api Key Used At"
           },
+          "remote_spend_usd": {
+            "type": "number",
+            "title": "Remote Spend Usd",
+            "default": 0
+          },
+          "remote_spend_limit_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote Spend Limit Usd"
+          },
+          "remote_spend": {
+            "$ref": "#/components/schemas/RemoteSpend"
+          },
           "api_keys": {
             "items": {
               "$ref": "#/components/schemas/AdminUserApiKey"
@@ -8047,6 +8206,7 @@
           "jobs_by_status",
           "bytes_uploaded",
           "pages_total",
+          "remote_spend",
           "api_keys",
           "projects",
           "usage",
@@ -8232,6 +8392,22 @@
               }
             ],
             "title": "Last Api Key Used At"
+          },
+          "remote_spend_usd": {
+            "type": "number",
+            "title": "Remote Spend Usd",
+            "default": 0
+          },
+          "remote_spend_limit_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote Spend Limit Usd"
           }
         },
         "type": "object",
@@ -16040,6 +16216,145 @@
         ],
         "title": "Publish"
       },
+      "RemoteSpend": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "override_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Override Usd"
+          },
+          "period_start": {
+            "type": "string",
+            "title": "Period Start"
+          },
+          "period_end": {
+            "type": "string",
+            "title": "Period End"
+          },
+          "settled_usd": {
+            "type": "number",
+            "title": "Settled Usd"
+          },
+          "reserved_usd": {
+            "type": "number",
+            "title": "Reserved Usd"
+          },
+          "committed_usd": {
+            "type": "number",
+            "title": "Committed Usd"
+          },
+          "features": {
+            "items": {
+              "$ref": "#/components/schemas/RemoteSpendFeature"
+            },
+            "type": "array",
+            "title": "Features"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "period_start",
+          "period_end",
+          "settled_usd",
+          "reserved_usd",
+          "committed_usd",
+          "features"
+        ],
+        "title": "RemoteSpend",
+        "description": "Remote (paid) engine spend of one user in the current budget period and the limit\nof each route with a remote engine. `override_usd` replaces every route's\n`user_period_limit_usd` for this user when set (0: never remote)."
+      },
+      "RemoteSpendFeature": {
+        "properties": {
+          "feature": {
+            "type": "string",
+            "title": "Feature"
+          },
+          "route_limit_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Limit Usd"
+          },
+          "limit_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Usd"
+          },
+          "limit_source": {
+            "type": "string",
+            "enum": [
+              "user",
+              "route",
+              "none"
+            ],
+            "title": "Limit Source"
+          },
+          "remaining_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Usd"
+          }
+        },
+        "type": "object",
+        "required": [
+          "feature",
+          "limit_source"
+        ],
+        "title": "RemoteSpendFeature"
+      },
+      "RemoteSpendUpdate": {
+        "properties": {
+          "remote_spend_limit_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote Spend Limit Usd",
+            "description": "Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. Obrigatório: null volta ao `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto."
+          }
+        },
+        "type": "object",
+        "required": [
+          "remote_spend_limit_usd"
+        ],
+        "title": "RemoteSpendUpdate"
+      },
       "RevisionCreate": {
         "properties": {
           "settings": {
@@ -17454,7 +17769,7 @@
     },
     {
       "name": "Admin - Users",
-      "description": "Visão dos usuários para o administrador da plataforma (`platform.users.read`): uso, projetos, API keys e bindings de cada um. Só leitura."
+      "description": "Visão dos usuários para o administrador da plataforma (`platform.users.read`): uso, gasto remoto do período, projetos, API keys e bindings de cada um. A única escrita é o teto mensal de gasto remoto do usuário (`platform.users.update`, auditada)."
     },
     {
       "name": "Admin - Engines",

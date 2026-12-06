@@ -59,6 +59,13 @@ ADMIN_CATALOG = {
         {"en": "User {user_id} not found.", "pt": "Usuário {user_id} não encontrado."},
         [],
     ),
+    "INVALID_REMOTE_SPEND_LIMIT": (
+        {
+            "en": "The remote spend limit must be empty (use the route's limit) or a value of 0 or more.",
+            "pt": "O teto de gasto remoto deve ficar vazio (vale o teto da rota) ou ser um valor maior ou igual a 0.",
+        },
+        ["fix_input"],
+    ),
     "BROKER_MESSAGE_NOT_ORPHANED": (
         {
             "en": "The latest monitoring check did not flag this message as orphaned; wait for the next check.",

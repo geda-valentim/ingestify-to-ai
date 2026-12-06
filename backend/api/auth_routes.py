@@ -20,6 +20,8 @@ from shared.config import get_settings
 from shared import rate_limit, root
 from api.iam_deps import authenticated, platform_view, request_decider, request_principal
 from shared.iam.decide import Decider
+from shared.engines import user_limits
+from api.admin_users_routes import RemoteSpend
 
 settings = get_settings()
 router = APIRouter()
@@ -266,3 +268,22 @@ def get_current_user_info(
             "platform_roles": list(platform.roles),
         }
     )
+
+
+@router.get("/me/remote-spend", summary="Meu gasto remoto no período", response_model=RemoteSpend)
+def get_my_remote_spend(
+    current_user: User = Depends(authenticated()),
+    db: Session = Depends(get_db),
+):
+    """
+    O gasto do próprio usuário em engines remotas (pagas) no período de orçamento atual e o teto que vale
+    para ele em cada funcionalidade com engine remota. Mesmo formato de
+    `GET /admin/users/{user_id}/remote-spend`; só lê os dados de quem chama.
+
+    - `committed_usd` = `settled_usd` (liquidado) + `reserved_usd` (reservado em andamento): é o valor
+      comparado com o teto antes de cada execução remota.
+    - `features[].limit_usd`: o teto efetivo (`override_usd` definido por um admin, senão o
+      `user_period_limit_usd` da rota; `null` = sem teto por usuário; `0` = não roda remoto).
+    - O período é o da engine remota (dia de corte e fuso dela); com corte no dia 1, o mês do calendário.
+    """
+    return user_limits.view(db, current_user)

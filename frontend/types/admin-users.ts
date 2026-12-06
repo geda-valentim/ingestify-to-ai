@@ -19,6 +19,35 @@ export interface AdminUserSummary {
   pages_total: number;
   last_job_at: string | null;
   last_api_key_used_at: string | null;
+  /** Remote (paid) engine spend, settled + reserved, in the current budget period (USD). */
+  remote_spend_usd: number;
+  /** The user's override of every route's per-user limit; null: each route's limit applies. */
+  remote_spend_limit_usd: number | null;
+}
+
+/** One route with a remote engine, as it applies to the user. */
+export interface RemoteSpendFeature {
+  feature: string;
+  route_limit_usd: number | null;
+  /** Effective limit: the override when set, else the route's; null: no per-user ceiling; 0: never remote. */
+  limit_usd: number | null;
+  limit_source: "user" | "route" | "none";
+  remaining_usd: number | null;
+}
+
+/** GET/PUT /admin/users/{id}/remote-spend and GET /auth/me/remote-spend. */
+export interface RemoteSpend {
+  user_id: string;
+  override_usd: number | null;
+  /** First day of the remote engine's budget period (YYYY-MM-DD). */
+  period_start: string;
+  /** When it ends, naive UTC ISO-8601. */
+  period_end: string;
+  settled_usd: number;
+  reserved_usd: number;
+  /** settled + reserved: the figure compared with the limit before each remote run. */
+  committed_usd: number;
+  features: RemoteSpendFeature[];
 }
 
 export type AdminUserSort = "created_at" | "last_job_at" | "jobs_total" | "bytes_uploaded";
@@ -59,6 +88,7 @@ export interface AdminUserProject {
 }
 
 export interface AdminUserDetail extends AdminUserSummary {
+  remote_spend: RemoteSpend;
   api_keys: AdminUserApiKey[];
   projects: AdminUserProject[];
   usage: {

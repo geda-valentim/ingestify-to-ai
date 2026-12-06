@@ -135,6 +135,7 @@ _ADDED_COLUMNS = {
     },
     "users": {
         "root_slot": "SMALLINT NULL",  # alembic f1c90019d3e4 (spec 0019); unique index below
+        "remote_spend_limit_usd": "DECIMAL(12, 6) NULL",  # alembic f6d10027b8e4: per-user remote spend cap
     },
     "image_analysis_submissions": {
         "attempt": "INTEGER NOT NULL DEFAULT 1",  # alembic a7d30021c5e9 (attempt per Idempotency-Key)

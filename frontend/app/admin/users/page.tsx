@@ -10,8 +10,8 @@ import { formatBytes } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { LoadingCards, adminRetry } from "@/components/admin/compute-ui";
-import { UserBadges, UsersError, formatCount, formatWhen } from "@/components/admin/users-ui";
+import { LoadingCards, adminRetry, formatUsd } from "@/components/admin/compute-ui";
+import { UserBadges, UsersError, formatCount, formatWhen, limitLabel } from "@/components/admin/users-ui";
 import type { AdminUserSort } from "@/types/admin-users";
 
 const PAGE_SIZE = 50;
@@ -24,8 +24,9 @@ const SORTS: { value: AdminUserSort; label: string }[] = [
 ];
 
 /**
- * Admin → Usuários (spec 0024): every user with a usage summary. Read-only; the
- * API authorizes each call with `platform.users.read`.
+ * Admin → Usuários (spec 0024): every user with a usage summary and the remote
+ * spend of the current period. The API authorizes each call with
+ * `platform.users.read`; the remote spend limit is edited on the user's page.
  */
 export default function UsersPage() {
   const token = useAuthStore((s) => s.token);
@@ -130,6 +131,12 @@ export default function UsersPage() {
                   <th className="font-medium py-1 px-2 text-right">Páginas</th>
                   <th className="font-medium py-1 px-2 text-right">Chaves</th>
                   <th className="font-medium py-1 px-2 text-right">Projetos</th>
+                  <th
+                    className="font-medium py-1 px-2 text-right"
+                    title="Gasto em engines remotas no período de orçamento atual e o teto do usuário"
+                  >
+                    Remoto (mês)
+                  </th>
                   <th className="font-medium py-1 pl-2">Último job</th>
                 </tr>
               </thead>
@@ -156,6 +163,10 @@ export default function UsersPage() {
                     <td className="py-2 px-2 text-right tabular-nums">{formatCount(u.pages_total)}</td>
                     <td className="py-2 px-2 text-right tabular-nums">{u.api_keys_active}</td>
                     <td className="py-2 px-2 text-right tabular-nums">{u.projects_total}</td>
+                    <td className="py-2 px-2 text-right tabular-nums whitespace-nowrap">
+                      {formatUsd(u.remote_spend_usd)}
+                      <div className="text-xs text-muted-foreground">{limitLabel(u.remote_spend_limit_usd)}</div>
+                    </td>
                     <td className="py-2 pl-2 whitespace-nowrap">{formatWhen(u.last_job_at)}</td>
                   </tr>
                 ))}
