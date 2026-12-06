@@ -15,6 +15,9 @@ import {
 } from "lucide-react";
 import { format, formatDistanceToNow } from "date-fns";
 import { jobsApi, tagsApi } from "@/lib/api";
+import { canOpenAdminSection } from "@/lib/admin-nav";
+import { engineUsageApi } from "@/lib/engine-usage-api";
+import { decodeWorkerChoice, encodeWorkerChoice, workerChoiceLabel, workerGroups } from "@/lib/worker-filter";
 import { useAuthStore } from "@/lib/store/auth";
 import { loginUrl } from "@/lib/session";
 import { cn, formatApiError, parseApiDate } from "@/lib/utils";
@@ -76,6 +79,8 @@ function JobsList() {
   const token = useAuthStore((state) => state.token);
   const isAuthenticated = useAuthStore((state) => state.token !== null && state.user !== null);
   const hasHydrated = useAuthStore((state) => state._hasHydrated);
+  // Where a job ran is platform data: the same permission as Admin > Execuções.
+  const seesEngines = useAuthStore((state) => canOpenAdminSection(state.user, "/admin/executions"));
 
   // Filters live in the URL: back/forward, reload and shared links all keep them.
   const status = STATUS_TABS.find(item => item.value === searchParams.get("status"))?.value ?? "all";
@@ -89,6 +94,12 @@ function JobsList() {
   paramsRef.current = searchParams;
   const projectId = searchParams.get("project_id");
   const folderId = searchParams.get("folder_id");
+  // Never sent without the permission: the API would refuse it (403) and a shared
+  // link must not break the list of someone who cannot use it.
+  const workerChoice = seesEngines
+    ? { engine: searchParams.get("engine") || null, worker: searchParams.get("worker") || null }
+    : { engine: null, worker: null };
+  const workerValue = encodeWorkerChoice(workerChoice);
   const location: LocationFilter = { projectId, folderId };
 
   const [searchDraft, setSearchDraft] = useState(q);
@@ -124,7 +135,7 @@ function JobsList() {
   useEffect(() => setSearchDraft(q), [q]);
 
   const jobsQuery = useQuery({
-    queryKey: ["jobs", { status, kind, tags, q, page, projectId, folderId }, token],
+    queryKey: ["jobs", { status, kind, tags, q, page, projectId, folderId, engine: workerChoice.engine, worker: workerChoice.worker }, token],
     queryFn: () =>
       jobsApi.list({
         limit: PAGE_SIZE,
@@ -135,6 +146,8 @@ function JobsList() {
         q: q || undefined,
         project_id: projectId ?? undefined,
         folder_id: folderId ?? undefined,
+        engine: workerChoice.engine ?? undefined,
+        worker: workerChoice.worker ?? undefined,
         job_type: "main",
       }),
     enabled: !!token && !contentMode,
@@ -167,6 +180,14 @@ function JobsList() {
     return `/convert${params.toString() ? `?${params}` : ""}`;
   })();
 
+  const workersQuery = useQuery({
+    queryKey: ["engine-workers", "7d", token],
+    queryFn: () => engineUsageApi.workers("7d"),
+    enabled: !!token && seesEngines && !contentMode,
+    staleTime: 60_000,
+    retry: 1,
+  });
+
   const tagsQuery = useQuery({
     queryKey: ["tags", token],
     queryFn: () => tagsApi.list(),
@@ -194,10 +215,10 @@ function JobsList() {
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const toggleTag = (tag: string) =>
     setParams({ tag: tags.includes(tag) ? tags.filter((t) => t !== tag) : [...tags, tag] });
-  const hasListFilters = status !== "all" || kind !== "all" || tags.length > 0 || q.length > 0;
+  const hasListFilters = status !== "all" || kind !== "all" || tags.length > 0 || q.length > 0 || workerValue !== "";
   const resetFilters = () => {
     setSearchDraft("");
-    setParams({ status: null, kind: null, tag: null, q: null });
+    setParams({ status: null, kind: null, tag: null, q: null, engine: null, worker: null });
   };
   // Deletion and filter changes can make a bookmarked page fall out of range.
   useEffect(() => {
@@ -261,6 +282,18 @@ function JobsList() {
                 onStatus={value => setParams({ status: value === "all" ? null : value })}
                 onKind={value => setParams({ kind: value === "all" ? null : value })}
                 onTag={toggleTag} onClear={resetFilters} hasFilters={hasListFilters}
+                workerFilter={seesEngines ? {
+                  value: workerValue,
+                  groups: workerGroups(workersQuery.data, workerChoice),
+                  label: workerChoiceLabel(workerChoice),
+                  loading: workersQuery.isLoading,
+                  error: workersQuery.isError,
+                  truncated: !!workersQuery.data?.truncated,
+                  onChange: value => {
+                    const next = decodeWorkerChoice(value);
+                    setParams({ engine: next.engine, worker: next.worker });
+                  },
+                } : undefined}
               />
               {!contentMode && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground" aria-live="polite">
                 <span>{jobsQuery.isLoading ? "Loading jobs…" : data ? `${total.toLocaleString()} job${total === 1 ? "" : "s"}${hasListFilters ? " matching filters" : ""}` : "Jobs unavailable"}</span>
@@ -339,6 +372,7 @@ function JobsList() {
                         showProject={!projectId && !folderId}
                         showFolder={!folderId}
                         onLocation={selectLocation}
+                        showRanOn={seesEngines}
                       />
                     ))}
                   </ul>

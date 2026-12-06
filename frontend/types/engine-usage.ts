@@ -83,3 +83,34 @@ export interface JobUsage {
   /** Pass as `cursor` for the next page; null on the last one. */
   next_cursor: number | null;
 }
+
+/** GET /admin/engines/workers (platform.routing.read): options of the job list's worker filter. */
+export interface EngineWorkerRow {
+  /** Local: Celery node (or, on older rows, the host); remote: the container. */
+  worker: string;
+  attempts: number;
+  jobs: number;
+  last_attempt_at: string | null;
+}
+
+export interface EngineWorkersEngine {
+  engine: string;
+  engine_name: string;
+  adapter_type: string;
+  attempts: number;
+  /** Distinct jobs with an attempt on this engine (every user's). */
+  jobs: number;
+  workers: EngineWorkerRow[];
+}
+
+export interface EngineWorkers {
+  period: UsagePeriod;
+  since: string;
+  until: string;
+  feature: Feature | null;
+  /** Every engine, workers sorted by label. */
+  engines: EngineWorkersEngine[];
+  /** More workers than `max_workers` ran in the period: the busiest are kept. */
+  truncated: boolean;
+  max_workers: number;
+}

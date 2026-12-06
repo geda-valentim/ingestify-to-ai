@@ -88,12 +88,26 @@ o status e o progresso vêm do Redis.
 | `tag` | — | Repetível; `?tag=a&tag=b` exige as duas (E). |
 | `q` | — | Busca `ILIKE` em `name` e `filename` (não no conteúdo; para isso, [search.md](search.md)). |
 | `kind` | — | `document`, `transcription` (`source_type=audio`) ou `image` (`source_type=image`). |
+| `engine` | — | **Só administradores** (`platform.routing.read`): jobs com ao menos uma tentativa no motor (`local`, `modal_1`…). |
+| `worker` | — | **Só administradores**: jobs com ao menos uma tentativa nesse worker (nó Celery local ou container remoto, o rótulo de `GET /admin/engines/workers`). Com `engine`, as duas condições valem para a mesma tentativa. |
 
 Resposta: `{total, limit, offset, jobs[], counts}`. `counts` traz `all` e um contador por
 status, com os demais filtros aplicados (antes do filtro de status). Cada item tem
 `job_id, type, status, progress, name, filename, kind, source_type, mime_type,
 file_size_bytes, tags, error, created_at, completed_at` e, para PDFs divididos,
 `total_pages` e `pages_completed`.
+
+**Onde rodou (administradores).** `engine` e `worker` leem o ledger `engine_usage`
+(`kind=job`, pelo `job_id`; as tentativas das páginas levam o `job_id` do pai), num
+`EXISTS` sobre `ix_usage_job`. Quem não tem `platform.routing.read` recebe `403
+JOB_FILTER_FORBIDDEN` (a interface nem envia os parâmetros). O filtro só estreita: a
+lista continua com os jobs do próprio usuário, também para administradores. Para quem
+tem a permissão, cada item traz `ran_on: {engine, adapter_type, worker, at}` da última
+tentativa (uma consulta agrupada por página), ou `null` para um job que não passou por
+rota de motor (o caminho direto não grava tentativas). Na tela **Jobs**, o administrador
+vê o seletor **Worker** (motores e seus workers dos últimos 7 dias, de `GET
+/admin/engines/workers`; as contagens são da plataforma inteira), guardado na URL
+(`?engine=&worker=`), e um selo com o motor e o worker de cada job.
 
 ```bash
 curl -H "X-API-Key: $INGESTIFY_API_KEY" \

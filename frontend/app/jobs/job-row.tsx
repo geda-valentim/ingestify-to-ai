@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { ArrowUpRight, FileText, FolderInput, Folder, Image, Loader2, Mic, MoreHorizontal, Tag, Trash2 } from "lucide-react";
+import { ArrowUpRight, Cpu, FileText, FolderInput, Folder, Image, Loader2, Mic, MoreHorizontal, Tag, Trash2 } from "lucide-react";
 import { format, formatDistanceToNow } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -21,11 +21,13 @@ const statusStyle: Record<string, string> = {
 };
 const menuItem = "flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm outline-none data-[highlighted]:bg-accent";
 
-export function JobRow({ job, activeTags, onTag, onEditTags, onDelete, onMove, selected, onSelect, showProject, showFolder, onLocation }: {
+export function JobRow({ job, activeTags, onTag, onEditTags, onDelete, onMove, selected, onSelect, showProject, showFolder, onLocation, showRanOn }: {
   job: JobListItem; activeTags: string[]; onTag: (tag: string) => void;
   onEditTags: () => void; onDelete: () => void; onMove?: () => void;
   selected?: boolean; onSelect?: (checked: boolean) => void;
   showProject: boolean; showFolder: boolean; onLocation: (filter: LocationFilter) => void;
+  /** Admin only: the "onde rodou" badge (engine · worker of the last attempt). */
+  showRanOn?: boolean;
 }) {
   const [expandedTags, setExpandedTags] = useState(false);
   const Icon = icons[job.kind] ?? FileText;
@@ -50,6 +52,7 @@ export function JobRow({ job, activeTags, onTag, onEditTags, onDelete, onMove, s
               {!!job.file_size_bytes && <span>{formatBytes(job.file_size_bytes)}</span>}
               {!!job.total_pages && <span>{job.pages_completed ?? 0}/{job.total_pages} pages</span>}
               {validDate && <time dateTime={created.toISOString()} title={format(created, "PPpp")}>{formatDistanceToNow(created, { addSuffix: true })}</time>}
+              {showRanOn && job.ran_on && <span className="inline-flex max-w-[18rem] items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5 font-mono" title={`Onde rodou (última tentativa): ${job.ran_on.engine}${job.ran_on.worker ? ` · ${job.ran_on.worker}` : ""}`}><Cpu className="h-3 w-3 shrink-0" aria-hidden="true" /><span className="sr-only">Onde rodou: </span><span className="truncate">{job.ran_on.adapter_type === "local" ? "Local" : job.ran_on.engine}{job.ran_on.worker ? ` · ${job.ran_on.worker}` : ""}</span></span>}
             </div>
           </div>
           <div className="hidden w-32 shrink-0 pt-0.5 sm:block"><JobStatus status={job.status} progress={progress} running={running} /></div>
