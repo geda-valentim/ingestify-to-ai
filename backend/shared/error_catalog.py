@@ -105,6 +105,11 @@ _PT = {
         "Exporte o áudio de novo com uma taxa de pelo menos 8 kHz e envie a nova versão.",
         ["fix_input"],
     ),
+    "AUDIO_STREAM_MISSING": (
+        "O arquivo não tem faixa de áudio (por exemplo, um vídeo sem som), então não há o que "
+        "transcrever. Envie um arquivo que tenha áudio.",
+        ["fix_input"],
+    ),
     "FIGURES_FAILED": (
         "A conversão terminou, mas não foi possível concluir a etapa de descrição/OCR "
         "das figuras (describe_images / ocr_images) depois das novas tentativas "
