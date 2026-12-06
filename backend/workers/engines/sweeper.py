@@ -153,9 +153,12 @@ def _duration(seconds: float) -> str:
 def _waiting_since(db: Session, rows: List[JobDispatch]) -> Dict[int, datetime]:
     """
     Since when each backlog row has been waiting: the latest of its enqueue, the end
-    of its subject's last attempt and its backoff. Without the attempt a requeued
-    item that ran for hours would read as having waited all that time. One grouped
-    read for the rows that were placed before; none when no row was.
+    of its subject's last attempt that actually started and its backoff. Without the
+    attempt a requeued item that ran for hours would read as having waited all that
+    time. A reservation released unclaimed (`released`: no worker ever took it) is
+    not an attempt and never resets the clock, or an item bouncing placed -> released
+    would never time out. One grouped read for the rows that were placed before;
+    none when no row was.
     """
     placed = [d for d in rows if d.placements]
     last_attempt: Dict[Tuple[str, str], datetime] = {}
@@ -163,7 +166,8 @@ def _waiting_since(db: Session, rows: List[JobDispatch]) -> Dict[int, datetime]:
         ended = func.max(func.coalesce(EngineUsage.finished_at, EngineUsage.created_at))
         for subject_type, subject_id, at in (
                 db.query(EngineUsage.subject_type, EngineUsage.subject_id, ended)
-                .filter(EngineUsage.kind == "job", EngineUsage.subject_id.in_({d.subject_id for d in placed}))
+                .filter(EngineUsage.kind == "job", EngineUsage.status.in_(("spawning", "running", "settled")),
+                        EngineUsage.subject_id.in_({d.subject_id for d in placed}))
                 .group_by(EngineUsage.subject_type, EngineUsage.subject_id)):
             if at is not None:
                 last_attempt[(subject_type, subject_id)] = at
@@ -230,8 +234,6 @@ def _alert_stalled(db: Session, route, oldest: float, limit: int, alert_after: i
     waiting = db.query(func.count(JobDispatch.id)).filter(
         JobDispatch.feature == route.feature, JobDispatch.state.in_(("probing", "waiting"))).scalar() or 0
     db.commit()
-    logger.warning(f"[ENGINES] {route.feature}: the oldest backlog item has waited {_duration(oldest)} "
-                   f"({waiting} waiting; alert after {_duration(alert_after)}, fail after {_duration(limit)})")
     if redis_client is None:
         try:
             from shared.redis_client import get_redis_client
@@ -242,10 +244,12 @@ def _alert_stalled(db: Session, route, oldest: float, limit: int, alert_after: i
         first = redis_client.client.set(BACKLOG_ALERT_KEY.format(feature=route.feature), now.isoformat(),
                                         nx=True, ex=BACKLOG_ALERT_EVERY_SECONDS)
     except Exception as e:  # cannot deduplicate: stay quiet rather than alert every 30 s
-        logger.warning(f"[ENGINES] backlog_stalled alert of {route.feature} skipped, Redis unavailable: "
-                       f"{type(e).__name__}")
+        logger.warning(f"[ENGINES] backlog_stalled alert of {route.feature} skipped, Redis unavailable "
+                       f"({type(e).__name__}): the oldest backlog item has waited {_duration(oldest)}")
         return redis_client
     if first:
+        logger.warning(f"[ENGINES] {route.feature}: the oldest backlog item has waited {_duration(oldest)} "
+                       f"({waiting} waiting; alert after {_duration(alert_after)}, fail after {_duration(limit)})")
         counts["backlog_alerts"] += 1
         alerts.alert(alerts.BACKLOG_STALLED, None,
                      f"{route.feature}: the oldest backlog item has waited {_duration(oldest)}; "

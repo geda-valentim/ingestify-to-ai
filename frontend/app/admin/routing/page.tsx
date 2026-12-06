@@ -132,7 +132,7 @@ function ExplicitRouteBody({ route }: { route: ExplicitRoute }) {
         <Term label="Attempts per item">{route.max_attempts}</Term>
         <Term label="Longest wait in the backlog">
           fail after {formatSeconds(route.max_wait_seconds ?? DEFAULT_MAX_WAIT_SECONDS)}
-          {route.max_wait_seconds === null ? " (default)" : ""}
+          {route.max_wait_seconds == null ? " (default)" : ""}
         </Term>
         <Term label="Cloud engines usable by">
           {route.remote_allowed_for === "all" ? "every user" : "restricted (needs the remote engine permission)"}
@@ -230,6 +230,6 @@ function routeSetCommand(route: ExplicitRoute) {
   if (route.max_attempts !== 3) parts.push(`--max-attempts ${route.max_attempts}`);
   if (route.dispatcher_fallback !== "local_direct") parts.push(`--fallback ${route.dispatcher_fallback}`);
   if (route.on_no_engine === "fail") parts.push(`--on-no-engine fail --fail-after ${route.fail_after_seconds ?? 3600}`);
-  if (route.max_wait_seconds !== null) parts.push(`--max-wait ${route.max_wait_seconds}`);
+  if (route.max_wait_seconds != null) parts.push(`--max-wait ${route.max_wait_seconds}`);
   return parts.join(" ");
 }

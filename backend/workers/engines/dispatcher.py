@@ -52,10 +52,11 @@ SKIP_LIMIT = 10
 # Skips keep counting while an item holds a reservation: each one is a later item
 # placed on an engine this one could run on. 30 more skips (three times what earned
 # the reservation) mean the engines kept freeing up and this item still was not
-# placed. 30 minutes is far above a routed transcription's run time (production,
-# last 30 days: about 2 s on average, 18 s at most) and matches the backlog alert,
-# so a reservation waiting for a legitimately busy engine is not cut short.
-# Released, the item may go to any engine again and earn a new reservation.
+# placed. 30 minutes matches the backlog alert and is far above the routed
+# transcriptions seen so far (production, last 30 days: about 2 s on average, 18 s
+# at most - short clips, so not a bound for long media). Releasing early for a long
+# job is harmless: the item loses no place in the queue, the engine just stops being
+# held for it, and it earns a new reservation after 10 more skips.
 RESERVATION_MAX_SKIPS = 30
 RESERVATION_MAX_SECONDS = 1800
 DRAIN_BATCH = 100
@@ -624,6 +625,14 @@ def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: En
     estimate = _estimate(executor, engine, binding, cand, db)
     if not budget.could_ever_admit(db, engine, estimate, budget.period_start(engine, tick.now)):
         return False
+    if executor.remote and cand.user_id:
+        # Over the user's remote limit with what is already settled this period: only
+        # the reserved part settles, so it cannot run here until the next period.
+        # Counting it as skipped would let it reserve an engine it can never use.
+        limit = _user_limit(tick, db, route, cand)
+        if limit is not None and user_limits.over_limit(
+                limit, budget.user_settled(db, cand.user_id, budget.period_start(engine, tick.now)), estimate):
+            return False
     return budget.spend_cap_ok(db, engine, route.feature, step.get("spend_cap"), estimate, tick.now,
                                include_reserved=False)
 

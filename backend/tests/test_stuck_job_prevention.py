@@ -236,6 +236,28 @@ def test_one_engine_is_reserved_by_one_item_at_a_time(world):
     assert (world.item(second).blocked_engine_id, world.item(second).skip_count) == (None, 10)
 
 
+def test_an_item_over_its_users_remote_limit_earns_no_reservation(world):
+    """It cannot run on the remote engine this period: passing it over is not a skip"""
+    fake = world.add_remote("fake_1")
+    world.set_route([fake], [LOCAL], remote_allowed_for="all", user_period_limit_usd=Decimal("0.05"),
+                    remote_data_notice="n")
+    with world.Session() as db:  # ROOT already settled 0.04 this period
+        db.add(EngineUsage(kind="job", engine_id=fake, feature="transcription", subject_type="job",
+                           subject_id="spent", attempt=1, user_id=ROOT, period_start=world.now.date().replace(day=1),
+                           status="settled", outcome="succeeded", actual_usd=Decimal("0.04"),
+                           heartbeat_at=world.now))
+        db.commit()
+    over = world.add_item(user=ROOT, remote_allowed=True, media=20, wait=100, skip_count=9,  # 0.04 + 0.02 > 0.05
+                          exclude_engines=[{"engine_id": LOCAL, "until": None}])
+    later = world.add_item(user=None, remote_allowed=True, media=10, wait=50)  # no user: no per-user limit
+
+    world.tick()
+
+    assert placed_on(world, later) == fake  # passed `over` on an engine it may use ...
+    d = world.item(over)
+    assert (d.blocked_engine_id, d.skip_count) == (None, 9)
+
+
 # --- B. the maximum wait in the backlog --------------------------------------------------
 
 
@@ -292,6 +314,22 @@ def test_a_requeued_item_waits_from_the_end_of_its_last_attempt(world, no_alerts
     _earlier_attempts(world, item, attempts=(1,), finished_at=world.now - timedelta(minutes=10))
     assert _sweep(world)["wait_exceeded"] == 0
     assert world.item(item).state == "waiting"
+
+
+def test_reservations_released_unclaimed_never_reset_the_clock(world, no_alerts):
+    # Placed, never claimed by a worker, released, placed again...: still waiting all along
+    world.set_route([LOCAL])
+    item = world.add_item(wait=7 * 3600, placements=3)
+    d = world.item(item)
+    with world.Session() as db:
+        for attempt in (1, 2, 3):
+            db.add(EngineUsage(kind="job", engine_id=LOCAL, feature="transcription", subject_type="job",
+                               subject_id=d.subject_id, attempt=attempt, job_id=d.job_id,
+                               period_start=world.now.date(), status="released", heartbeat_at=world.now,
+                               created_at=world.now - timedelta(minutes=attempt), finished_at=world.now))
+        db.commit()
+    assert _sweep(world)["wait_exceeded"] == 1
+    assert world.item(item).error_code == "QUEUE_WAIT_EXCEEDED"
 
 
 def test_an_item_in_backoff_is_not_waiting_yet(world, no_alerts):
