@@ -20,7 +20,7 @@ from shared.engine_control.models import (
     ControlHost,
 )
 from shared.engine_control.contracts import RuntimeSettings, TERMINAL, comparable_settings
-from shared.engine_control import registry, catalog, idle_opt_in
+from shared.engine_control import registry, catalog, idle_opt_in, maintenance
 from shared.engines import budget
 from shared.engines.redact import redact
 from shared import error_catalog
@@ -790,6 +790,12 @@ def finish(db, op_id, generation, state, result=None, error=None, safe=False):
         if op.reserved_usd == 0:
             op.actual_usd = 0
             op.cost_confirmed = True
+        elif state in maintenance.FINISHED and not maintenance.holds_override(op):
+            # The effect is known and leaves no paid override running: stop counting the
+            # cap in `budget.reserved`. Not a cost confirmation (only provider evidence is);
+            # the provider report still bounds the period's spend. An open warm override
+            # keeps its reservation until the override ends (watchdog, cooldown, supersession).
+            maintenance.release_reservation(op, "operation_" + state)
     append_event(db, op, "operation." + state, {"result": op.result, "error": op.error})
     db.commit()
     return operation_view(op)

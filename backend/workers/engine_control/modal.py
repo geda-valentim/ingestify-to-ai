@@ -4,7 +4,7 @@ import json
 import sys
 import tempfile
 import time
-from shared.engine_control import registry
+from shared.engine_control import registry, maintenance
 from shared.engine_control.models import ControlResource
 from shared.engine_control.contracts import utc_deadline
 from shared.engines.capacity import Binding
@@ -185,27 +185,38 @@ class ModalControlAdapter:
         if action in ("warmup", "start"):
             minimum = max(minimum, p["desired_replicas"])
         maximum = 0 if cold else p["max_replicas"]
-        # Persist intent before the paid override; credential deletion is guarded by this record.
-        with ctx.Session() as db:
-            op = service.fenced(db, ctx.op_id, ctx.generation)
-            op.handles = dict(
-                op.handles or {},
-                maintenance={
-                    "warm_until": p.get("warm_until"),
-                    "min_replicas": minimum,
-                    "max_replicas": maximum,
-                    "started_at": datetime.utcnow().isoformat(),
-                    "identity": engine.config["control_identity"],
-                    "cleanup_required": True,
-                },
-            )
-            for resource in (
-                db.query(ControlResource)
-                .filter_by(operation_id=ctx.op_id)
-                .with_for_update()
-            ):
-                resource.maintenance_operation_id = ctx.op_id
-            db.commit()
+        # Only a paid warm override (a minimum pool or a warm deadline) gets a maintenance
+        # record: the watchdog expires it and it blocks credential rotation until it ends.
+        # A min-0 policy without warm_until is the profile's own scale-to-zero autoscaler;
+        # recording it made the watchdog "expire" it on its first pass and pause the engine.
+        warm = not cold and (minimum > 0 or bool(p.get("warm_until")))
+        if warm:
+            # Persist intent before the paid override; credential deletion is guarded by this record.
+            with ctx.Session() as db:
+                op = service.fenced(db, ctx.op_id, ctx.generation)
+                op.handles = dict(
+                    op.handles or {},
+                    maintenance={
+                        "warm_until": p.get("warm_until"),
+                        "min_replicas": minimum,
+                        "max_replicas": maximum,
+                        "started_at": datetime.utcnow().isoformat(),
+                        "identity": engine.config["control_identity"],
+                        "cleanup_required": True,
+                    },
+                )
+                for resource in (
+                    db.query(ControlResource)
+                    .filter_by(operation_id=ctx.op_id)
+                    .with_for_update()
+                ):
+                    resource.maintenance_operation_id = ctx.op_id
+                # This override replaces any older one in the provider: one owner per pool.
+                maintenance.end_overrides(
+                    db, engine.id, keep=ctx.op_id, reason="superseded",
+                    superseded_by=ctx.op_id,
+                )
+                db.commit()
         ctx.admit_effect("autoscaler")
         obj.update_autoscaler(
             min_containers=minimum,
@@ -213,6 +224,14 @@ class ModalControlAdapter:
             buffer_containers=0,
             scaledown_window=p["idle_timeout_seconds"],
         )
+        if not warm and not cold:
+            # The profile's own policy is applied now: no older override survives it.
+            with ctx.Session() as db:
+                service.fenced(db, ctx.op_id, ctx.generation)
+                maintenance.end_overrides(
+                    db, engine.id, reason="superseded", superseded_by=ctx.op_id
+                )
+                db.commit()
         ctx.handles(
             {
                 "policy_applied": {
@@ -280,27 +299,12 @@ class ModalControlAdapter:
                 if report.deployed:
                     raise RuntimeError("DEPLOYMENT_STOP_NOT_VERIFIED")
             with ctx.Session() as db:
-                op = service.fenced(db, ctx.op_id, ctx.generation)
-                maintenance = dict(
-                    (op.handles or {}).get("maintenance") or {}, cleanup_required=False
+                service.fenced(db, ctx.op_id, ctx.generation)
+                # Verified cold: every override of this pool ended. Finished operations
+                # release their reservations; the provider report bounds what they cost.
+                maintenance.end_overrides(
+                    db, engine.id, reason=action, superseded_by=ctx.op_id
                 )
-                op.handles = dict(op.handles or {}, maintenance=maintenance)
-                from shared.engine_control.models import EngineOperation
-
-                for previous in db.query(EngineOperation).filter_by(
-                    engine_id=engine.id
-                ):
-                    old = (previous.handles or {}).get("maintenance")
-                    if old and old.get("cleanup_required"):
-                        previous.handles = dict(
-                            previous.handles or {},
-                            maintenance=dict(
-                                old,
-                                cleanup_required=False,
-                                stopped_at=datetime.utcnow().isoformat(),
-                            ),
-                        )
-                # Keep monetary exposure until provider reconciliation covers the interval.
                 db.commit()
         return {
             "replicas_alive": count,
@@ -345,41 +349,122 @@ class ModalControlAdapter:
     def cancel(self, operation, context):
         return {"cancel_requested": True, "requires_observation": True}
 
-    def expire_maintenance(self, engine, op_id, session_factory):
-        from shared.engine_control.models import EngineOperation
+    def expire_maintenance(self, engine, op_id, session_factory, reason="expired"):
+        """End a paid warm override.
 
+        `expired` (its warm_until passed): restore the profile's own autoscaler (min 0, the
+        profile's max and scaledown window). The engine stays active and its version is
+        untouched: the profile is still the approved policy, only the paid minimum ends.
+        `budget` (headroom exhausted): stop the pool (max 0) and pause the engine, because
+        any new container would spend money the engine no longer has. A profile whose
+        policy cannot be read is stopped the same way: restoring a guessed policy is unsafe.
+        A provider error raises; the watchdog records it and retries on its next pass.
+        """
+        from shared.engine_control.models import EngineOperation, OperationPlan
+        from shared.models import Engine
+
+        with session_factory() as db:
+            op = db.get(EngineOperation, op_id)
+            plan = db.get(OperationPlan, op.plan_id) if op else None
+            profile = ((plan.body if plan else None) or {}).get("profile") or {}
+            before = dict((op.handles or {}).get("maintenance") or {}) if op else {}
+        policy = restore_policy(profile)
+        stop = reason == "budget" or policy is None
+        if stop and reason != "budget":
+            reason = "profile_policy_unavailable"
         adapter = self._adapter(engine)
         obj = adapter._runner()
+        if stop:
+            policy = {"min": 0, "max": 0, "scaledown_window": 2}
         obj.update_autoscaler(
-            min_containers=0, max_containers=0, buffer_containers=0, scaledown_window=2
+            min_containers=0,
+            max_containers=policy["max"],
+            buffer_containers=0,
+            scaledown_window=policy["scaledown_window"],
         )
-        count = pool_count(obj.transcribe.get_current_stats())
-        if count:
+        try:
+            count = pool_count(obj.transcribe.get_current_stats())
+        except Exception:
+            if stop:
+                raise RuntimeError("BUDGET_STOP_UNCONFIRMED") from None
+            count = None  # A restored policy may keep serving; nothing to prove here.
+        if stop and count:
             raise RuntimeError("BUDGET_STOP_UNCONFIRMED")
         with session_factory() as db:
+            # Lock order of publish_applied: engine, then the operation.
+            e = db.query(Engine).filter_by(id=engine.id).with_for_update().one()
             op = db.query(EngineOperation).filter_by(id=op_id).with_for_update().one()
-            safe = op.state in ("succeeded", "failed", "cancelled")
+            m = (op.handles or {}).get("maintenance") or {}
+            if not maintenance.is_open(m):
+                return  # Another writer already ended it: no second audit row.
+            finished = op.state in maintenance.FINISHED
+            # An executor that is not finished may still apply its own override after this.
             op.handles = dict(
                 op.handles or {},
                 maintenance=dict(
-                    op.handles["maintenance"],
-                    cleanup_required=not safe,
+                    m,
+                    cleanup_required=not finished,
                     stopped_at=datetime.utcnow().isoformat(),
+                    ended_reason=reason,
+                    restored_policy=policy,
                 ),
             )
-            from shared.models import Engine
-
-            e = db.query(Engine).filter_by(id=engine.id).with_for_update().one()
-            if e.status == "active":
+            if finished:
+                maintenance.release_reservation(op, "maintenance_" + reason)
+            status_before = e.status
+            if stop and e.status == "active":
                 e.status = "paused"
                 e.version += 1
             for resource in db.query(ControlResource).filter_by(
                 maintenance_operation_id=op_id
-            ):
-                resource.observed = {
-                    "replicas_alive": 0,
-                    "ready_replicas": 0,
-                    "cold": True,
-                }
-                resource.observed_at = datetime.utcnow()
+            ).with_for_update():
+                if count is not None:
+                    resource.observed = {
+                        "replicas_alive": count,
+                        "ready_replicas": 0,
+                        "cold": count == 0,
+                        "policy": {"min": 0, "max": policy["max"]},
+                    }
+                    resource.observed_at = datetime.utcnow()
+                if finished:
+                    resource.maintenance_operation_id = None
+            autoscaler_before = {
+                "min": before.get("min_replicas"),
+                "max": before.get("max_replicas"),
+                "warm_until": before.get("warm_until"),
+            }
+            autoscaler_after = {
+                "min": 0,
+                "max": policy["max"],
+                "scaledown_window": policy["scaledown_window"],
+            }
+            common_after = {"operation_id": op_id, "reason": reason, "replicas_alive": count}
+            if e.status != status_before:
+                maintenance.audit(
+                    db,
+                    e.id,
+                    "engine.pause",
+                    {"status": status_before, "autoscaler": autoscaler_before},
+                    dict(common_after, status=e.status, autoscaler=autoscaler_after),
+                )
+            else:
+                maintenance.audit(
+                    db,
+                    e.id,
+                    "engine.autoscaler_stopped" if stop else "engine.autoscaler_restored",
+                    {"autoscaler": autoscaler_before},
+                    dict(common_after, autoscaler=autoscaler_after),
+                )
             db.commit()
+
+
+def restore_policy(profile):
+    """The profile's own scale-to-zero autoscaler, or None when it cannot be read safely."""
+    try:
+        maximum = int(profile["max_replicas"])
+        window = int(profile["idle_timeout_seconds"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if maximum <= 0 or window <= 0:
+        return None
+    return {"min": 0, "max": maximum, "scaledown_window": window}
