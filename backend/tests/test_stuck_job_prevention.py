@@ -431,10 +431,25 @@ def _pending_since(world, job_id, minutes):
         db.commit()
 
 
+def _seen_before(world, *job_ids, seconds_ago=3600):
+    """An earlier run of the monitor already found these jobs without a broker message"""
+    import time
+
+    world.redis.client.set("monitoring:pending_orphan_suspects",
+                           json.dumps({j: time.time() - seconds_ago for j in job_ids}))
+
+
 def test_a_job_pending_for_two_hours_with_nothing_to_run_it_fails(world, monitor):
     job_id = world.add_job()
     _pending_since(world, job_id, 121)
 
+    # One run without a broker message is not enough (P1): it may be in a worker's hands
+    assert monitor.m.detect_stuck_jobs()["orphaned_pending_detected"] == 0
+    assert world.job(job_id).status == JobStatus.PENDING
+    sightings = json.loads(world.redis.client.get("monitoring:pending_orphan_suspects"))
+    assert list(sightings) == [job_id]
+
+    _seen_before(world, job_id, seconds_ago=monitor.m.PENDING_ORPHAN_CONFIRM_SECONDS)  # a run later
     assert monitor.m.detect_stuck_jobs()["orphaned_pending_detected"] == 1
 
     job = world.job(job_id)
@@ -469,6 +484,7 @@ def test_a_pending_job_that_something_still_holds_is_left_alone(world, monitor, 
         monitor.broker.lpush("ingestify-audio", message)  # today's path: a long Celery queue
     elif case == "delivered_unacked":
         monitor.broker.hset("unacked", "tag-1", json.dumps([json.loads(message), "", "ingestify-audio"]))
+    _seen_before(world, job_id)
 
     assert monitor.m.detect_stuck_jobs()["orphaned_pending_detected"] == 0
     assert world.job(job_id).status == JobStatus.PENDING
@@ -482,6 +498,7 @@ def test_an_unreadable_broker_judges_nothing(world, monitor, monkeypatch):
         raise ConnectionError("broker down")
 
     monkeypatch.setattr(broker_unacked, "broker_client", down)
+    _seen_before(world, job_id)
     assert monitor.m.detect_stuck_jobs()["orphaned_pending_detected"] == 0
     assert world.job(job_id).status == JobStatus.PENDING
 
@@ -577,3 +594,106 @@ def test_the_model_matches_the_boot_upgrade():
     assert "blocked_at" in JobDispatch.__table__.columns and "blocked_at" in _ADDED_COLUMNS["job_dispatches"]
     assert "max_wait_seconds" in FeatureRoute.__table__.columns
     assert "max_wait_seconds" in _ADDED_COLUMNS["feature_routes"]
+
+
+# --- review of PR #146 -------------------------------------------------------------------
+
+
+class _RacingBroker(fakeredis.FakeRedis):
+    """A worker takes the queued message into `unacked` right after `unacked` is first read"""
+
+    def __init__(self, message, **kw):
+        super().__init__(**kw)
+        self.message = message
+        self.lpush("ingestify-audio", message)
+        self.moved = False
+
+    def hvals(self, name):
+        values = super().hvals(name)
+        if not self.moved:
+            self.moved = True
+            self.lrem("ingestify-audio", 0, self.message)
+            self.hset("unacked", "tag-1", json.dumps([json.loads(self.message), "", "ingestify-audio"]))
+        return values
+
+
+def test_p1_a_message_taken_by_a_worker_during_the_scan_is_still_found():
+    message = json.dumps({"headers": {"kwargsrepr": repr({"job_id": "dddd-4"})}})
+    assert broker_unacked.job_ids_in_broker(_RacingBroker(message), ["dddd-4"]) == {"dddd-4"}
+
+
+def test_p1_the_broker_is_read_again_under_the_row_lock(world, monitor, monkeypatch):
+    job_id = world.add_job()
+    _pending_since(world, job_id, 180)
+    _seen_before(world, job_id)
+    looks = []
+
+    def owned(client, job_ids):  # absent at the scan; a worker has it by the time the row is locked
+        looks.append(list(job_ids))
+        return set() if len(looks) == 1 else {job_id}
+
+    monkeypatch.setattr(broker_unacked, "job_ids_in_broker", owned)
+    assert monitor.m.detect_stuck_jobs()["orphaned_pending_detected"] == 0
+    assert world.job(job_id).status == JobStatus.PENDING and looks == [[job_id], [job_id]]
+    assert monitor.purged == []
+
+
+def test_p1_a_broker_unreadable_under_the_lock_leaves_the_job(world, monitor, monkeypatch):
+    job_id = world.add_job()
+    _pending_since(world, job_id, 180)
+    _seen_before(world, job_id)
+    calls = []
+
+    def flaky(client, job_ids):
+        calls.append(1)
+        if len(calls) > 1:
+            raise ConnectionError("broker down")
+        return set()
+
+    monkeypatch.setattr(broker_unacked, "job_ids_in_broker", flaky)
+    assert monitor.m.detect_stuck_jobs()["orphaned_pending_detected"] == 0
+    assert world.job(job_id).status == JobStatus.PENDING
+
+
+def test_p2_old_candidates_a_broker_message_owns_never_hide_newer_orphans(world, monitor, monkeypatch):
+    monkeypatch.setattr(monitor.m.settings, "monitoring_batch_size", 2)
+    owned = [world.add_job() for _ in range(2)]
+    orphan = world.add_job()
+    for minutes, job_id in zip((300, 290, 280), owned + [orphan]):
+        _pending_since(world, job_id, minutes)
+    for job_id in owned:
+        monitor.broker.lpush("ingestify-audio", json.dumps({"headers": {"kwargsrepr": repr({"job_id": job_id})}}))
+    _seen_before(world, orphan)
+
+    assert monitor.m.detect_stuck_jobs()["orphaned_pending_detected"] == 1
+    assert world.job(orphan).status == JobStatus.FAILED
+    assert all(world.job(j).status == JobStatus.PENDING for j in owned)
+
+
+def _restarted(world, n, wait):
+    """`n` rows enqueued `wait` s ago whose last attempt ended 5 minutes ago: waiting again"""
+    items = [world.add_item(wait=wait + i, placements=1, job_failures=1, priority=0) for i in range(n)]
+    for item in items:
+        _earlier_attempts(world, item, attempts=(1,), finished_at=world.now - timedelta(minutes=5))
+    return items
+
+
+def test_p2_rows_whose_wait_restarted_never_hide_later_rows_past_the_limit(world, no_alerts, monkeypatch):
+    monkeypatch.setattr(sweeper, "WAIT_BATCH", 2)
+    world.set_route([LOCAL])
+    restarted = _restarted(world, 2, 8 * 3600)
+    stuck = world.add_item(wait=7 * 3600)
+
+    assert _sweep(world)["wait_exceeded"] == 1
+    assert world.item(stuck).error_code == "QUEUE_WAIT_EXCEEDED"
+    assert all(world.item(i).state == "waiting" for i in restarted)
+
+
+def test_p2_rows_whose_wait_restarted_never_hide_a_stalled_backlog(world, no_alerts, monkeypatch):
+    monkeypatch.setattr(sweeper, "WAIT_BATCH", 2)
+    world.set_route([LOCAL])
+    _restarted(world, 2, 3 * 3600)
+    world.add_item(wait=40 * 60)
+
+    assert _sweep(world)["backlog_alerts"] == 1
+    assert no_alerts[0]["details"]["oldest_wait_seconds"] == 40 * 60

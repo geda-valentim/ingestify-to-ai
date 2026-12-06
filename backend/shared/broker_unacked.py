@@ -131,6 +131,13 @@ def job_ids_in_broker(client: redis.Redis, job_ids: Iterable[str]) -> set:
     and unacknowledged (a running task, or a retry counting down in a worker). A
     plain substring search of the raw messages: the ids are UUIDs. Raises when the
     broker cannot be read; the caller then judges nothing.
+
+    A message moves between those places while it is read: a worker takes it from
+    its queue into `unacked`, a restore puts it back. So the queues are read, then
+    `unacked`, then the queues again: a message that moved either way between two
+    reads is seen by the next one. A message in a worker's hands between the two
+    (taken, not yet in `unacked`) can still be missed: callers must not act on one
+    absence alone (workers.monitoring requires two runs and re-checks under lock).
     """
     wanted = {str(j) for j in job_ids}
     if not wanted:
@@ -143,13 +150,19 @@ def job_ids_in_broker(client: redis.Redis, job_ids: Iterable[str]) -> set:
             if job_id in text:
                 found.add(job_id)
 
-    for raw in client.hvals(UNACKED_KEY):
-        scan(raw)
-    for key in client.scan_iter(_type="list", count=1000):
-        for raw in client.lrange(key, 0, -1):
+    def queues():
+        for key in client.scan_iter(_type="list", count=1000):
+            for raw in client.lrange(key, 0, -1):
+                scan(raw)
+                if found == wanted:
+                    return
+
+    queues()
+    if found != wanted:
+        for raw in client.hvals(UNACKED_KEY):
             scan(raw)
-            if found == wanted:
-                return found
+    if found != wanted:
+        queues()
     return found
 
 

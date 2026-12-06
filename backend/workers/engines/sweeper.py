@@ -45,7 +45,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import func, update
+from sqlalchemy import exists, func, or_, update
 from sqlalchemy.orm import Session
 
 from shared.config import get_settings
@@ -67,6 +67,7 @@ REMOTE_CANCEL_GRACE_SECONDS = 60
 BENCHMARK_STALE_SECONDS = 900  # the benchmark CLI heartbeats its rows every 15 s
 QUEUE_WAIT_EXCEEDED = "QUEUE_WAIT_EXCEEDED"
 WAIT_BATCH = 200  # oldest backlog rows examined per feature and sweep
+STARTED_ATTEMPT = ("spawning", "running", "settled")  # `released` was never claimed: not an attempt
 BACKLOG_ALERT_EVERY_SECONDS = 3600
 BACKLOG_ALERT_KEY = "engines:backlog_alert:{feature}"  # SET NX EX: one alert per feature per hour
 
@@ -166,7 +167,7 @@ def _waiting_since(db: Session, rows: List[JobDispatch]) -> Dict[int, datetime]:
         ended = func.max(func.coalesce(EngineUsage.finished_at, EngineUsage.created_at))
         for subject_type, subject_id, at in (
                 db.query(EngineUsage.subject_type, EngineUsage.subject_id, ended)
-                .filter(EngineUsage.kind == "job", EngineUsage.status.in_(("spawning", "running", "settled")),
+                .filter(EngineUsage.kind == "job", EngineUsage.status.in_(STARTED_ATTEMPT),
                         EngineUsage.subject_id.in_({d.subject_id for d in placed}))
                 .group_by(EngineUsage.subject_type, EngineUsage.subject_id)):
             if at is not None:
@@ -178,6 +179,26 @@ def _waiting_since(db: Session, rows: List[JobDispatch]) -> Dict[int, datetime]:
     return since
 
 
+def _waiting_before(db: Session, feature: str, horizon: datetime) -> List[JobDispatch]:
+    """
+    The oldest WAIT_BATCH backlog rows of `feature` waiting since before `horizon`,
+    selected by their effective wait (_waiting_since) in SQL: enqueued, out of
+    backoff and with no started attempt of their subject ending, before the horizon.
+    A row whose wait restarted (a recent attempt, a backoff) is not selected, so it
+    never fills the batch and hides later rows that are past the horizon.
+    """
+    restarted = exists().where(
+        EngineUsage.subject_type == JobDispatch.subject_type, EngineUsage.subject_id == JobDispatch.subject_id,
+        EngineUsage.kind == "job", EngineUsage.status.in_(STARTED_ATTEMPT),
+        func.coalesce(EngineUsage.finished_at, EngineUsage.created_at) > horizon)
+    return (db.query(JobDispatch)
+            .filter(JobDispatch.feature == feature, JobDispatch.state.in_(("probing", "waiting")),
+                    JobDispatch.enqueued_at <= horizon,
+                    or_(JobDispatch.not_before.is_(None), JobDispatch.not_before <= horizon),
+                    ~restarted)
+            .order_by(JobDispatch.enqueued_at, JobDispatch.id).limit(WAIT_BATCH).all())
+
+
 def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: list, redis_client):
     """
     The backlog of every active route: items waiting longer than the route's limit
@@ -187,8 +208,9 @@ def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: 
     The oldest item left waiting past ENGINES_BACKLOG_ALERT_MINUTES raises one alert
     per feature per hour. Returns the Redis client it may have opened.
 
-    Per feature: one indexed read of the oldest rows past the alert horizon, plus one
-    grouped read when some of them ran before. Never on the dispatcher's tick.
+    Per feature: two reads of at most WAIT_BATCH rows selected by their effective
+    wait (past the limit, then past the alert horizon), each with one grouped read
+    when some of them ran before. Never on the dispatcher's tick.
     """
     from shared import error_catalog
 
@@ -197,21 +219,12 @@ def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: 
         if not route.active:
             continue  # a draining route hands its backlog back to today's path
         limit = route.wait_limit_seconds
-        horizon = now - timedelta(seconds=min(limit, alert_after))
-        rows = (db.query(JobDispatch)
-                .filter(JobDispatch.feature == route.feature, JobDispatch.state.in_(("probing", "waiting")),
-                        JobDispatch.enqueued_at <= horizon)
-                .order_by(JobDispatch.enqueued_at, JobDispatch.id).limit(WAIT_BATCH).all())
-        if not rows:
-            db.commit()
-            continue
-        since = _waiting_since(db, rows)
-        oldest = 0.0
-        for d in rows:
+        expired = _waiting_before(db, route.feature, now - timedelta(seconds=limit))
+        since = _waiting_since(db, expired) if expired else {}
+        for d in expired:
             waited = (now - since[d.id]).total_seconds()
             if waited < limit:
-                oldest = max(oldest, waited)
-                continue
+                continue  # an attempt ended in between: waiting again
             message = error_catalog.describe(QUEUE_WAIT_EXCEEDED, limit=_duration(limit))[0]
             change = ledger.fail_dispatch(db, d, QUEUE_WAIT_EXCEEDED, message, now, from_states=("probing", "waiting"))
             db.commit()
@@ -223,6 +236,12 @@ def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: 
                                f"placements {d.placements}, skips {d.skip_count}, reserved "
                                f"{d.blocked_engine_id or 'nothing'}): failed {QUEUE_WAIT_EXCEEDED}")
         db.commit()
+        if alert_after >= limit:
+            continue  # every item past the alert horizon has just failed
+        stalled = _waiting_before(db, route.feature, now - timedelta(seconds=alert_after))
+        since = _waiting_since(db, stalled) if stalled else {}
+        db.commit()
+        oldest = max(((now - since[d.id]).total_seconds() for d in stalled), default=0.0)
         if oldest >= alert_after:
             redis_client = _alert_stalled(db, route, oldest, limit, alert_after, now, counts, redis_client)
     return redis_client

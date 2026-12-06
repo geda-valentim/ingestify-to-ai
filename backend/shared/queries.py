@@ -3,7 +3,7 @@ Database query helpers for monitoring and recovery
 """
 
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from sqlalchemy import func, and_, exists, or_
 from sqlalchemy.orm import Session
 
@@ -125,21 +125,26 @@ def orphaned_pending_filter(cutoff: datetime):
     )
 
 
-def get_orphaned_pending_jobs(threshold_minutes: int = 120, batch_size: int = 100) -> List[str]:
+def get_orphaned_pending_jobs(threshold_minutes: int = 120, batch_size: int = 100,
+                              after: Optional[Tuple[datetime, str]] = None) -> List[Tuple[str, datetime]]:
     """
-    Ids of MAIN jobs `pending` for longer than `threshold_minutes` with nothing left
-    to run them (orphaned_pending_filter). The stuck-job monitor only judges
-    `processing` jobs, which have a started_at; a `pending` one has none.
+    One page of MAIN jobs `pending` for longer than `threshold_minutes` with nothing
+    left to run them (orphaned_pending_filter), as (id, created_at), oldest first.
+    `after` is the last (created_at, id) of the previous page (keyset): the caller
+    pages past candidates a broker message still owns instead of seeing the same
+    first page every run. The stuck-job monitor only judges `processing` jobs, which
+    have a started_at; a `pending` one has none.
     """
     db = SessionLocal()
     try:
         cutoff = datetime.utcnow() - timedelta(minutes=threshold_minutes)
-        ids = [job_id for job_id, in db.query(Job.id).filter(orphaned_pending_filter(cutoff))
-               .order_by(Job.created_at).limit(batch_size)]
-        if ids:
-            logger.info(f"Found {len(ids)} pending jobs with no backlog row or attempt "
-                        f"(threshold: {threshold_minutes}min)")
-        return ids
+        query = db.query(Job.id, Job.created_at).filter(orphaned_pending_filter(cutoff))
+        if after is not None:
+            created_at, job_id = after
+            query = query.filter(or_(Job.created_at > created_at,
+                                     and_(Job.created_at == created_at, Job.id > job_id)))
+        return [(job_id, created_at) for job_id, created_at in
+                query.order_by(Job.created_at, Job.id).limit(batch_size)]
     except Exception as e:
         logger.error(f"Error querying orphaned pending jobs: {e}")
         return []

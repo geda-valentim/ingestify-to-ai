@@ -274,8 +274,10 @@ motivo** (nenhum motor, motor cheio, reserva, skips). Ao contrário de `on_no_en
 conta o tempo em que *nenhum* motor aceita o item, este limite vale também com `hold`. Quem aplica
 é o sweeper (30 s), pelo mesmo caminho de toda falha terminal do backlog (`ledger.fail_dispatch`:
 job `FAILED` com a mensagem do catálogo, espelho no Redis, `purge_source`, webhook). A espera
-conta do mais recente entre: entrada da linha no backlog, fim da última tentativa do sujeito (um
-item que voltou à fila recomeça a contar) e `not_before` (backoff não é espera).
+conta do mais recente entre: entrada da linha no backlog, fim da última tentativa iniciada do
+sujeito (um item que voltou à fila recomeça a contar; reserva liberada sem claim não conta) e
+`not_before` (backoff não é espera). O sweeper seleciona as linhas por essa espera efetiva, no SQL,
+até 200 por feature e varredura: linhas cuja espera recomeçou não ocupam o lote.
 
 **Desde a spec 0014** `remote_allowed_for=admins` significa "exige `engines.remote.use`"
 (`shared/iam/remote.py`; em `IAM_MODE=off` continua sendo `is_effective_admin`, em `enforce`
@@ -401,9 +403,14 @@ qualquer motor.
 `MONITORING_PENDING_JOB_TIMEOUT_MINUTES` (120), sem linha aberta no backlog, sem tentativa em voo
 no ledger, sem sessão ao vivo e sem agendamento de crawler. Antes de falhar, confere o broker do
 Celery: se alguma fila (ou o hash `unacked`) ainda tem mensagem com o id do job, ele está na fila
-do caminho de hoje e fica como está; broker ilegível ⇒ nada é julgado. O job órfão vira `FAILED`
-com a mensagem de `JOB_PENDING_ORPHANED` (rechecado sob o lock da linha), espelho no Redis e
-`purge_source`. Não há re-enfileiramento automático: a mensagem original se perdeu, e reenfileirar
+do caminho de hoje e fica como está; broker ilegível ⇒ nada é julgado. As filas são lidas antes e
+depois do `unacked`, para ver uma mensagem que mudou de lugar durante a leitura. Uma ausência só
+não basta: o job precisa estar sem mensagem em duas execuções seguidas, com pelo menos 60 s entre
+elas (chave Redis `monitoring:pending_orphan_suspects`; Redis fora ⇒ nada é confirmado), e o broker
+é lido de novo sob o lock da linha, logo antes da falha. Os candidatos são paginados (até 10
+páginas de `MONITORING_BATCH_SIZE` por execução), para que jobs antigos ainda donos de mensagem não
+escondam órfãos mais novos. O job órfão vira `FAILED` com a mensagem de `JOB_PENDING_ORPHANED`
+(rechecado sob o lock da linha), espelho no Redis e `purge_source`. Não há re-enfileiramento automático: a mensagem original se perdeu, e reenfileirar
 às cegas passaria por fora do backlog e das cercas de tentativa da transcrição.
 
 ## Documentos por página (fatia 8)
