@@ -2,7 +2,7 @@
 What a remote attempt costs and how its function is sized (spec 0003, 4.6.6 and 4.7).
 
     rate   = P_gpu + cpu x P_cpu + memory_GiB x P_mem          (US$ per second of container)
-    hold   = (D / speed + 15 + P_cold x cold_s) x rate x (1 + margin)
+    hold   = (D / speed + 15 + max(cold_s, configured cold)) x rate x (1 + margin)
              reserved at placement; with E = 1 it is also the attempt's ceiling:
              deadline_at = spawned_at + reserved / rate
     actual = max(reported_seconds, measured_seconds) x rate     (settle, E = 1)
@@ -116,13 +116,16 @@ def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None) 
     Worst case, while the key (engine, feature, gpu, E) has fewer than 50 settled
     successful job rows - every item assumed cold, at the slow end of the speed:
 
-        (D / s_p20 + 15 + cold_s_p80) x rate x (1 + margin)
+        (D / s_p20 + 15 + max(cold_s_p80, configured cold)) x rate x (1 + margin)
 
     with s_p20 / cold_s_p80 from the key's ledger rows, else its latest benchmark,
-    else default_speed / E and the configured cold start. From 50 rows on, the
-    learned cost, which already includes cold starts and sharing:
+    else default_speed / E; the cold start is never below the configured one (see
+    cold_start_floor). From 50 rows on, the learned cost, which includes sharing:
 
-        D x q95(actual_usd / D) x (1 + margin)
+        max(D x q95(actual_usd / D), (15 + cold floor) x rate) x (1 + margin)
+
+    With E = 1 the hold is also the attempt's deadline, so the floor is what lets a
+    container that starts from zero finish a short item instead of being cancelled.
 
     `stats` is a speed.SpeedStats (or None: the defaults).
     """
@@ -130,10 +133,24 @@ def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None) 
         raise ValueError("A remote reservation needs the media duration")
     margin = _dec(config.get("margin", DEFAULT_MARGIN))
     if stats is not None and getattr(stats, "learned", False):
-        return round_up(_dec(float(media_seconds)) * _dec(stats.usd_per_s_q95) * (1 + margin))
+        learned = _dec(float(media_seconds)) * _dec(stats.usd_per_s_q95)
+        floor = _dec(FIXED_OVERHEAD_SECONDS + cold_start_floor(config)) * rate_usd_per_s(config, binding)
+        return round_up(max(learned, floor) * (1 + margin))
     speed, cold = worst_case_speed(config, binding, stats)
     seconds = _dec(float(media_seconds) / speed + FIXED_OVERHEAD_SECONDS + cold)
     return round_up(seconds * rate_usd_per_s(config, binding) * (1 + margin))
+
+
+def cold_start_floor(config: dict) -> float:
+    """
+    The configured cold start, the least any attempt is given for one.
+
+    The cold start the ledger learns is what the container reports: the model load in
+    its @enter (about 2 s). The provider scheduling and booting the container from
+    zero happens before that code runs, so it is never measured, and a deadline built
+    on the learned value alone cancels every attempt that lands on a cold container.
+    """
+    return float(config.get("cold_start_seconds") or DEFAULT_COLD_START_SECONDS)
 
 
 def worst_case_speed(config: dict, binding, stats=None):
@@ -141,9 +158,8 @@ def worst_case_speed(config: dict, binding, stats=None):
     speed = getattr(stats, "s_p20", None) if stats is not None else None
     if not speed or speed <= 0:
         speed = float(config.get("default_speed") or DEFAULT_SPEED) / binding.executions_per_worker
-    cold = getattr(stats, "cold_s_p80", None) if stats is not None else None
-    if cold is None:
-        cold = float(config.get("cold_start_seconds") or DEFAULT_COLD_START_SECONDS)
+    learned = getattr(stats, "cold_s_p80", None) if stats is not None else None
+    cold = max(float(learned or 0), cold_start_floor(config))
     return float(speed), float(cold)
 
 
