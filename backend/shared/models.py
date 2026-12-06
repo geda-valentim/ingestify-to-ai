@@ -1,5 +1,5 @@
 from sqlalchemy import LargeBinary
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, Text, Integer, BigInteger, SmallInteger, Enum, JSON, Index, UniqueConstraint
+from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, Text, Integer, BigInteger, SmallInteger, Numeric, Enum, JSON, Index, UniqueConstraint
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import relationship
 from datetime import datetime
@@ -69,6 +69,10 @@ class User(Base):
     # Spec 0019: 1 for the installation's single root user, NULL for everyone else. The
     # unique index (many NULLs allowed) is what guarantees there is at most one root.
     root_slot = Column(SmallInteger, nullable=True)
+    # Monthly ceiling of this user's remote (paid) engine spend, every feature together.
+    # NULL: each route's user_period_limit_usd applies; a value replaces it (0: never
+    # remote). Read by the dispatcher once per user per tick (shared.engines.user_limits).
+    remote_spend_limit_usd = Column(Numeric(12, 6), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 

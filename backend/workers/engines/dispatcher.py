@@ -12,8 +12,8 @@ One tick, as the leader of the epoch-fenced lease:
         for each step, in order, whose conditions hold for it:
           for each engine of the step, in the group's order:
             eligible? (active, healthy, deployed, not excluded, fits max_media_seconds,
-                       remote => the item may go remote, not reserved by an earlier
-                       blocking candidate)
+                       remote => the item may go remote and its user's spend limit is
+                       not 0, not reserved by an earlier blocking candidate)
             under the engine's row lock: in_flight < capacity and the money fits
             -> reserve (engine_usage), CAS waiting->assigned, COMMIT, then publish
         nothing fits -> unplaceable_since; on_no_engine=fail fails it after a while
@@ -36,7 +36,7 @@ from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from shared.engines import budget, dispatch, ledger, routing
+from shared.engines import budget, dispatch, ledger, routing, user_limits
 from shared.engines.capacity import bindings, deploy_state
 from shared.engines.store import in_flight
 from shared.models import Engine, EngineFeatureState, EngineUsage, FeatureRoute, JobDispatch
@@ -88,6 +88,8 @@ class _Tick:
     local_unhealthy: Dict[Tuple[str, str], bool] = field(default_factory=dict)
     # engines.remote.use of each item's user, decided at most once per tick (spec 0014 §4.6)
     remote_use: Dict[Optional[str], bool] = field(default_factory=dict)
+    # users.remote_spend_limit_usd of each item's user, read at most once per tick
+    spend_override: Dict[Optional[str], Optional[Decimal]] = field(default_factory=dict)
 
 
 def _session(session_factory) -> Session:
@@ -267,6 +269,9 @@ def _ineligible(tick: _Tick, engine: Engine, cand: JobDispatch, feature: str, bl
         # Before every transient refusal ("blocked", "full"): an item that may never
         # use this engine is not waiting for its capacity, on_no_engine decides (CA9).
         return "not_remote_allowed"
+    if db is not None and route is not None and executor.remote and _remote_blocked_by_cap(tick, db, route, cand):
+        # A user limit of 0: never remote, also before the transient refusals
+        return "user_cap"
     from shared.engine_control.registry import external_data
     if external_data(engine.adapter_type) and not cand.remote_allowed:
         return 'not_remote_allowed'
@@ -401,6 +406,31 @@ def _may_use_remote(tick: _Tick, db: Session, route, cand: JobDispatch) -> bool:
     return tick.remote_use[key]
 
 
+def _user_limit(tick: _Tick, db: Session, route, cand: JobDispatch) -> Optional[Decimal]:
+    """
+    The item's user's remote spend limit on this route: users.remote_spend_limit_usd
+    when set, else route.user_period_limit_usd (shared.engines.user_limits). The
+    override is read at most once per user per tick (one primary-key read of one
+    column), like `_may_use_remote`. An item without a user has the route's limit.
+    """
+    key = cand.user_id
+    if not key:
+        return user_limits.effective_limit(None, route.user_period_limit_usd)
+    if key not in tick.spend_override:
+        try:
+            tick.spend_override[key] = user_limits.read_override(db, key)
+        except Exception as e:  # cannot tell: never spend on someone we cannot vouch for
+            logger.warning(f"[ENGINES] remote spend limit of user {key} could not be read, no remote: {e}")
+            db.rollback()
+            tick.spend_override[key] = Decimal("0")
+    return user_limits.effective_limit(tick.spend_override[key], route.user_period_limit_usd)
+
+
+def _remote_blocked_by_cap(tick: _Tick, db: Session, route, cand: JobDispatch) -> bool:
+    """The user's limit is 0: remote engines are never an option for this item"""
+    return user_limits.blocks_remote(_user_limit(tick, db, route, cand))
+
+
 def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, index: int, step: dict,
            reason: str) -> str:
     feature = route.feature
@@ -411,6 +441,8 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
         return "not_remote_allowed"
     binding = bindings(engine.config or {})[feature]
     estimate = _estimate(executor, engine, binding, cand, db)
+    # Read before the engine row lock (cached per user per tick)
+    user_limit = _user_limit(tick, db, route, cand) if executor.remote and cand.user_id else None
     now = tick.now
     try:
         if not lease.holds(db, tick.epoch):
@@ -431,10 +463,10 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
             refusal = "budget"
         elif not budget.spend_cap_ok(db, locked, feature, step.get("spend_cap"), estimate, now):
             refusal = "spend_cap"
-        elif (executor.remote and route.user_period_limit_usd is not None
-                # Every route with a remote executor, `admins` too, bootstrap not exempt (0014 CA10)
-                and cand.user_id and budget.user_committed(db, cand.user_id, period) + estimate
-                > Decimal(str(route.user_period_limit_usd))):
+        elif (user_limit is not None
+                # Every route with a remote executor, `admins` too, bootstrap not exempt (0014 CA10);
+                # the user's override replaces the route's limit, 0 refuses whatever the estimate
+                and user_limits.over_limit(user_limit, budget.user_committed(db, cand.user_id, period), estimate)):
             refusal = "user_cap"
         if refusal:
             db.rollback()
@@ -552,6 +584,8 @@ def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: En
         return False
     if _remote(engine, executor) and not _may_use_remote(tick, db, route, cand):
         return False  # it could never run there: passing it over is not a skip
+    if executor.remote and _remote_blocked_by_cap(tick, db, route, cand):
+        return False  # a user limit of 0: same, it never runs remote
     max_media = (engine.config or {}).get("max_media_seconds")
     if max_media and cand.media_seconds is not None and float(cand.media_seconds) > float(max_media):
         return False
@@ -586,17 +620,20 @@ def _keeps_reservation(tick: _Tick, db: Session, route, cand: JobDispatch, engin
     A reservation (blocked_engine_id) earned while the user had engines.remote.use
     does not survive its revocation: the remote engine would idle for an item that
     can never run there. The row's reservation and skip count are dropped (CA9).
+    The same holds once the user's remote spend limit is set to 0.
     """
     engine = engines.get(cand.blocked_engine_id)
     executor = executors.get(engine.adapter_type) if engine is not None else None
-    if executor is None or not _remote(engine, executor) or _may_use_remote(tick, db, route, cand):
+    if executor is None or not _remote(engine, executor) or (
+            _may_use_remote(tick, db, route, cand)
+            and not (executor.remote and _remote_blocked_by_cap(tick, db, route, cand))):
         return True
     db.execute(update(JobDispatch).where(JobDispatch.id == cand.id, JobDispatch.state == "waiting",
                                          JobDispatch.blocked_engine_id == cand.blocked_engine_id)
                .values(blocked_engine_id=None, skip_count=0).execution_options(synchronize_session=False))
     db.commit()
-    logger.info(f"[ENGINES] {route.feature} item {cand.id}: engines.remote.use revoked, "
-                f"drops its reservation of {engine.slug}")
+    logger.info(f"[ENGINES] {route.feature} item {cand.id}: engines.remote.use revoked or remote spend "
+                f"limit 0, drops its reservation of {engine.slug}")
     return False
 
 
