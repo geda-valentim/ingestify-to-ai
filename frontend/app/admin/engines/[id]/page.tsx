@@ -16,7 +16,7 @@ import {
   Pill,
   QueryError,
   adminRetry,
-  formatAgo,
+  formatAgoPt,
 } from "@/components/admin/compute-ui";
 import {
   BudgetSummary,
@@ -91,7 +91,7 @@ function EngineDetail({
 }) {
   const local = isLocal(engine);
   const features = Object.entries(engine.features) as [Feature, NonNullable<Engine["features"][Feature]>][];
-  const { managed } = useEngineManaged(engine);
+  const { managed, loading } = useEngineManaged(engine);
 
   return (
     <div className="space-y-4">
@@ -109,7 +109,7 @@ function EngineDetail({
                 <CardTitle className="text-2xl">{engine.display_name}</CardTitle>
                 <CardDescription>
                   <code className="font-mono">{engine.slug}</code> · {adapterLabel(engine.adapter_type)} · versão{" "}
-                  {engine.version} · alterado {formatAgo(engine.updated_at)}
+                  {engine.version} · alterado {formatAgoPt(engine.updated_at)}
                 </CardDescription>
               </div>
             </div>
@@ -137,7 +137,7 @@ function EngineDetail({
           {features.length === 0 && (
             <>
               <p className="text-sm text-muted-foreground">Nenhuma funcionalidade ligada a este motor.</p>
-              <CliDisclosure commands={[setCapacityCommand(engine, "transcription")]} />
+              {!managed && <CliDisclosure commands={[setCapacityCommand(engine, "transcription")]} />}
             </>
           )}
           {features.map(([feature, cap]) => (
@@ -146,8 +146,11 @@ function EngineDetail({
                 engine={engine}
                 feature={feature}
                 cap={cap}
-                showCommands
-                actions={<CapacityEditor engine={engine} feature={feature} cap={cap} managed={managed} />}
+                // The CLI goes through the same guard: a managed engine refuses set-capacity too.
+                showCommands={!managed}
+                actions={
+                  <CapacityEditor engine={engine} feature={feature} cap={cap} managed={managed} loading={loading} />
+                }
               />
               {!local && (cap.deployed_fingerprint || cap.expected_fingerprint) && (
                 <p className="text-xs text-muted-foreground px-1">
@@ -157,12 +160,12 @@ function EngineDetail({
                       {" "}· um deploy agora enviaria <code className="font-mono">{cap.expected_fingerprint}</code>
                     </>
                   )}
-                  {cap.deployed_at && <> · verificado {formatAgo(cap.deployed_at)}</>}
+                  {cap.deployed_at && <> · verificado {formatAgoPt(cap.deployed_at)}</>}
                 </p>
               )}
             </div>
           ))}
-          {!managed && <CapacityEditor engine={engine} managed={false} />}
+          {!managed && <CapacityEditor engine={engine} managed={false} loading={loading} />}
         </CardContent>
       </Card>
 
@@ -262,7 +265,7 @@ function LastTest({ engine }: { engine: Engine }) {
     <p className="text-sm flex flex-wrap items-center gap-2">
       <span className="text-muted-foreground">Último teste</span>
       {test.ok ? <Pill tone="ok" icon={CheckCircle2}>aprovado</Pill> : <Pill tone="bad" icon={XCircle}>falhou{test.code ? ` (${test.code})` : ""}</Pill>}
-      <span className="text-xs text-muted-foreground">{formatAgo(test.at)}</span>
+      <span className="text-xs text-muted-foreground">{formatAgoPt(test.at)}</span>
       {test.detail && <span className="text-xs text-muted-foreground w-full">{test.detail}</span>}
     </p>
   );

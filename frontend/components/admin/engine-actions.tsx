@@ -17,6 +17,7 @@ import {
   errorCode,
   errorProblems,
   executionSiteText,
+  failedTests,
   gpuRows,
   gpusBody,
   isManagedEngine,
@@ -44,7 +45,9 @@ import {
   CommandHint,
   ENGINES_CLI,
   ENGINES_CLI_REMOTE,
+  HealthBadge,
   Pill,
+  StatusBadge,
   adminRetry,
   featureTitle,
   formatUsd,
@@ -127,7 +130,7 @@ function ActionDialog<T>({
   confirmDisabled = false,
   run,
   renderResult,
-  onOpen,
+  onOpenChange,
 }: {
   action: EngineActionId;
   trigger: React.ReactNode;
@@ -138,27 +141,28 @@ function ActionDialog<T>({
   confirmDisabled?: boolean;
   run: () => Promise<T>;
   renderResult: (data: T) => React.ReactNode;
-  /** Called each time the dialog opens: forms reload the engine's current values. */
-  onOpen?: () => void;
+  /** Called when the dialog opens or closes: forms reload the engine's current values. */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
   const mutation = useMutation({
     mutationFn: run,
-    onSettled: () => invalidateEngineQueries(client),
+    // Not awaited: the result shows at once; the engine views refetch in the background.
+    onSettled: () => {
+      void invalidateEngineQueries(client);
+    },
   });
   const done = mutation.isSuccess || mutation.isError;
   const wait = ENGINE_ACTIONS[action].waitSeconds;
+  const change = (next: boolean) => {
+    if (mutation.isPending) return;
+    setOpen(next);
+    if (!next) mutation.reset();
+    onOpenChange?.(next);
+  };
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (mutation.isPending) return;
-        setOpen(next);
-        if (next) onOpen?.();
-        else mutation.reset();
-      }}
-    >
+    <Dialog open={open} onOpenChange={change}>
       <DialogTrigger asChild>
         <Button variant={triggerVariant} size="sm">
           {trigger}
@@ -184,12 +188,12 @@ function ActionDialog<T>({
         )}
         <DialogFooter className="gap-2">
           {done ? (
-            <Button variant="outline" onClick={() => { setOpen(false); mutation.reset(); }}>
+            <Button variant="outline" onClick={() => change(false)}>
               Fechar
             </Button>
           ) : (
             <>
-              <Button variant="outline" disabled={mutation.isPending} onClick={() => setOpen(false)}>
+              <Button variant="outline" disabled={mutation.isPending} onClick={() => change(false)}>
                 Cancelar
               </Button>
               <Button
@@ -208,11 +212,16 @@ function ActionDialog<T>({
 
 function EngineStateResult({ engine, what }: { engine: Engine; what: string }) {
   return (
-    <p className="flex items-center gap-1.5">
-      <CheckCircle2 className="h-4 w-4 text-green-600" aria-hidden />
-      {what} Status agora: <span className="font-medium">{engine.status}</span> · saúde{" "}
-      <span className="font-medium">{engine.health}</span>.
-    </p>
+    <div className="space-y-1">
+      <p className="flex items-center gap-1.5">
+        <CheckCircle2 className="h-4 w-4 text-green-600" aria-hidden />
+        {what}
+      </p>
+      <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+        Agora: <StatusBadge status={engine.status} />
+        <HealthBadge health={engine.health} reason={engine.health_reason} />
+      </p>
+    </div>
   );
 }
 
@@ -243,10 +252,13 @@ const ACTION_TEXT: Record<"activate" | "test" | "reset-health" | "reconcile", st
     "Lê no provedor o gasto do período e compara com o registro local. O maior dos dois conta para o orçamento.",
 };
 
-function pauseText(local: boolean) {
-  return local
-    ? "Pausar o motor local barra novas colocações de TODAS as suas funcionalidades (transcrição, conversão, visão…) neste servidor, até ativar de novo. O trabalho em andamento termina."
-    : "O dispatcher deixa de colocar trabalho novo neste motor. O trabalho em andamento termina.";
+function pauseText(engine: Engine) {
+  if (engine.adapter_type !== "local")
+    return "O dispatcher deixa de colocar trabalho novo neste motor. O trabalho em andamento termina.";
+  const bound = Object.keys(engine.features).map(featureTitle);
+  return `Pausar o motor local barra novas colocações de TODAS as suas funcionalidades${
+    bound.length ? ` (${bound.join(", ")})` : ""
+  } neste servidor, até ativar de novo. O trabalho em andamento termina.`;
 }
 
 function lifecycleCommands(engine: Engine): string[] {
@@ -274,9 +286,12 @@ export function EngineLifecycleActions({ engine }: { engine: Engine }) {
       </p>
       {allowed ? (
         <div className="flex flex-wrap gap-2">
-          {lifecycleActions(engine).map((action) => (
-            <LifecycleButton key={action} engine={engine} action={action} />
-          ))}
+          <StatusToggle engine={engine} />
+          {lifecycleActions(engine)
+            .filter((action) => action !== "pause" && action !== "activate")
+            .map((action) => (
+              <LifecycleButton key={action} engine={engine} action={action} />
+            ))}
         </div>
       ) : (
         <p className="text-xs text-muted-foreground">
@@ -292,39 +307,46 @@ export function EngineLifecycleActions({ engine }: { engine: Engine }) {
   );
 }
 
-function LifecycleButton({ engine, action }: { engine: Engine; action: EngineActionId }) {
+/**
+ * Ativar or Pausar. One component for both, so the open dialog survives the
+ * status flip that its own success causes; the action is frozen while it is open.
+ */
+function StatusToggle({ engine }: { engine: Engine }) {
+  const current: "pause" | "activate" = engine.status === "active" ? "pause" : "activate";
+  const [frozen, setFrozen] = useState<"pause" | "activate" | null>(null);
+  const action = frozen ?? current;
+  const name = engine.display_name;
   const local = engine.adapter_type === "local";
+  return (
+    <ActionDialog
+      action={action}
+      trigger={action === "pause" ? "Pausar" : "Ativar"}
+      triggerVariant={action === "pause" ? "outline" : "default"}
+      title={action === "pause" ? `Pausar ${name}?` : `Ativar ${name}?`}
+      onOpenChange={(open) => setFrozen(open ? current : null)}
+      run={() =>
+        action === "pause"
+          ? computeAdminApi.pause(engine.id, engine.version)
+          : computeAdminApi.activate(engine.id, engine.version)
+      }
+      renderResult={(e) => (
+        <EngineStateResult engine={e} what={action === "pause" ? "Motor pausado." : "Motor ativado."} />
+      )}
+    >
+      <p>
+        {action === "pause"
+          ? pauseText(engine)
+          : local
+            ? "O motor local volta a receber novas colocações em todas as suas funcionalidades."
+            : ACTION_TEXT.activate}
+      </p>
+    </ActionDialog>
+  );
+}
+
+function LifecycleButton({ engine, action }: { engine: Engine; action: EngineActionId }) {
   const name = engine.display_name;
   switch (action) {
-    case "pause":
-      return (
-        <ActionDialog
-          action="pause"
-          trigger="Pausar"
-          title={`Pausar ${name}?`}
-          run={() => computeAdminApi.pause(engine.id, engine.version)}
-          renderResult={(e) => <EngineStateResult engine={e} what="Motor pausado." />}
-        >
-          <p>{pauseText(local)}</p>
-        </ActionDialog>
-      );
-    case "activate":
-      return (
-        <ActionDialog
-          action="activate"
-          trigger="Ativar"
-          triggerVariant="default"
-          title={`Ativar ${name}?`}
-          run={() => computeAdminApi.activate(engine.id, engine.version)}
-          renderResult={(e) => <EngineStateResult engine={e} what="Motor ativado." />}
-        >
-          <p>
-            {local
-              ? "O motor local volta a receber novas colocações em todas as suas funcionalidades."
-              : ACTION_TEXT.activate}
-          </p>
-        </ActionDialog>
-      );
     case "test":
       return (
         <ActionDialog
@@ -405,7 +427,14 @@ export function TestAllEnginesButton({ engines }: { engines: Engine[] }) {
       renderResult={(r) => {
         const rows = Object.entries(r.results ?? {});
         if (rows.length === 0) return <p>Nenhum motor remoto com credenciais para testar.</p>;
+        const failed = failedTests(r.results);
         return (
+          <>
+          <p className="font-medium">
+            {failed.length === 0
+              ? `${rows.length} de ${rows.length} aprovados.`
+              : `${failed.length} de ${rows.length} falharam: ${failed.join(", ")}.`}
+          </p>
           <ul className="space-y-2">
             {rows.map(([slug, report]) => (
               <li key={slug} className="space-y-1">
@@ -414,6 +443,7 @@ export function TestAllEnginesButton({ engines }: { engines: Engine[] }) {
               </li>
             ))}
           </ul>
+          </>
         );
       }}
     >
@@ -433,6 +463,7 @@ export function useEngineManaged(engine: Engine) {
     refetchInterval: 5000,
     retry: adminRetry,
   });
+  // `loading` stays true only while the first answer is pending (an error ends it).
   return { managed: isManagedEngine(runtime.data), loading: runtime.isLoading };
 }
 
@@ -445,14 +476,17 @@ export function CapacityEditor({
   feature,
   cap,
   managed,
+  loading = false,
 }: {
   engine: Engine;
   feature?: Feature;
   cap?: FeatureCapacity;
   managed: boolean;
+  /** runtime-status not answered yet: show nothing rather than a form that may be refused. */
+  loading?: boolean;
 }) {
   const user = useAuthStore((s) => s.user);
-  if (!canRunEngineAdmin(user)) return null;
+  if (!canRunEngineAdmin(user) || loading) return null;
   if (managed) return <ManagedNotice />;
   return <CapacityForm engine={engine} feature={feature} cap={cap} />;
 }
@@ -487,8 +521,9 @@ function CapacityForm({
     workers < 0 ||
     !Number.isInteger(executions) ||
     executions < 1 ||
-    (!local && !form.device.trim());
+    (!local && gpuOptions.length > 0 && !form.device.trim());
   const id = `${engine.id}-${feature ?? "new"}`;
+  if (!feature && freeFeatures.length === 0) return null;
   return (
     <ActionDialog
       action="capacity"
@@ -496,7 +531,8 @@ function CapacityForm({
       title={feature ? `Capacidade de ${featureTitle(feature)}` : "Adicionar funcionalidade"}
       confirmLabel="Salvar capacidade"
       confirmDisabled={invalid}
-      onOpen={() => {
+      onOpenChange={(open) => {
+        if (!open) return;
         setForm(initial);
         setTarget(feature ?? "");
       }}
@@ -582,7 +618,7 @@ function CapacityForm({
           <Input
             id={`${id}-device`}
             value={form.device}
-            placeholder="L4"
+            placeholder="opcional"
             onChange={(e) => setForm({ ...form, device: e.target.value })}
           />
         )}
@@ -616,7 +652,7 @@ export function GpusEditor({ engine }: { engine: Engine }) {
       title="GPUs declaradas deste servidor"
       confirmLabel="Salvar GPUs"
       confirmDisabled={invalid}
-      onOpen={() => setRows(gpuRows(engine.config.gpus))}
+      onOpenChange={(open) => open && setRows(gpuRows(engine.config.gpus))}
       run={() => computeAdminApi.setGpus(engine.id, gpusBody(rows, engine.version))}
       renderResult={() => <p>GPUs salvas; todos os bindings foram revalidados.</p>}
     >

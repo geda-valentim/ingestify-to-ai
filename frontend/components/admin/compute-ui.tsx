@@ -37,6 +37,7 @@ import type {
 } from "@/types/compute";
 import { FEATURE_TITLES } from "@/types/compute";
 import { formatDistanceToNow } from "date-fns";
+import { ptBR } from "date-fns/locale";
 import { NEXT_STEP_LABELS, guidedError } from "@/lib/admin-errors";
 
 /** Where the engines CLI runs (backend/scripts/engines.py is baked into the api image). */
@@ -173,6 +174,16 @@ export function formatAgo(iso: string | null | undefined): string {
   if (!iso) return "never";
   try {
     return formatDistanceToNow(parseApiDate(iso), { addSuffix: true });
+  } catch {
+    return iso;
+  }
+}
+
+/** `formatAgo` for the pt-BR engine pages ("há 3 dias"). */
+export function formatAgoPt(iso: string | null | undefined): string {
+  if (!iso) return "nunca";
+  try {
+    return formatDistanceToNow(parseApiDate(iso), { addSuffix: true, locale: ptBR });
   } catch {
     return iso;
   }

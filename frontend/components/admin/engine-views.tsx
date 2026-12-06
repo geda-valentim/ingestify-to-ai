@@ -13,7 +13,7 @@ import {
   Pill,
   StatusBadge,
   featureTitle,
-  formatAgo,
+  formatAgoPt,
   formatUsd,
 } from "@/components/admin/compute-ui";
 
@@ -197,7 +197,7 @@ export function CredentialsSummary({ engine }: { engine: Engine }) {
         </span>
       ))}
       {engine.credentials_updated_at && (
-        <span className="text-xs text-muted-foreground">alteradas {formatAgo(engine.credentials_updated_at)}</span>
+        <span className="text-xs text-muted-foreground">alteradas {formatAgoPt(engine.credentials_updated_at)}</span>
       )}
     </div>
   );
