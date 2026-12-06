@@ -5,6 +5,8 @@ Admin API for feature routes and the dispatcher (spec 0003, Appendix B).
     PUT    /admin/routing/{feature}   create or replace a route (validated; audited)
     DELETE /admin/routing/{feature}   remove it: the route drains back to today's path (202)
     GET    /admin/engines/status      in flight / capacity, backlog per feature, the dispatcher lease
+    GET    /admin/engines/usage-stats execution stats of routed attempts per engine or worker
+    GET    /admin/engines/usage       the attempts of one job (engine, worker, timings, cost, outcome)
 
 Reads need `platform.routing.read`; changes need `platform.routing.update` and a
 login session (JWT), and are audited (spec 0014 §4.7).
@@ -14,9 +16,9 @@ live worker-remote (409 otherwise).
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -26,7 +28,7 @@ from api.engine_admin_routes import _alive_by_feature, _remote_worker_alive, fin
 from api.iam_deps import require
 from shared.auth import verify_password
 from shared.database import get_db
-from shared.engines import dispatch, routing
+from shared.engines import dispatch, routing, usage_stats
 from shared.engines.capacity import bindings
 from shared.engines.features import FEATURES
 from shared.engines.store import in_flight
@@ -37,6 +39,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["Admin - Engines"], route_class=GuidedRoute)
 
 ROUTING_READ = require("platform.routing.read")
+FeatureName = Literal[tuple(FEATURES)]  # transcription | document_conversion | vision
 # Same rule and detail as the 0009 `require_admin_session` it replaces (CA12).
 ROUTING_UPDATE = require(
     "platform.routing.update",
@@ -172,6 +175,32 @@ async def engines_status(admin_user=Depends(ROUTING_READ), db: Session = Depends
         "backlog": {feature: _backlog(db, feature, now) for feature in FEATURES},
         "remote_worker": _remote_worker_view(),
     }
+
+
+@router.get("/engines/usage-stats", summary="Estatísticas de execução por engine ou worker")
+async def engine_usage_stats(
+    feature: Optional[FeatureName] = Query(None, description="Uma funcionalidade; vazio = todas"),
+    period: Literal["24h", "7d", "30d"] = Query("24h", description="Janela por created_at da tentativa"),
+    group_by: Literal["engine", "worker"] = Query(
+        "engine", description="`worker`: por worker local (nó Celery) ou container remoto"),
+    admin_user=Depends(ROUTING_READ), db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Attempts of routed work (engine_usage, kind=job) in the period: counts, failures
+    per error_code, measured_seconds avg/p50/p95, cold start, media seconds, speed
+    and cost, per engine or per worker. Today's direct path (no route) is not in
+    the ledger. See shared.engines.usage_stats for what each duration measures.
+    """
+    return usage_stats.stats(db, period=period, feature=feature, group_by=group_by)
+
+
+@router.get("/engines/usage", summary="Tentativas de execução de um job")
+async def engine_usage_of_job(
+    job_id: str = Query(..., min_length=1, max_length=64, description="Job principal ou job de página"),
+    admin_user=Depends(ROUTING_READ), db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Every attempt of one job (its pages included), oldest first: engine, worker, timings, cost, outcome"""
+    return {"job_id": job_id, "attempts": usage_stats.job_attempts(db, job_id)}
 
 
 def _remote_worker_view() -> Optional[Dict[str, Any]]:

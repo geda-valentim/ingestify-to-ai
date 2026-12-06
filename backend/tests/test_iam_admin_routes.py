@@ -166,6 +166,8 @@ READS = [
     ("GET", "/admin/docling/cold-starts"),
     ("GET", "/admin/routing"),
     ("GET", "/admin/engines/status"),
+    ("GET", "/admin/engines/usage-stats"),
+    ("GET", "/admin/engines/usage?job_id=job-1"),
 ]
 OPERATOR_MUTATIONS = [
     ("POST", "/admin/jobs/recover-stuck", None),
