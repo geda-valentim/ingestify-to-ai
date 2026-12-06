@@ -68,11 +68,13 @@ from api.deps import (
     owned_folder_or_404,
     owned_project_or_404,
 )
-from api.iam_deps import Scope, authorized, owned_page, require, visible
+from api.iam_deps import Scope, authorized, owned_page, platform_view, request_decider, request_principal, require, visible
 from shared.utils import sanitize_upload_filename
 from shared.tags import set_job_tags
 from shared.iam.remote import can_use_remote
 from shared.engines import dispatch as engine_dispatch
+from shared.engines import usage_stats
+from shared.iam.decide import Decider
 from shared import page_retry
 from shared.transcription import is_media_filename
 from api.transcription_options import admission as transcription_admission, media_input_kind
@@ -2830,6 +2832,7 @@ def job_kind(source_type: Optional[str]) -> str:
 
 @router.get("/jobs", summary="Listar jobs do usuário")
 async def list_jobs(
+    request: Request,
     limit: int = 50,
     offset: int = 0,
     status: Optional[str] = None,
@@ -2841,7 +2844,17 @@ async def list_jobs(
     folder_id: Optional[str] = Query(
         None, description="Só jobs desta pasta, ou `root` para os jobs do projeto que não estão em pasta nenhuma "
                           "(`root` exige `project_id`)."),
+    engine: Optional[str] = Query(
+        None, max_length=64,
+        description="Só administradores (`platform.routing.read`): jobs com ao menos uma tentativa nesta engine "
+                    "(slug: `local`, `modal_1`...). Sem a permissão: 403 `JOB_FILTER_FORBIDDEN`."),
+    worker: Optional[str] = Query(
+        None, max_length=128,
+        description="Só administradores (`platform.routing.read`): jobs com ao menos uma tentativa neste worker "
+                    "(nó Celery local ou container remoto, como em `GET /admin/engines/workers`). "
+                    "Sem a permissão: 403 `JOB_FILTER_FORBIDDEN`."),
     scope: Scope = Depends(visible(Job, "jobs.read")),
+    decider: Decider = Depends(request_decider),
     db: Session = Depends(get_db),
 ):
     """
@@ -2861,12 +2874,19 @@ async def list_jobs(
     - `folder_id`: só jobs da pasta (pasta alheia: 404), ou `root` com `project_id`
       para os jobs sem pasta. Sem `project_id`, o projeto é o da pasta.
     - `job_type`: `main` (padrão) ou `all`
+    - `engine`, `worker`: só para quem tem `platform.routing.read` (administradores):
+      jobs com ao menos uma tentativa registrada (`engine_usage`) nessa engine e/ou
+      nesse worker; os dois juntos valem para a mesma tentativa. Quem não tem a
+      permissão recebe 403 `JOB_FILTER_FORBIDDEN`. O filtro só estreita a lista:
+      ela continua mostrando apenas os jobs do próprio usuário.
 
     ## Retorno:
     `{total, limit, offset, jobs, counts}`. `total` é o total filtrado antes da
     paginação; `counts` traz quantos jobs há em cada status com os demais
     filtros aplicados (para montar os filtros da interface). Cada job traz
-    `project: {id, name}` e `folder: {id, name} | null`.
+    `project: {id, name}` e `folder: {id, name} | null`. Para quem tem
+    `platform.routing.read`, cada job traz também `ran_on`: engine e worker da
+    última tentativa (`null` se o job não passou pelo roteamento de engines).
     """
     limit = max(1, min(limit, 100))
     offset = max(0, offset)
@@ -2878,9 +2898,18 @@ async def list_jobs(
     tag_filter = parse_tags_or_422(tag)
     project_id = (project_id or "").strip() or None
     folder_id = (folder_id or "").strip() or None
+    engine = (engine or "").strip() or None
+    worker = (worker or "").strip() or None
 
     current_user = scope.user
+    # Where a job ran is platform data (the engine_usage ledger): the same permission
+    # as /admin/engines/usage-stats, as IAM_MODE answers it (admins outside `enforce`).
+    sees_engines = "platform.routing.read" in platform_view(decider, request_principal(request, current_user)).permissions
+    if (engine or worker) and not sees_engines:
+        raise _coded(403, "JOB_FILTER_FORBIDDEN")
     query = db.query(Job).filter(scope.predicate)
+    if engine or worker:
+        query = query.filter(usage_stats.ran_on_filter(Job.id, engine=engine, worker=worker))
     # Location filters, ownership checked against MySQL (404 for unknown and foreign alike)
     project = owned_project_or_404(db, project_id, current_user) if project_id else None
     if folder_id == "root":
@@ -2960,6 +2989,12 @@ async def list_jobs(
             item["total_pages"] = job.total_pages
             item["pages_completed"] = job.pages_completed or 0
         jobs.append(item)
+
+    if sees_engines:
+        # One grouped query for the page, never one per row
+        ran_on = usage_stats.last_attempts(db, [item["job_id"] for item in jobs])
+        for item in jobs:
+            item["ran_on"] = ran_on.get(item["job_id"])
 
     return {"total": total, "limit": limit, "offset": offset, "jobs": jobs, "counts": counts}
 

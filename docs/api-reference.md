@@ -2,7 +2,7 @@
 
 Gerado do OpenAPI da aplicação por `scripts/generate_api_docs.py`. Não edite este arquivo à mão.
 
-API `1.16.0`: **149 operações HTTP** e **1 WebSocket(s)**.
+API `1.16.0`: **150 operações HTTP** e **1 WebSocket(s)**.
 
 Base pública de desenvolvimento: `https://dev.ingestify.ai/api`. Os caminhos abaixo são relativos à base.
 
@@ -77,6 +77,7 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | DELETE | `/admin/routing/{feature}` | Administrador (somente JWT) | Remover rota (volta ao caminho padrão) |
 | GET | `/admin/engines/status` | Administrador (JWT ou API key) | Dispatcher, trabalho em andamento e backlog |
 | GET | `/admin/engines/usage-stats` | Administrador (JWT ou API key) | Estatísticas de execução por engine ou worker |
+| GET | `/admin/engines/workers` | Administrador (JWT ou API key) | Engines e workers que executaram trabalho (filtro da lista de jobs) |
 | GET | `/admin/engines/usage` | Administrador (JWT ou API key) | Tentativas de execução de um job |
 | GET | `/admin/engine-adapters` | JWT | Adaptadores de engine, GPUs e limites |
 | GET | `/admin/engines` | JWT | Listar engines |
@@ -1260,12 +1261,19 @@ o progresso ao vivo dos jobs em andamento.
 - `folder_id`: só jobs da pasta (pasta alheia: 404), ou `root` com `project_id`
   para os jobs sem pasta. Sem `project_id`, o projeto é o da pasta.
 - `job_type`: `main` (padrão) ou `all`
+- `engine`, `worker`: só para quem tem `platform.routing.read` (administradores):
+  jobs com ao menos uma tentativa registrada (`engine_usage`) nessa engine e/ou
+  nesse worker; os dois juntos valem para a mesma tentativa. Quem não tem a
+  permissão recebe 403 `JOB_FILTER_FORBIDDEN`. O filtro só estreita a lista:
+  ela continua mostrando apenas os jobs do próprio usuário.
 
 ## Retorno:
 `{total, limit, offset, jobs, counts}`. `total` é o total filtrado antes da
 paginação; `counts` traz quantos jobs há em cada status com os demais
 filtros aplicados (para montar os filtros da interface). Cada job traz
-`project: {id, name}` e `folder: {id, name} | null`.
+`project: {id, name}` e `folder: {id, name} | null`. Para quem tem
+`platform.routing.read`, cada job traz também `ran_on`: engine e worker da
+última tentativa (`null` se o job não passou pelo roteamento de engines).
 
 Parâmetros:
 
@@ -1280,6 +1288,8 @@ Parâmetros:
 | `kind` | query | não | string / null |  | document, transcription ou image |
 | `project_id` | query | não | string / null |  | Só jobs deste projeto. |
 | `folder_id` | query | não | string / null |  | Só jobs desta pasta, ou `root` para os jobs do projeto que não estão em pasta nenhuma (`root` exige `project_id`). |
+| `engine` | query | não | string / null |  | Só administradores (`platform.routing.read`): jobs com ao menos uma tentativa nesta engine (slug: `local`, `modal_1`...). Sem a permissão: 403 `JOB_FILTER_FORBIDDEN`. |
+| `worker` | query | não | string / null |  | Só administradores (`platform.routing.read`): jobs com ao menos uma tentativa neste worker (nó Celery local ou container remoto, como em `GET /admin/engines/workers`). Sem a permissão: 403 `JOB_FILTER_FORBIDDEN`. |
 
 Respostas declaradas:
 
@@ -3023,6 +3033,32 @@ Parâmetros:
 | `feature` | query | não | string / null |  | Uma funcionalidade; vazio = todas |
 | `period` | query | não | string | default="24h"; enum=["24h", "7d", "30d"] | Janela por created_at da tentativa |
 | `group_by` | query | não | string | default="engine"; enum=["engine", "worker"] | `worker`: por worker local (nó Celery) ou container remoto |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | object | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+
+### GET /admin/engines/workers
+
+Engines e workers que executaram trabalho (filtro da lista de jobs)
+
+Autorização: **Administrador (JWT ou API key)**. Operation ID: `engine_workers_admin_engines_workers_get`.
+
+Every engine and the distinct workers (local Celery node or remote container) that
+ran attempts (engine_usage, kind=job) in the period, with attempt and job counts.
+It fills the `engine` / `worker` filter of `GET /jobs`. Counts cover every user's
+jobs; the job list itself stays limited to the caller's own jobs. At most
+`max_workers` workers (the busiest); `truncated` says more exist.
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `period` | query | não | string | default="7d"; enum=["24h", "7d", "30d"] | Janela por created_at da tentativa |
+| `feature` | query | não | string / null |  | Uma funcionalidade; vazio = todas |
 
 Respostas declaradas:
 

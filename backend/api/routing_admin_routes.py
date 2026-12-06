@@ -7,6 +7,7 @@ Admin API for feature routes and the dispatcher (spec 0003, Appendix B).
     GET    /admin/engines/status      in flight / capacity, backlog per feature, the dispatcher lease
     GET    /admin/engines/usage-stats execution stats of routed attempts per engine or worker
     GET    /admin/engines/usage       the attempts of one job (engine, worker, timings, cost, outcome)
+    GET    /admin/engines/workers     engines and distinct workers with counts (job list filter)
 
 Reads need `platform.routing.read`; changes need `platform.routing.update` and a
 login session (JWT), and are audited (spec 0014 §4.7).
@@ -192,6 +193,22 @@ async def engine_usage_stats(
     the ledger. See shared.engines.usage_stats for what each duration measures.
     """
     return usage_stats.stats(db, period=period, feature=feature, group_by=group_by)
+
+
+@router.get("/engines/workers", summary="Engines e workers que executaram trabalho (filtro da lista de jobs)")
+async def engine_workers(
+    period: Literal["24h", "7d", "30d"] = Query("7d", description="Janela por created_at da tentativa"),
+    feature: Optional[FeatureName] = Query(None, description="Uma funcionalidade; vazio = todas"),
+    admin_user=Depends(ROUTING_READ), db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Every engine and the distinct workers (local Celery node or remote container) that
+    ran attempts (engine_usage, kind=job) in the period, with attempt and job counts.
+    It fills the `engine` / `worker` filter of `GET /jobs`. Counts cover every user's
+    jobs; the job list itself stays limited to the caller's own jobs. At most
+    `max_workers` workers (the busiest); `truncated` says more exist.
+    """
+    return usage_stats.workers(db, period=period, feature=feature)
 
 
 @router.get("/engines/usage", summary="Tentativas de execução de um job")

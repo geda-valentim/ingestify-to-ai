@@ -99,6 +99,7 @@ PLATFORM_ROUTES = {
     "GET /admin/engines/status": ("platform.routing.read", False),
     "GET /admin/engines/usage-stats": ("platform.routing.read", False),
     "GET /admin/engines/usage": ("platform.routing.read", False),
+    "GET /admin/engines/workers": ("platform.routing.read", False),
     "PUT /admin/routing/{feature}": ("platform.routing.update", True),
     "DELETE /admin/routing/{feature}": ("platform.routing.update", True),
     "GET /admin/users": ("platform.users.read", False),

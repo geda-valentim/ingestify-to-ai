@@ -611,6 +611,13 @@ API_CATALOG = {
         },
         ["fix_input"],
     ),
+    "JOB_FILTER_FORBIDDEN": (
+        {
+            "en": "Filtering jobs by engine or worker requires the platform.routing.read permission (administrators).",
+            "pt": "Filtrar jobs por engine ou worker exige a permissão platform.routing.read (administradores).",
+        },
+        ["request_access"],
+    ),
     "FOLDER_ROOT_NEEDS_PROJECT": (
         {
             "en": "folder_id=root requires project_id.",
