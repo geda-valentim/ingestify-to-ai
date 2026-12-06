@@ -1,4 +1,6 @@
 import { API_URL, ApiError, PT_LANGUAGE, apiFetch, getHeaders } from "./api";
+import type { Binding, Engine, LocalGpuDeclared } from "@/types/compute";
+import type { TestReport } from "./engine-admin";
 import type {
   Capabilities,
   ModelProfile,
@@ -79,14 +81,20 @@ export const engineControlApi = {
     controlRequest<RuntimeStatus>(`${engine(id)}/runtime-status`),
   plan: (id: string, body: unknown) =>
     controlRequest<ControlPlan>(`${engine(id)}/operation-plans`, "POST", body),
-  execute: (id: string, plan: ControlPlan, key: string) =>
+  /** `confirmPaidOperation` comes from the review's explicit cost checkbox. */
+  execute: (
+    id: string,
+    plan: ControlPlan,
+    key: string,
+    confirmPaidOperation: boolean,
+  ) =>
     controlRequest<Operation>(
       `${engine(id)}/operations`,
       "POST",
       {
         plan_id: plan.plan_id,
         plan_hash: plan.plan_hash,
-        confirm_paid_operation: true,
+        confirm_paid_operation: confirmPaidOperation,
       },
       { "Idempotency-Key": key },
     ),
@@ -118,4 +126,46 @@ export const engineControlApi = {
       ["budget", "credentials", "gpus"].includes(action) ? "PUT" : "POST",
       { version, ...body },
     ),
+};
+
+/**
+ * Engine lifecycle, capacity and GPU writes of `backend/api/engine_admin_routes.py`
+ * (all `require_admin_session`). activate, pause, reset-health, capacity and GPUs
+ * run in the API; test, test-all and reconcile are sent to worker-remote through
+ * the control queue and the API waits for the answer.
+ */
+export const computeAdminApi = {
+  activate: (id: string, version: number) =>
+    controlRequest<Engine>(`${engine(id)}/activate`, "POST", { version }),
+  pause: (id: string, version: number) =>
+    controlRequest<Engine>(`${engine(id)}/pause`, "POST", { version }),
+  resetHealth: (id: string) =>
+    controlRequest<Engine>(`${engine(id)}/reset-health`, "POST"),
+  test: (id: string) =>
+    controlRequest<TestReport & { engine?: Engine }>(
+      `${engine(id)}/test`,
+      "POST",
+    ),
+  testAll: () =>
+    controlRequest<{ results: Record<string, TestReport> }>(
+      "/admin/engines/test-all",
+      "POST",
+    ),
+  reconcile: (id: string) =>
+    controlRequest<{
+      reconcile: Record<string, Record<string, unknown>>;
+      engine: Engine;
+    }>(`${engine(id)}/reconcile`, "POST"),
+  setCapacity: (
+    id: string,
+    feature: string,
+    body: Binding & { version: number },
+  ) =>
+    controlRequest<Engine>(
+      `${engine(id)}/features/${encodeURIComponent(feature)}`,
+      "PUT",
+      body,
+    ),
+  setGpus: (id: string, body: { gpus: LocalGpuDeclared[]; version: number }) =>
+    controlRequest<Engine>(`${engine(id)}/gpus`, "PUT", body),
 };

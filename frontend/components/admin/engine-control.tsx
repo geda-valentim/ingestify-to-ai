@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
@@ -26,7 +27,7 @@ import type {
 
 const labels: Record<string, string> = {
   test: "Testar",
-  reconcile: "Reconciliar gasto",
+  reconcile: "Conciliar gasto",
   deploy: "Deploy",
   start: "Iniciar",
   drain_stop: "Drenar e parar",
@@ -69,6 +70,9 @@ export function EngineControl({
   const [feature, setFeature] = useState("transcription");
   const [form, setForm] = useState<RuntimeProfile | null>(null);
   const [plan, setPlan] = useState<ControlPlan | null>(null);
+  // The explicit "I confirm the maximum cost" tick; reset whenever the plan changes.
+  const [costConfirmed, setCostConfirmed] = useState(false);
+  useEffect(() => setCostConfirmed(false), [plan?.plan_id]);
   const [operation, setOperation] = useState<string | null>(null);
   const [maxUsd, setMaxUsd] = useState("0.10");
   const [error, setError] = useState<unknown>(null);
@@ -313,27 +317,9 @@ export function EngineControl({
                 ))}
               </ul>
             )}
-            {(!libraryEnabled || user?.is_admin) &&
-              !!d?.credential_fields.length && (
-                <Button
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() =>
-                    perform(async () => {
-                      await api.quick(
-                        engine.id,
-                        engine.status === "active" ? "pause" : "activate",
-                        engine.version,
-                      );
-                      await refresh();
-                    })
-                  }
-                >
-                  {engine.status === "active"
-                    ? "Pausar novas colocações"
-                    : "Ativar colocações"}
-                </Button>
-              )}
+            <p className="text-xs text-muted-foreground">
+              Ativar e pausar o motor ficam no cartão do topo da página.
+            </p>
           </TabsContent>
           <TabsContent value="configuration" className="space-y-4">
             {libraryEnabled && featureReady && (
@@ -503,8 +489,12 @@ export function EngineControl({
               Revisar: {labels[plan.type] || plan.type}
             </h3>
             <p>
-              Revisão {plan.profile_revision ?? "—"} · reserva máxima US${" "}
+              Revisão {plan.profile_revision ?? "—"} · custo máximo estimado US${" "}
               {plan.estimated_max_usd}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              A API registra a operação; o executor do plano de controle a executa em segundo
+              plano e esta tela acompanha os eventos.
             </p>
             {plan.destructive && (
               <p className="text-amber-700">
@@ -517,12 +507,27 @@ export function EngineControl({
                 <li key={r}>{r}</li>
               ))}
             </ul>
+            <label className="flex items-start gap-2 text-sm">
+              <Checkbox
+                className="mt-0.5"
+                checked={costConfirmed}
+                onCheckedChange={(v) => setCostConfirmed(v === true)}
+              />
+              <span>
+                Confirmo o custo máximo de US$ {plan.estimated_max_usd}
+              </span>
+            </label>
             <div className="flex gap-2">
               <Button
-                disabled={busy}
+                disabled={busy || !costConfirmed}
                 onClick={() =>
                   perform(async () => {
-                    const op = await api.execute(engine.id, plan, key.current!);
+                    const op = await api.execute(
+                      engine.id,
+                      plan,
+                      key.current!,
+                      costConfirmed,
+                    );
                     setOperation(op.operation_id);
                     setPlan(null);
                     setTab("operations");

@@ -77,8 +77,15 @@ spec 0005 continuam pendentes.
 
 ## Diagnóstico rápido
 
-A UI Compute permite configurar e operar engines pelo controlador, além de mostrar os
-comandos Docker/CLI existentes. As leituras de engines e o controle usam sessão JWT. Com
+A UI Compute permite configurar e operar engines pelo controlador. Na página de cada motor,
+o administrador (sessão de login) executa **Ativar**, **Pausar**, **Testar conexão**,
+**Zerar saúde**, **Conciliar gasto**, edita a **Capacidade** (só em motor não gerenciado;
+num motor com perfil de execução a mudança vai pelo perfil em **Operar engine**) e as
+**GPUs** do motor local; `/admin/engines` tem **Testar todas**. Cada confirmação diz onde
+a ação roda: na API (imediato) ou no `worker-remote` pela fila de controle (teste e
+conciliação). Pausar o motor local barra novas colocações de todas as suas
+funcionalidades. O comando CLI equivalente fica em "Comando equivalente (CLI)". A revisão
+de uma operação paga exige marcar "Confirmo o custo máximo de US$ X". As leituras de engines e o controle usam sessão JWT. Com
 acesso de engines ligado (`IAM_MODE=enforce`, ou o alias depreciado
 `ENGINE_ACCESS_ENABLED=true`), usuários delegados veem apenas engines, perfis e ações
 permitidos por seus bindings de engines; o servidor revalida a autorização em cada etapa. Diagnósticos
