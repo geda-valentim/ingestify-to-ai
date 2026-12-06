@@ -2,7 +2,7 @@
 
 Gerado do OpenAPI da aplicação por `scripts/generate_api_docs.py`. Não edite este arquivo à mão.
 
-API `1.16.0`: **147 operações HTTP** e **1 WebSocket(s)**.
+API `1.16.0`: **149 operações HTTP** e **1 WebSocket(s)**.
 
 Base pública de desenvolvimento: `https://dev.ingestify.ai/api`. Os caminhos abaixo são relativos à base.
 
@@ -76,6 +76,8 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | PUT | `/admin/routing/{feature}` | Administrador (somente JWT) | Criar ou substituir a rota de uma funcionalidade |
 | DELETE | `/admin/routing/{feature}` | Administrador (somente JWT) | Remover rota (volta ao caminho padrão) |
 | GET | `/admin/engines/status` | Administrador (JWT ou API key) | Dispatcher, trabalho em andamento e backlog |
+| GET | `/admin/engines/usage-stats` | Administrador (JWT ou API key) | Estatísticas de execução por engine ou worker |
+| GET | `/admin/engines/usage` | Administrador (JWT ou API key) | Tentativas de execução de um job |
 | GET | `/admin/engine-adapters` | JWT | Adaptadores de engine, GPUs e limites |
 | GET | `/admin/engines` | JWT | Listar engines |
 | POST | `/admin/engines` | Administrador (somente JWT) | Criar conexão de engine |
@@ -3002,6 +3004,53 @@ Respostas declaradas:
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 200 | application/json | object | Successful Response |
+
+### GET /admin/engines/usage-stats
+
+Estatísticas de execução por engine ou worker
+
+Autorização: **Administrador (JWT ou API key)**. Operation ID: `engine_usage_stats_admin_engines_usage_stats_get`.
+
+Attempts of routed work (engine_usage, kind=job) in the period: counts, failures
+per error_code, measured_seconds avg/p50/p95, cold start, media seconds, speed
+and cost, per engine or per worker. Today's direct path (no route) is not in
+the ledger. See shared.engines.usage_stats for what each duration measures.
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `feature` | query | não | string / null |  | Uma funcionalidade; vazio = todas |
+| `period` | query | não | string | default="24h"; enum=["24h", "7d", "30d"] | Janela por created_at da tentativa |
+| `group_by` | query | não | string | default="engine"; enum=["engine", "worker"] | `worker`: por worker local (nó Celery) ou container remoto |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | object | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+
+### GET /admin/engines/usage
+
+Tentativas de execução de um job
+
+Autorização: **Administrador (JWT ou API key)**. Operation ID: `engine_usage_of_job_admin_engines_usage_get`.
+
+Every attempt of one job (its pages included), oldest first: engine, worker, timings, cost, outcome
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `job_id` | query | sim | string | minLength=1; maxLength=64 | Job principal ou job de página |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | object | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
 
 ### GET /admin/engine-adapters
 

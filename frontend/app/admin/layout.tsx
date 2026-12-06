@@ -13,6 +13,7 @@ import {
   Server,
   SlidersHorizontal,
   Shield,
+  Timer,
   Users,
 } from "lucide-react";
 import { authApi } from "@/lib/api";
@@ -35,6 +36,7 @@ const TABS = [
   { href: "/admin/gpus", label: "GPUs", icon: MemoryStick },
   { href: "/admin/routing", label: "Routing", icon: Route },
   { href: "/admin/status", label: "Status", icon: Activity },
+  { href: "/admin/executions", label: "Execuções", icon: Timer },
   { href: "/admin/users", label: "Usuários", icon: Users },
 ];
 

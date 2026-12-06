@@ -2755,6 +2755,165 @@
         "x-access": "admin"
       }
     },
+    "/admin/engines/usage-stats": {
+      "get": {
+        "tags": [
+          "Admin - Engines"
+        ],
+        "summary": "Estatísticas de execução por engine ou worker",
+        "description": "Attempts of routed work (engine_usage, kind=job) in the period: counts, failures\nper error_code, measured_seconds avg/p50/p95, cold start, media seconds, speed\nand cost, per engine or per worker. Today's direct path (no route) is not in\nthe ledger. See shared.engines.usage_stats for what each duration measures.",
+        "operationId": "engine_usage_stats_admin_engines_usage_stats_get",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "feature",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "transcription",
+                    "document_conversion",
+                    "vision"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Uma funcionalidade; vazio = todas",
+              "title": "Feature"
+            },
+            "description": "Uma funcionalidade; vazio = todas"
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "type": "string",
+              "description": "Janela por created_at da tentativa",
+              "default": "24h",
+              "title": "Period"
+            },
+            "description": "Janela por created_at da tentativa"
+          },
+          {
+            "name": "group_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "engine",
+                "worker"
+              ],
+              "type": "string",
+              "description": "`worker`: por worker local (nó Celery) ou container remoto",
+              "default": "engine",
+              "title": "Group By"
+            },
+            "description": "`worker`: por worker local (nó Celery) ou container remoto"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Engine Usage Stats Admin Engines Usage Stats Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-access": "admin"
+      }
+    },
+    "/admin/engines/usage": {
+      "get": {
+        "tags": [
+          "Admin - Engines"
+        ],
+        "summary": "Tentativas de execução de um job",
+        "description": "Every attempt of one job (its pages included), oldest first: engine, worker, timings, cost, outcome",
+        "operationId": "engine_usage_of_job_admin_engines_usage_get",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "Job principal ou job de página",
+              "title": "Job Id"
+            },
+            "description": "Job principal ou job de página"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Engine Usage Of Job Admin Engines Usage Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-access": "admin"
+      }
+    },
     "/admin/engine-adapters": {
       "get": {
         "tags": [
