@@ -136,6 +136,47 @@ export function capacityBody(
   return body;
 }
 
+/**
+ * What a replacement form edits, captured with the engine version it was read at.
+ * The PUT sends that captured version, never the one a later poll brought in, so a
+ * change made by another admin meanwhile answers 409 VERSION_CONFLICT instead of
+ * being overwritten by this stale form.
+ */
+export interface CapacitySnapshot {
+  form: CapacityForm;
+  binding: Binding | undefined;
+  version: number;
+}
+
+export function capacitySnapshot(
+  engine: Pick<Engine, "adapter_type" | "features" | "version">,
+  feature: string | undefined,
+): CapacitySnapshot {
+  const local = engine.adapter_type === "local";
+  const binding = feature
+    ? (engine.features as Record<string, { binding: Binding } | undefined>)[feature]?.binding
+    : undefined;
+  return {
+    form: {
+      workers: String(binding?.workers ?? 1),
+      executions_per_worker: String(binding?.executions_per_worker ?? 1),
+      device: (local ? binding?.gpu_ref : binding?.gpu_type) ?? "",
+    },
+    binding,
+    version: engine.version,
+  };
+}
+
+export function gpusSnapshot(engine: Pick<Engine, "config" | "version">): {
+  rows: GpuRow[];
+  version: number;
+} {
+  return { rows: gpuRows(engine.config.gpus), version: engine.version };
+}
+
+/** The engine changed after the form (or confirmation) read it. */
+export const VERSION_CONFLICT = "VERSION_CONFLICT";
+
 export interface GpuRow {
   ref: string;
   name: string;

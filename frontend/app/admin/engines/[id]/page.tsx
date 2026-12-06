@@ -149,7 +149,7 @@ function EngineDetail({
                 // The CLI goes through the same guard: a managed engine refuses set-capacity too.
                 showCommands={!managed}
                 actions={
-                  <CapacityEditor engine={engine} feature={feature} cap={cap} managed={managed} loading={loading} />
+                  <CapacityEditor engine={engine} feature={feature} managed={managed} loading={loading} />
                 }
               />
               {!local && (cap.deployed_fingerprint || cap.expected_fingerprint) && (

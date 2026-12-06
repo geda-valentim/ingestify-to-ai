@@ -107,3 +107,35 @@ assert.deepEqual(
   plain(m.failedTests({ a: { ok: true, code: null, detail: null }, b: { ok: false, code: "AUTH", detail: "x" } })),
   ["b"],
 );
+
+// Stale replacement forms (PR #149 review): the PUT carries the version captured
+// with the form data, not the one a later poll brought in, so another admin's change
+// answers 409 VERSION_CONFLICT instead of being overwritten.
+const opened = {
+  adapter_type: "local",
+  version: 4,
+  features: { transcription: { binding: { workers: 2, executions_per_worker: 1, gpu_ref: "gpu0", cpu: 3 } } },
+  config: { gpus: [{ ref: "gpu0", vram_gb: 16 }] },
+};
+const capSnap = m.capacitySnapshot(opened, "transcription");
+assert.equal(capSnap.version, 4);
+assert.deepEqual(plain(capSnap.form), { workers: "2", executions_per_worker: "1", device: "gpu0" });
+const polled = { ...opened, version: 5, config: { gpus: [{ ref: "gpu0", vram_gb: 16 }, { ref: "gpu1", vram_gb: 8 }] } };
+// A save after a poll still sends the snapshot's version (4), not polled.version (5).
+const capBody = m.capacityBody(true, capSnap.form, capSnap.binding, capSnap.version);
+assert.equal(capBody.version, 4);
+assert.equal(capBody.cpu, 3);
+const gpuSnap = m.gpusSnapshot(opened);
+assert.equal(m.gpusBody(gpuSnap.rows, gpuSnap.version).version, 4);
+assert.equal(m.gpusBody(gpuSnap.rows, gpuSnap.version).gpus.length, 1);
+// Reloading re-captures data and version together.
+const reloaded = m.gpusSnapshot(polled);
+assert.equal(reloaded.version, 5);
+assert.equal(reloaded.rows.length, 2);
+// A new feature (no binding yet) starts from defaults.
+assert.deepEqual(plain(m.capacitySnapshot(opened, undefined).form), {
+  workers: "1",
+  executions_per_worker: "1",
+  device: "",
+});
+assert.equal(m.errorCode({ detail: { code: m.VERSION_CONFLICT, message: "x" } }), "VERSION_CONFLICT");

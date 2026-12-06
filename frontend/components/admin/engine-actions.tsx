@@ -13,13 +13,16 @@ import { computeAdminApi, engineControlApi } from "@/lib/engine-control-api";
 import {
   ENGINE_ACTIONS,
   canRunEngineAdmin,
+  VERSION_CONFLICT,
   capacityBody,
+  capacitySnapshot,
   errorCode,
   errorProblems,
   executionSiteText,
   failedTests,
   gpuRows,
   gpusBody,
+  gpusSnapshot,
   isManagedEngine,
   lifecycleActions,
   type CapacityForm,
@@ -52,7 +55,7 @@ import {
   featureTitle,
   formatUsd,
 } from "@/components/admin/compute-ui";
-import type { Engine, Feature, FeatureCapacity } from "@/types/compute";
+import type { Engine, Feature } from "@/types/compute";
 
 const selectClass = "h-10 w-full rounded-md border bg-background px-3 text-sm";
 
@@ -84,13 +87,26 @@ export function CliDisclosure({
 }
 
 /** A refused action: the API's message and code, the activation problems, the managed hint. */
-function ActionError({ error }: { error: unknown }) {
+function ActionError({ error, onReload }: { error: unknown; onReload?: () => void }) {
   const body = error instanceof ApiError ? error.response.data : null;
   const problems = errorProblems(body);
   const code = errorCode(body);
   return (
     <div className="space-y-2">
       <AdminError error={error} />
+      {code === VERSION_CONFLICT && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/50 bg-amber-500/5 p-2 text-xs">
+          <span className="flex-1 min-w-[12rem]">
+            Outro administrador alterou este motor depois que você abriu esta janela. Nada foi
+            gravado. Recarregue para ver os dados atuais antes de salvar de novo.
+          </span>
+          {onReload && (
+            <Button size="sm" variant="outline" onClick={onReload}>
+              Recarregar dados atuais
+            </Button>
+          )}
+        </div>
+      )}
       {problems.length > 0 && (
         <ul className="list-disc pl-5 text-xs text-muted-foreground space-y-0.5">
           {problems.map((p) => (
@@ -131,6 +147,7 @@ function ActionDialog<T>({
   run,
   renderResult,
   onOpenChange,
+  onReload,
 }: {
   action: EngineActionId;
   trigger: React.ReactNode;
@@ -143,9 +160,15 @@ function ActionDialog<T>({
   renderResult: (data: T) => React.ReactNode;
   /** Called when the dialog opens or closes: forms reload the engine's current values. */
   onOpenChange?: (open: boolean) => void;
+  /**
+   * Re-read the engine and re-capture the form and its version (after a
+   * VERSION_CONFLICT). Resolves once the dialog holds the fresh data.
+   */
+  onReload?: () => Promise<void>;
 }) {
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [reloadError, setReloadError] = useState<unknown>(null);
   const mutation = useMutation({
     mutationFn: run,
     // Not awaited: the result shows at once; the engine views refetch in the background.
@@ -157,6 +180,7 @@ function ActionDialog<T>({
   const change = (next: boolean) => {
     if (mutation.isPending) return;
     setOpen(next);
+    setReloadError(null);
     if (!next) mutation.reset();
     onOpenChange?.(next);
   };
@@ -173,7 +197,25 @@ function ActionDialog<T>({
           <DialogDescription>{executionSiteText(action)}</DialogDescription>
         </DialogHeader>
         {/* A refusal keeps the form (a VRAM refusal is the usual one): fix and send again. */}
-        {mutation.isError && <ActionError error={mutation.error} />}
+        {mutation.isError && (
+          <ActionError
+            error={mutation.error}
+            onReload={
+              onReload &&
+              (async () => {
+                setReloadError(null);
+                try {
+                  await onReload();
+                  mutation.reset();
+                  void invalidateEngineQueries(client);
+                } catch (e) {
+                  setReloadError(e);
+                }
+              })
+            }
+          />
+        )}
+        {reloadError != null && <AdminError error={reloadError} title="Não foi possível recarregar o motor" />}
         {!mutation.isSuccess && <div className="space-y-3 text-sm">{children}</div>}
         {mutation.isPending && (
           <p className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
@@ -313,8 +355,10 @@ export function EngineLifecycleActions({ engine }: { engine: Engine }) {
  */
 function StatusToggle({ engine }: { engine: Engine }) {
   const current: "pause" | "activate" = engine.status === "active" ? "pause" : "activate";
-  const [frozen, setFrozen] = useState<"pause" | "activate" | null>(null);
-  const action = frozen ?? current;
+  const [frozen, setFrozen] = useState<{ action: "pause" | "activate"; version: number } | null>(null);
+  const action = frozen?.action ?? current;
+  // The version the confirmation was read at: a change by someone else answers VERSION_CONFLICT.
+  const version = frozen?.version ?? engine.version;
   const name = engine.display_name;
   const local = engine.adapter_type === "local";
   return (
@@ -323,11 +367,15 @@ function StatusToggle({ engine }: { engine: Engine }) {
       trigger={action === "pause" ? "Pausar" : "Ativar"}
       triggerVariant={action === "pause" ? "outline" : "default"}
       title={action === "pause" ? `Pausar ${name}?` : `Ativar ${name}?`}
-      onOpenChange={(open) => setFrozen(open ? current : null)}
+      onOpenChange={(open) => setFrozen(open ? { action: current, version: engine.version } : null)}
+      onReload={async () => {
+        const fresh = await computeApi.engine(engine.id);
+        setFrozen({ action: fresh.status === "active" ? "pause" : "activate", version: fresh.version });
+      }}
       run={() =>
         action === "pause"
-          ? computeAdminApi.pause(engine.id, engine.version)
-          : computeAdminApi.activate(engine.id, engine.version)
+          ? computeAdminApi.pause(engine.id, version)
+          : computeAdminApi.activate(engine.id, version)
       }
       renderResult={(e) => (
         <EngineStateResult engine={e} what={action === "pause" ? "Motor pausado." : "Motor ativado."} />
@@ -477,13 +525,11 @@ export function useEngineManaged(engine: Engine) {
 export function CapacityEditor({
   engine,
   feature,
-  cap,
   managed,
   loading = false,
 }: {
   engine: Engine;
   feature?: Feature;
-  cap?: FeatureCapacity;
   managed: boolean;
   /** runtime-status not answered yet: show nothing rather than a form that may be refused. */
   loading?: boolean;
@@ -491,27 +537,22 @@ export function CapacityEditor({
   const user = useAuthStore((s) => s.user);
   if (!canRunEngineAdmin(user) || loading) return null;
   if (managed) return <ManagedNotice />;
-  return <CapacityForm engine={engine} feature={feature} cap={cap} />;
+  return <CapacityForm engine={engine} feature={feature} />;
 }
 
-function CapacityForm({
-  engine,
-  feature,
-  cap,
-}: {
-  engine: Engine;
-  feature?: Feature;
-  cap?: FeatureCapacity;
-}) {
+/** The binding is read from `engine` when the dialog opens (capacitySnapshot), not from a prop. */
+function CapacityForm({ engine, feature }: { engine: Engine; feature?: Feature }) {
   const local = engine.adapter_type === "local";
-  const binding = cap?.binding;
-  const initial: CapacityForm = {
-    workers: String(binding?.workers ?? 1),
-    executions_per_worker: String(binding?.executions_per_worker ?? 1),
-    device: (local ? binding?.gpu_ref : binding?.gpu_type) ?? "",
-  };
-  const [form, setForm] = useState<CapacityForm>(initial);
+  // Form, binding and version are captured together when the dialog opens (not
+  // re-read from the 10 s poll): the PUT carries the version the form was read at.
+  const [snap, setSnap] = useState(() => capacitySnapshot(engine, feature));
+  const [form, setForm] = useState<CapacityForm>(snap.form);
   const [target, setTarget] = useState<string>(feature ?? "");
+  const capture = (source: Engine) => {
+    const next = capacitySnapshot(source, feature);
+    setSnap(next);
+    setForm(next.form);
+  };
   const adapters = useQuery({ queryKey: ["admin", "adapters"], queryFn: computeApi.adapters });
   const descriptor = adapters.data?.find((a) => a.type === engine.adapter_type);
   const freeFeatures = (descriptor?.features ?? []).filter((f) => !(f in engine.features));
@@ -536,11 +577,12 @@ function CapacityForm({
       confirmDisabled={invalid}
       onOpenChange={(open) => {
         if (!open) return;
-        setForm(initial);
+        capture(engine);
         setTarget(feature ?? "");
       }}
+      onReload={async () => capture(await computeApi.engine(engine.id))}
       run={() =>
-        computeAdminApi.setCapacity(engine.id, target, capacityBody(local, form, binding, engine.version))
+        computeAdminApi.setCapacity(engine.id, target, capacityBody(local, form, snap.binding, snap.version))
       }
       renderResult={() => <p>Capacidade salva e validada contra a VRAM.</p>}
     >
@@ -638,7 +680,14 @@ function CapacityForm({
 /** Declared physical GPUs of the local engine (PUT /gpus replaces the whole list). */
 export function GpusEditor({ engine }: { engine: Engine }) {
   const user = useAuthStore((s) => s.user);
+  // Rows and version captured together when the dialog opens (see CapacityForm).
+  const [snapVersion, setSnapVersion] = useState(engine.version);
   const [rows, setRows] = useState<GpuRow[]>(() => gpuRows(engine.config.gpus));
+  const capture = (source: Engine) => {
+    const next = gpusSnapshot(source);
+    setRows(next.rows);
+    setSnapVersion(next.version);
+  };
   if (!canRunEngineAdmin(user)) return null;
   const update = (i: number, patch: Partial<GpuRow>) =>
     setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -658,8 +707,9 @@ export function GpusEditor({ engine }: { engine: Engine }) {
       title="GPUs declaradas deste servidor"
       confirmLabel="Salvar GPUs"
       confirmDisabled={invalid}
-      onOpenChange={(open) => open && setRows(gpuRows(engine.config.gpus))}
-      run={() => computeAdminApi.setGpus(engine.id, gpusBody(rows, engine.version))}
+      onOpenChange={(open) => open && capture(engine)}
+      onReload={async () => capture(await computeApi.engine(engine.id))}
+      run={() => computeAdminApi.setGpus(engine.id, gpusBody(rows, snapVersion))}
       renderResult={() => <p>GPUs salvas; todos os bindings foram revalidados.</p>}
     >
       <p className="text-xs text-muted-foreground">
