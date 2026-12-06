@@ -63,6 +63,8 @@ class FakeRunner:
         self.autoscaler.append(kwargs)
         if kwargs["max_containers"] == 0:
             self.alive = 0
+        else:
+            self.alive = max(self.alive, kwargs["min_containers"])
 
 
 @pytest.fixture
@@ -312,6 +314,65 @@ def test_budget_exhaustion_still_stops_and_pauses_with_an_audit_row(world):
         assert row.action == "engine.pause" and row.auth_method == "cli"
         assert row.before["status"] == "active" and row.after["status"] == "paused"
         assert row.after["reason"] == "budget"
+
+
+def test_a_budget_stop_raced_by_its_executor_is_resent_once_the_executor_exits(world):
+    """The budget runs out after the warm record is committed but before the executor's
+    own update_autoscaler: the executor re-applies the paid minimum after the stop and
+    ends in needs_attention (VERSION_CONFLICT). The pool must be stopped again."""
+    with world.Session() as db:
+        e = db.get(Engine, "m1")
+        e.provider_reported_usd = 60  # over the limit, set before the run starts
+        e.provider_reported_period = budget.period_start(e, datetime.utcnow())
+        db.commit()
+    real = world.fake.update_autoscaler
+    raced = []
+
+    def executor_after_watchdog(**kwargs):
+        if kwargs["min_containers"] and not raced:
+            raced.append(True)
+            watchdog.round_(world.Session)  # stops the pool and pauses the engine
+        return real(**kwargs)
+
+    world.fake.update_autoscaler = executor_after_watchdog
+    op_id = execute(world, "warmup", profile(warm_until=deadline(timedelta(hours=1))))
+    assert world.fake.alive == 1, "the executor re-applied the paid minimum after the stop"
+    with world.Session() as db:
+        op = db.get(EngineOperation, op_id)
+        assert op.state == "needs_attention" and op.handles["executor_exited"]
+        assert op.error["code"] == "VERSION_CONFLICT"
+        assert op.handles["maintenance"]["cleanup_required"], "the first stop was not final"
+        assert len(watchdog_audits(db)) == 1
+    watchdog.round_(world.Session)
+    assert world.fake.autoscaler[-1] == dict(
+        min_containers=0, max_containers=0, buffer_containers=0, scaledown_window=2
+    )
+    assert world.fake.alive == 0
+    with world.Session() as db:
+        op = db.get(EngineOperation, op_id)
+        assert not op.handles["maintenance"]["cleanup_required"]
+        assert db.get(ControlResource, KEY).maintenance_operation_id is None
+        # Its own effect is still uncertain: needs_attention keeps the reservation.
+        assert op.reserved_usd == Decimal("0.5")
+        rows = watchdog_audits(db)
+        assert len(rows) == 2 and rows[-1].action == "engine.autoscaler_stopped"
+    calls = len(world.fake.autoscaler)
+    watchdog.round_(world.Session)  # final now: nothing more to send
+    assert len(world.fake.autoscaler) == calls
+
+
+def test_an_executor_is_settled_only_when_it_can_no_longer_act():
+    from shared.engine_control import maintenance
+
+    now = datetime.utcnow()
+    op = SimpleNamespace(state="needs_attention", handles={}, lease_until=now)
+    assert not maintenance.executor_settled(op, now)
+    op.handles = {"executor_exited": True}
+    assert maintenance.executor_settled(op, now)
+    op.handles, op.lease_until = {}, now - timedelta(minutes=3)
+    assert maintenance.executor_settled(op, now)
+    assert not maintenance.executor_settled(SimpleNamespace(state="queued", handles={}, lease_until=None), now)
+    assert maintenance.executor_settled(SimpleNamespace(state="succeeded", handles={}, lease_until=None), now)
 
 
 def test_a_profile_minimum_without_deadline_is_not_expired_by_time(world):

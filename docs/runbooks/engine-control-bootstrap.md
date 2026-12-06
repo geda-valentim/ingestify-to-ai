@@ -217,6 +217,16 @@ As linhas de auditoria do watchdog usam `auth_method='cli'`, `actor_user_id` nul
 `after.actor='watchdog'`. O watchdog não mexe num pool que uma operação na fila ou com lease
 vivo ainda vai publicar, salvo quando o orçamento esgotou.
 
+Uma parada feita enquanto o executor ainda pode agir não é definitiva: o executor pode
+reaplicar o mínimo pago depois dela. Nesse caso a manutenção continua com
+`cleanup_required=true`. O watchdog repete a parada (ou a restauração) e a confirma quando o
+executor assenta:
+- a operação terminou;
+- a operação está em `needs_attention` e o executor saiu (`executor_exited`);
+- o lease venceu há mais de 2 minutos.
+
+Uma operação em `needs_attention` mantém a reserva até a recuperação terminá-la.
+
 **Reservas.** Uma operação terminada (`succeeded`, `failed`, `cancelled`) sem override aberto
 libera o `reserved_usd`. O valor fica em `handles.reservation_released`. Um override aberto
 mantém a reserva até terminar. `needs_attention` mantém a reserva. A liberação não confirma

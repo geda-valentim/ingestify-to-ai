@@ -90,8 +90,11 @@ def round_(session_factory=SessionLocal, now=None):
                     maintenance.end_maintenance(op, "ended")
                 db.commit()
                 continue
-            if m.get("stopped_at") and op.state not in maintenance.FINISHED:
-                continue  # Already stopped; re-checked once its executor finishes.
+            if m.get("stopped_at") and not maintenance.executor_settled(op):
+                # Stopped while an executor could still act. Re-checked (stop or restore
+                # re-sent and confirmed) once it settles: finished, or needs_attention
+                # with the executor exited or its lease long gone.
+                continue
             engine = db.get(Engine, op.engine_id)
             busy = any(
                 _live_lock(db, r)

@@ -368,6 +368,7 @@ class ModalControlAdapter:
             plan = db.get(OperationPlan, op.plan_id) if op else None
             profile = ((plan.body if plan else None) or {}).get("profile") or {}
             before = dict((op.handles or {}).get("maintenance") or {}) if op else {}
+            settled_before = op is not None and maintenance.executor_settled(op)
         policy = restore_policy(profile)
         stop = reason == "budget" or policy is None
         if stop and reason != "budget":
@@ -398,12 +399,16 @@ class ModalControlAdapter:
             if not maintenance.is_open(m):
                 return  # Another writer already ended it: no second audit row.
             finished = op.state in maintenance.FINISHED
-            # An executor that is not finished may still apply its own override after this.
+            # The call above is the last word on the pool only if no executor could act
+            # after it: settled BEFORE the call (an executor that exited during it may
+            # have re-applied its override after our call). Otherwise keep it open: the
+            # watchdog repeats this once the executor settles (needs_attention included).
+            final = settled_before and maintenance.executor_settled(op)
             op.handles = dict(
                 op.handles or {},
                 maintenance=dict(
                     m,
-                    cleanup_required=not finished,
+                    cleanup_required=not final,
                     stopped_at=datetime.utcnow().isoformat(),
                     ended_reason=reason,
                     restored_policy=policy,
@@ -426,7 +431,7 @@ class ModalControlAdapter:
                         "policy": {"min": 0, "max": policy["max"]},
                     }
                     resource.observed_at = datetime.utcnow()
-                if finished:
+                if final:
                     resource.maintenance_operation_id = None
             autoscaler_before = {
                 "min": before.get("min_replicas"),
