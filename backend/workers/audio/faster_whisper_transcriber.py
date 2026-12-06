@@ -96,7 +96,7 @@ class FasterWhisperTranscriber(AudioTranscriber):
 
             return result
 
-        except (whisper_core.AudioDurationExceeded, whisper_core.AudioSampleRateUnsupported):
+        except whisper_core.AudioInputRejected:
             raise  # a coded rejection of the input, not a transcription failure
         except Exception as e:
             logger.error(f"Transcription failed: {e}", exc_info=True)
@@ -132,7 +132,7 @@ class FasterWhisperTranscriber(AudioTranscriber):
             return language
 
         except Exception as e:
-            if isinstance(e, (whisper_core.AudioDurationExceeded, whisper_core.AudioSampleRateUnsupported)):
+            if isinstance(e, whisper_core.AudioInputRejected):
                 raise
             logger.error(f"Language detection failed: {e}", exc_info=True)
             raise Exception(f"Failed to detect language: {str(e)}") from e

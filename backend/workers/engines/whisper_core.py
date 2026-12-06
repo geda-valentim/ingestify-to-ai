@@ -29,7 +29,13 @@ class TranscriptionCancelled(Exception):
     """should_cancel() asked to stop between segments"""
 
 
-class AudioDurationExceeded(ValueError):
+class AudioInputRejected(ValueError):
+    """The input itself cannot be transcribed: a coded refusal, never retried (the same file fails again)"""
+
+    code = "AUDIO_INPUT_REJECTED"
+
+
+class AudioDurationExceeded(AudioInputRejected):
     """The decoded audio is longer than the limit (the container's own duration is never trusted)"""
 
     code = "AUDIO_DURATION_LIMIT_EXCEEDED"
@@ -39,13 +45,28 @@ class AudioDurationExceeded(ValueError):
         super().__init__(f"{self.code}: audio is longer than {maximum_seconds:g}s")
 
 
-class AudioSampleRateUnsupported(ValueError):
+class AudioSampleRateUnsupported(AudioInputRejected):
     """The audio's sample rate is too low to be speech (and to be resampled safely)"""
 
     code = "AUDIO_SAMPLE_RATE_UNSUPPORTED"
 
     def __init__(self, rate: int):
         super().__init__(f"{self.code}: {rate} Hz is below {MIN_SOURCE_SAMPLE_RATE} Hz")
+
+
+class AudioStreamMissing(AudioInputRejected):
+    """The file has no audio stream at all (e.g. a video without sound): nothing to transcribe"""
+
+    code = "AUDIO_STREAM_MISSING"
+
+    def __init__(self):
+        super().__init__(f"{self.code}: the file has no audio stream")
+
+
+# Codes of the refusals above; workers and the Modal runner match on them by name
+AUDIO_REFUSAL_CODES = (
+    AudioDurationExceeded.code, AudioSampleRateUnsupported.code, AudioStreamMissing.code,
+)
 
 
 def load_bounded_audio(path, maximum_seconds: float = DEFAULT_MAX_AUDIO_SECONDS, *, truncate: bool = False):
@@ -85,6 +106,9 @@ def load_bounded_audio(path, maximum_seconds: float = DEFAULT_MAX_AUDIO_SECONDS,
 
     try:
         with av.open(str(path), mode="r", metadata_errors="ignore") as container:
+            if not container.streams.audio:
+                # decode(audio=0) would raise a bare IndexError, retried as a transient failure
+                raise AudioStreamMissing()
             frames = iter(container.decode(audio=0))
             while not full:
                 try:

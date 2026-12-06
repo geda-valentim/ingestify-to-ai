@@ -146,6 +146,7 @@ def test_the_job_task_does_not_retry_a_duration_refusal():
 
     assert tasks._is_duration_limit(whisper_core.AudioDurationExceeded(5))
     assert tasks._is_duration_limit(whisper_core.AudioSampleRateUnsupported(1000))
+    assert tasks._is_duration_limit(whisper_core.AudioStreamMissing())
     assert not tasks._is_duration_limit(RuntimeError("boom"))
 
 
@@ -179,6 +180,8 @@ def test_an_oversized_frame_is_refused_before_it_is_resampled(monkeypatch):
     # One decoded frame of 1M samples at 8 kHz would resample to 2M samples (limit: 1 s + 1 s).
     # The encoders re-block files, so the frame comes from a stand-in container.
     class Container:
+        streams = SimpleNamespace(audio=[object()])
+
         def __enter__(self):
             return self
 
@@ -238,6 +241,81 @@ def test_the_runner_turns_a_whisperx_duration_error_into_a_rejected_input():
         raise WhisperXError("AUDIO_DURATION_LIMIT_EXCEEDED", maximum_seconds=10)
 
     request = protocol.build_request(attempt_key="k", media=b"x", suffix=".wav", options={},
+                                     deadline_unix=2 ** 31, max_media_bytes=1024, live=False)
+    with pytest.raises(protocol.InputRejected):
+        runner.handle(request, model=object(), state=None, container_id="c", call_id=None,
+                      cold_start_seconds=0, gpu="", fingerprint="", transcribe=boom, clock=lambda: 0)
+
+
+def _write_video_only(path: Path) -> Path:
+    """An MP4 with a video stream and no audio stream (a silent screen capture or reel)"""
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("mpeg4", rate=10)
+        stream.width, stream.height, stream.pix_fmt = 32, 32, "yuv420p"
+        for i in range(5):
+            frame = av.VideoFrame.from_ndarray(np.zeros((32, 32, 3), dtype=np.uint8), format="rgb24")
+            frame.pts = i
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode(None):
+            out.mux(packet)
+    return path
+
+
+def test_a_video_without_audio_is_refused_with_its_own_code(tmp_path):
+    # Before: decode(audio=0) raised a bare IndexError ("tuple index out of range"), which the
+    # job task wrapped as "Failed to transcribe audio" and retried three times
+    path = _write_video_only(tmp_path / "silent.mp4")
+    with pytest.raises(whisper_core.AudioStreamMissing) as caught:
+        whisper_core.load_bounded_audio(path, 3600)
+    assert caught.value.code == "AUDIO_STREAM_MISSING"
+    assert caught.value.code in whisper_core.AUDIO_REFUSAL_CODES
+    with pytest.raises(whisper_core.AudioStreamMissing):
+        whisper_core.load_bounded_audio(path, 30, truncate=True)  # language detection path
+
+
+def test_transcribe_refuses_a_video_without_audio_before_the_model_runs(tmp_path):
+    path = _write_video_only(tmp_path / "silent.mp4")
+    model = SimpleNamespace(transcribe=lambda *a, **k: pytest.fail("the model must not see the file"))
+    with pytest.raises(whisper_core.AudioStreamMissing):
+        whisper_core.transcribe(model, path, {}, model_name="tiny", max_audio_seconds=60)
+
+
+def test_every_audio_refusal_shares_the_base_class_and_is_never_retried():
+    from workers import tasks
+
+    for exc in (whisper_core.AudioDurationExceeded(5), whisper_core.AudioSampleRateUnsupported(1000),
+                whisper_core.AudioStreamMissing()):
+        assert isinstance(exc, whisper_core.AudioInputRejected)
+        assert exc.code in whisper_core.AUDIO_REFUSAL_CODES
+        assert tasks._is_duration_limit(exc)
+    assert set(tasks._AUDIO_REFUSALS) == set(whisper_core.AUDIO_REFUSAL_CODES)
+
+
+def test_the_no_audio_code_is_in_the_catalog_in_both_languages():
+    from shared import error_catalog
+
+    en = error_catalog.render("AUDIO_STREAM_MISSING", lang="en")
+    pt = error_catalog.render("AUDIO_STREAM_MISSING", lang="pt")
+    assert en != pt and "AUDIO_STREAM_MISSING" not in (en, pt)
+
+
+def test_the_whisperx_loader_refuses_a_video_without_audio(tmp_path):
+    from workers.engines.whisperx_core import WhisperXError, load_bounded_audio
+
+    path = _write_video_only(tmp_path / "silent.mp4")
+    with pytest.raises(WhisperXError) as caught:
+        load_bounded_audio(path, 60)
+    assert caught.value.code == "AUDIO_STREAM_MISSING"
+
+
+def test_the_runner_turns_a_missing_audio_stream_into_a_rejected_input():
+    from workers.engines.modal_apps import protocol, runner
+
+    def boom(*args, **kwargs):
+        raise whisper_core.AudioStreamMissing()
+
+    request = protocol.build_request(attempt_key="k", media=b"x", suffix=".mp4", options={},
                                      deadline_unix=2 ** 31, max_media_bytes=1024, live=False)
     with pytest.raises(protocol.InputRejected):
         runner.handle(request, model=object(), state=None, container_id="c", call_id=None,

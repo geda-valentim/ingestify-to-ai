@@ -76,8 +76,13 @@ def iter_asr_segments(pipeline, audio, options, *, batch_size=1, should_cancel=N
 
 def load_bounded_audio(path, maximum_seconds):
     """Bound decoded PCM before allocating, including misleading input metadata."""
+    import av
     import numpy as np
     import subprocess
+    with av.open(str(path), mode='r', metadata_errors='ignore') as container:
+        if not container.streams.audio:
+            # ffmpeg would fail with "does not contain any stream", retried as a transient failure
+            raise WhisperXError('AUDIO_STREAM_MISSING')
     process = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(path),
         '-t', str(maximum_seconds + DURATION_TOLERANCE_SECONDS), '-f', 'f32le', '-acodec', 'pcm_f32le',
         '-ac', '1', '-ar', '16000', '-'], capture_output=True, check=True)
