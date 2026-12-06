@@ -49,7 +49,8 @@ def test_the_hold_is_the_worst_case_until_fifty_rows_then_the_learned_q95(world)
     assert stats.rows == 49 and not stats.learned and stats.source == "ledger"
     assert stats.s_p20 == pytest.approx(10.0) and stats.cold_s_p80 == pytest.approx(5.0)
     rate = pricing.rate_usd_per_s({}, L4)
-    worst = pricing.round_up(Decimal(str(1980 / 10.0 + 15 + 5.0)) * rate * Decimal("1.2"))
+    # The learned cold start (5 s) is below the configured floor (30 s): the floor counts
+    worst = pricing.round_up(Decimal(str(1980 / 10.0 + 15 + 30.0)) * rate * Decimal("1.2"))
     assert pricing.hold_usd({}, L4, 1980, stats) == worst
 
     add_job_rows(world, 1, start=49, actual="0.030000")
@@ -59,6 +60,36 @@ def test_the_hold_is_the_worst_case_until_fifty_rows_then_the_learned_q95(world)
     q95 = Decimal(str(speed.quantile([0.02 / 600] * 49 + [0.03 / 600], 0.95))).quantize(Decimal("0.0000000001"))
     assert stats.usd_per_s_q95 == q95
     assert pricing.hold_usd({}, L4, 1980, stats) == pricing.round_up(Decimal("1980") * q95 * Decimal("1.2"))
+
+
+def test_a_short_item_on_a_learned_key_still_gets_time_for_a_cold_container(world):
+    # Production 2026-12-06: learned keys gave a 10 s clip a deadline of about 22 s, and
+    # every attempt that landed on a container starting from zero was cancelled (TIMEOUT)
+    add_modal(world)
+    add_job_rows(world, 50)
+    with world.Session() as db:
+        stats = speed.compute(db, MODAL, "transcription", "L4", 1)
+    assert stats.learned
+    rate = pricing.rate_usd_per_s({}, L4)
+    floor = pricing.round_up(Decimal(str(15 + pricing.DEFAULT_COLD_START_SECONDS)) * rate * Decimal("1.2"))
+    hold = pricing.hold_usd({}, L4, 10, stats)
+    assert hold == floor
+    assert pricing.deadline_seconds(hold, rate) >= 15 + pricing.DEFAULT_COLD_START_SECONDS
+    # A long item keeps the learned cost, which is above the floor
+    assert pricing.hold_usd({}, L4, 1980, stats) > floor
+
+
+def test_the_learned_cold_start_never_lowers_the_configured_one(world):
+    add_modal(world)
+    add_job_rows(world, 10)  # cold_s_p80 = 5 s, the model load the container reports
+    with world.Session() as db:
+        stats = speed.compute(db, MODAL, "transcription", "L4", 1)
+    assert stats.cold_s_p80 == pytest.approx(5.0)
+    assert pricing.worst_case_speed({}, L4, stats)[1] == pricing.DEFAULT_COLD_START_SECONDS
+    assert pricing.worst_case_speed({"cold_start_seconds": 45}, L4, stats)[1] == 45.0
+    # A learned value above the floor still wins
+    stats.cold_s_p80 = 70.0
+    assert pricing.worst_case_speed({}, L4, stats)[1] == 70.0
 
 
 def test_a_new_key_takes_its_benchmark_then_the_default_divided_by_e(world):

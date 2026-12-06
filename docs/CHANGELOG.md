@@ -61,15 +61,27 @@ migração).
   segurava a chave do serviço de transcrição e travava a drenagem dele. Agora ela pega só
   os serviços da própria funcionalidade. Na colocação, o lock de uma operação automática de
   **outra** funcionalidade não bloqueia mais.
+- **Prazo das tentativas no Modal (#144):** o cold start que o ledger aprende é só o
+  carregamento do modelo dentro do container (cerca de 2 s). O agendamento e a subida do
+  container no Modal ficam de fora. O prazo de cada tentativa saía curto demais, e toda
+  tentativa que caía num container frio era cancelada como `TIMEOUT`. Três seguidas
+  deixavam a conta `unhealthy`. Agora o `cold_start_seconds` configurado (30 s por
+  padrão) é o mínimo: a reserva e o prazo nunca ficam abaixo de
+  `(15 + cold configurado) x taxa`. A reserva por item curto sobe de cerca de US$ 0,006
+  para cerca de US$ 0,014; o custo real não muda.
 - **Overlay do túnel (#140):** `docker-compose.tunnel.yml` e `deploy/cloudflare/` passam a
   ser versionados. O Caddy confia só em `CF-Connecting-IP`; antes, um cliente local podia
   forjar o IP usado no rate limit e na auditoria. `TUNNEL_HOSTNAME` passa a ser
   obrigatório. O `.gitignore` cobre os backups `.env.*`.
 
 **Rollout**
-- **Migration (#141):** rode `alembic upgrade head` (revisão `f6d10027b8e4`, coluna
-  `users.remote_spend_limit_usd`) **antes** de reiniciar os workers. A API nova também
-  cria a coluna no boot. O código antigo ignora a coluna, então migrar primeiro é seguro.
+- **Coluna nova (#141):** `users.remote_spend_limit_usd`. Em produção, **não rode
+  `alembic upgrade`**: o banco não tem stamp do alembic (ver
+  `docs/runbooks/0004-projects-migration.md`). A API nova cria a coluna ao iniciar
+  (`_ADDED_COLUMNS`). Os workers reiniciados no mesmo deploy podem ler a tabela antes dela:
+  nesse caso o dispatcher trata o teto do usuário como 0 naquele tick, e o item fica local.
+  A revisão alembic `f6d10027b8e4` vale para instalações novas e para o ambiente de
+  desenvolvimento.
 - **Imagens:** API, workers e frontend precisam de rebuild. O frontend tem páginas novas e
   o OpenAPI embutido mudou.
 - **Modal: precisa de redeploy (#142).** `whisper_core.py`, `whisperx_core.py` e
