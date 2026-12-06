@@ -1,14 +1,18 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, KeyRound } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Cloud, KeyRound } from "lucide-react";
 import { adminUsersApi } from "@/lib/admin-users-api";
 import { useAuthStore } from "@/lib/store/auth";
-import { formatBytes } from "@/lib/utils";
+import { formatApiError, formatBytes } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { LoadingCards, Pill, adminRetry } from "@/components/admin/compute-ui";
+import { LoadingCards, Pill, adminRetry, featureTitle, formatUsd } from "@/components/admin/compute-ui";
 import {
   STATUS_LABELS,
   UserBadges,
@@ -16,6 +20,7 @@ import {
   formatCount,
   formatDate,
   formatWhen,
+  limitLabel,
 } from "@/components/admin/users-ui";
 import type { AdminUserApiKey, AdminUserDetail } from "@/types/admin-users";
 
@@ -51,6 +56,7 @@ export default function UserDetailPage() {
     <div className="space-y-4">
       {back}
       <SummaryCard user={user} />
+      <RemoteSpendCard user={user} />
       <KeysCard keys={user.api_keys} />
       <ProjectsCard user={user} />
       <BindingsCard user={user} />
@@ -117,6 +123,142 @@ function SummaryCard({ user }: { user: AdminUserDetail }) {
             {formatCount(recent.jobs)} jobs · {formatBytes(recent.bytes)} · {formatCount(recent.pages)} páginas
           </p>
         </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * Remote (paid) engine spend of the current budget period and the user's monthly
+ * limit. The override replaces every route's per-user limit (empty: each route's
+ * limit; 0: never remote). Editing needs `platform.users.update`; the API decides.
+ */
+function RemoteSpendCard({ user }: { user: AdminUserDetail }) {
+  const spend = user.remote_spend;
+  const me = useAuthStore((s) => s.user);
+  const canEdit = !!me?.permissions?.includes("platform.users.update");
+  const queryClient = useQueryClient();
+  const [value, setValue] = useState(spend.override_usd === null ? "" : String(spend.override_usd));
+  const [error, setError] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (limit: number | null) => adminUsersApi.setRemoteSpendLimit(user.id, limit),
+    onSuccess: (result) => {
+      setError(null);
+      setValue(result.override_usd === null ? "" : String(result.override_usd));
+      queryClient.invalidateQueries({ queryKey: ["admin", "user"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
+    },
+    onError: (e: unknown) => setError(formatApiError(e, "Não foi possível salvar o teto")),
+  });
+
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const text = value.trim().replace(",", ".");
+    if (text === "") return save.mutate(null);
+    const n = Number(text);
+    if (!Number.isFinite(n) || n < 0) {
+      setError("Informe um valor em USD maior ou igual a 0, ou deixe vazio para usar o teto da rota.");
+      return;
+    }
+    save.mutate(n);
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Cloud className="h-4 w-4" aria-hidden /> Gasto remoto
+        </CardTitle>
+        <CardDescription>
+          Período iniciado em {formatDate(spend.period_start)}, reinicia em {formatDate(spend.period_end)} (o da
+          engine remota).
+          O teto vale também para administradores e não libera uso remoto.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4 text-sm">
+        <dl className="grid grid-cols-2 md:grid-cols-4 gap-y-1">
+          <dt className="text-muted-foreground">Liquidado</dt>
+          <dd className="tabular-nums">{formatUsd(spend.settled_usd)}</dd>
+          <dt className="text-muted-foreground">Reservado</dt>
+          <dd className="tabular-nums">{formatUsd(spend.reserved_usd)}</dd>
+          <dt className="text-muted-foreground">Total no período</dt>
+          <dd className="tabular-nums font-medium">{formatUsd(spend.committed_usd)}</dd>
+          <dt className="text-muted-foreground">Teto do usuário</dt>
+          <dd>{limitLabel(spend.override_usd)}</dd>
+        </dl>
+
+        {spend.features.length === 0 ? (
+          <p className="text-muted-foreground">Nenhuma rota ativa usa engine remota.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <caption className="sr-only">Teto efetivo por funcionalidade</caption>
+              <thead>
+                <tr className="text-left text-xs text-muted-foreground">
+                  <th className="font-medium py-1 pr-2">Funcionalidade</th>
+                  <th className="font-medium py-1 px-2 text-right">Teto da rota</th>
+                  <th className="font-medium py-1 px-2 text-right">Teto efetivo</th>
+                  <th className="font-medium py-1 pl-2 text-right">Ainda cabe</th>
+                </tr>
+              </thead>
+              <tbody>
+                {spend.features.map((f) => (
+                  <tr key={f.feature} className="border-t">
+                    <td className="py-1.5 pr-2">{featureTitle(f.feature)}</td>
+                    <td className="py-1.5 px-2 text-right tabular-nums">
+                      {f.route_limit_usd === null ? "sem teto" : formatUsd(f.route_limit_usd)}
+                    </td>
+                    <td className="py-1.5 px-2 text-right tabular-nums">
+                      {f.limit_usd === null ? "sem teto" : formatUsd(f.limit_usd)}{" "}
+                      {f.limit_source === "user" && <Pill tone="info">usuário</Pill>}
+                    </td>
+                    <td className="py-1.5 pl-2 text-right tabular-nums">
+                      {f.remaining_usd === null ? "—" : formatUsd(f.remaining_usd)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {canEdit && (
+          <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
+            <div className="space-y-1">
+              <Label htmlFor="remote-limit">Teto mensal do usuário (USD)</Label>
+              <Input
+                id="remote-limit"
+                inputMode="decimal"
+                placeholder="vazio = teto da rota"
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                className="w-48"
+              />
+            </div>
+            <Button type="submit" size="sm" disabled={save.isPending}>
+              Salvar
+            </Button>
+            {spend.override_usd !== null && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={save.isPending}
+                onClick={() => save.mutate(null)}
+              >
+                Usar teto da rota
+              </Button>
+            )}
+            <p className="w-full text-xs text-muted-foreground">
+              Vale para todas as funcionalidades. 0 impede o usuário de rodar em engines remotas.
+            </p>
+            {error && (
+              <p role="alert" className="w-full text-xs text-destructive">
+                {error}
+              </p>
+            )}
+          </form>
+        )}
       </CardContent>
     </Card>
   );
