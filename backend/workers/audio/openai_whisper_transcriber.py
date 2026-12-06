@@ -162,7 +162,7 @@ class OpenAIWhisperTranscriber(AudioTranscriber):
 
             return transcription_result
 
-        except (whisper_core.AudioDurationExceeded, whisper_core.AudioSampleRateUnsupported):
+        except whisper_core.AudioInputRejected:
             raise  # a coded rejection of the input, not a transcription failure
         except Exception as e:
             logger.error(f"Transcription failed: {e}", exc_info=True)
@@ -197,7 +197,7 @@ class OpenAIWhisperTranscriber(AudioTranscriber):
 
             return detected_language
 
-        except (whisper_core.AudioDurationExceeded, whisper_core.AudioSampleRateUnsupported):
+        except whisper_core.AudioInputRejected:
             raise
         except Exception as e:
             logger.error(f"Language detection failed: {e}", exc_info=True)

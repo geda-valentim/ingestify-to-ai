@@ -644,11 +644,12 @@ def _run_routed_transcription(job_id: str, source: str, options: dict, usage_id:
     return {"job_id": job_id, "status": "completed"}
 
 
-_AUDIO_REFUSALS = ("AUDIO_DURATION_LIMIT_EXCEEDED", "AUDIO_SAMPLE_RATE_UNSUPPORTED")
+# Mirrors whisper_core.AUDIO_REFUSAL_CODES (kept literal: this module must not import the decoder)
+_AUDIO_REFUSALS = ("AUDIO_DURATION_LIMIT_EXCEEDED", "AUDIO_SAMPLE_RATE_UNSUPPORTED", "AUDIO_STREAM_MISSING")
 
 
 def _is_duration_limit(exc: BaseException) -> bool:
-    """The audio itself is refused (too long, rate too low): the input's fault, retrying cannot help"""
+    """The audio itself is refused (too long, rate too low, no audio stream): the input's fault, retrying cannot help"""
     return getattr(exc, "code", None) in _AUDIO_REFUSALS
 
 

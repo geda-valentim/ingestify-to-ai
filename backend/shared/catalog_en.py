@@ -36,6 +36,10 @@ EN = {
         "The audio's sample rate is too low (under 8 kHz) to be transcribed. Export the audio "
         "again with a rate of at least 8 kHz and upload the new version."
     ),
+    "AUDIO_STREAM_MISSING": (
+        "The file has no audio track (for example, a video without sound), so there is nothing "
+        "to transcribe. Upload a file that has audio."
+    ),
     "FIGURES_FAILED": (
         "The conversion finished, but the figure description/OCR step (describe_images / "
         "ocr_images) could not be completed after the automatic retries. Upload the file "
