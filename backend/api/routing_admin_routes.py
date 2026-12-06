@@ -197,10 +197,16 @@ async def engine_usage_stats(
 @router.get("/engines/usage", summary="Tentativas de execução de um job")
 async def engine_usage_of_job(
     job_id: str = Query(..., min_length=1, max_length=64, description="Job principal ou job de página"),
+    limit: int = Query(usage_stats.DEFAULT_JOB_ATTEMPTS, ge=1, le=usage_stats.MAX_JOB_ATTEMPTS,
+                       description="Tentativas por página"),
+    cursor: Optional[int] = Query(None, ge=0, description="`next_cursor` da página anterior"),
     admin_user=Depends(ROUTING_READ), db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Every attempt of one job (its pages included), oldest first: engine, worker, timings, cost, outcome"""
-    return {"job_id": job_id, "attempts": usage_stats.job_attempts(db, job_id)}
+    """
+    The attempts of one job (its pages included), oldest first: engine, worker, timings,
+    cost, outcome. Paged: `total` counts them all; while `has_more`, pass `next_cursor`.
+    """
+    return {"job_id": job_id, **usage_stats.job_attempts(db, job_id, limit=limit, cursor=cursor)}
 
 
 def _remote_worker_view() -> Optional[Dict[str, Any]]:

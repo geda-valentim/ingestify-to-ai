@@ -2862,7 +2862,7 @@
           "Admin - Engines"
         ],
         "summary": "Tentativas de execução de um job",
-        "description": "Every attempt of one job (its pages included), oldest first: engine, worker, timings, cost, outcome",
+        "description": "The attempts of one job (its pages included), oldest first: engine, worker, timings,\ncost, outcome. Paged: `total` counts them all; while `has_more`, pass `next_cursor`.",
         "operationId": "engine_usage_of_job_admin_engines_usage_get",
         "security": [
           {
@@ -2885,6 +2885,39 @@
               "title": "Job Id"
             },
             "description": "Job principal ou job de página"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "description": "Tentativas por página",
+              "default": 100,
+              "title": "Limit"
+            },
+            "description": "Tentativas por página"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`next_cursor` da página anterior",
+              "title": "Cursor"
+            },
+            "description": "`next_cursor` da página anterior"
           }
         ],
         "responses": {

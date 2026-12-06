@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, CircleSlash, Search } from "lucide-react";
 import { engineUsageApi } from "@/lib/engine-usage-api";
 import { useAuthStore } from "@/lib/store/auth";
@@ -258,12 +258,16 @@ function JobAttemptsCard() {
   const token = useAuthStore((s) => s.token);
   const [input, setInput] = useState("");
   const [jobId, setJobId] = useState("");
-  const query = useQuery({
+  const query = useInfiniteQuery({
     queryKey: ["admin", "engine-usage-job", token, jobId],
-    queryFn: () => engineUsageApi.ofJob(jobId),
+    queryFn: ({ pageParam }) => engineUsageApi.ofJob(jobId, pageParam),
+    initialPageParam: null as number | null,
+    getNextPageParam: (last) => (last.has_more ? last.next_cursor : undefined),
     enabled: !!token && !!jobId,
     retry: adminRetry,
   });
+  const attempts = query.data?.pages.flatMap((p) => p.attempts) ?? [];
+  const total = query.data?.pages[0]?.total ?? 0;
 
   return (
     <Card>
@@ -298,14 +302,32 @@ function JobAttemptsCard() {
         </form>
         {!jobId ? null : query.isLoading ? (
           <LoadingCards count={1} label="Carregando tentativas" />
-        ) : query.error ? (
+        ) : query.error && !query.data ? (
           <UsersError error={query.error} what="as tentativas" onRetry={() => query.refetch()} />
-        ) : query.data && query.data.attempts.length === 0 ? (
+        ) : query.data && attempts.length === 0 ? (
           <p className="text-sm text-muted-foreground py-4 text-center">
             Nenhuma tentativa roteada para este job (o caminho direto não registra tentativas).
           </p>
         ) : query.data ? (
-          <AttemptsTable attempts={query.data.attempts} />
+          <>
+            <AttemptsTable attempts={attempts} />
+            {query.error ? <UsersError error={query.error} what="mais tentativas" /> : null}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span className="text-muted-foreground">
+                Mostrando {formatCount(attempts.length)} de {formatCount(total)}
+              </span>
+              {query.hasNextPage && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={query.isFetchingNextPage}
+                  onClick={() => query.fetchNextPage()}
+                >
+                  {query.isFetchingNextPage ? "Carregando…" : "Carregar mais"}
+                </Button>
+              )}
+            </div>
+          </>
         ) : null}
       </CardContent>
     </Card>

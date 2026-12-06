@@ -36,6 +36,7 @@ PERIODS = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta
 GROUP_BY = ("engine", "worker")
 OPEN = ("reserved", "spawning", "running")
 FAILED = ("failed", "lost")
+DEFAULT_JOB_ATTEMPTS = 100  # one page of a job's attempts
 MAX_JOB_ATTEMPTS = 200
 MAX_GROUPS = 200  # rows of one answer: the groups with the most attempts; `truncated` says more exist
 
@@ -223,25 +224,40 @@ def _as_datetime(value):
 
 
 
-def job_attempts(db: Session, job_id: str) -> List[Dict[str, Any]]:
+def job_attempts(db: Session, job_id: str, *, limit: int = DEFAULT_JOB_ATTEMPTS,
+                 cursor: Optional[int] = None) -> Dict[str, Any]:
     """
-    Every attempt of one job, oldest first: the job's own rows and its pages' (job_id
-    is the parent), or, given a page job id, that page's rows. Two queries at most.
+    The attempts of one job, oldest first (by usage id), one page at a time: the job's
+    own rows and its pages' (job_id is the parent), or, given a page job id, that
+    page's rows. `cursor` is the `next_cursor` of the previous page; `total` counts
+    every attempt of the job, so a caller can say "N of M". Three queries at most.
     """
+    limit = min(max(int(limit), 1), MAX_JOB_ATTEMPTS)
     columns = (EngineUsage, Engine.slug, Engine.adapter_type, JobDispatch.media_seconds)
+    own = and_(EngineUsage.kind == "job", EngineUsage.job_id == job_id)
+    total = db.query(func.count(EngineUsage.id)).filter(own).scalar() or 0
+    if not total:
+        own = and_(EngineUsage.kind == "job", EngineUsage.subject_type == "page", EngineUsage.subject_id == job_id)
+        total = db.query(func.count(EngineUsage.id)).filter(own).scalar() or 0
+    rows = []
+    if total:
+        query = (db.query(*columns).select_from(EngineUsage).join(Engine, Engine.id == EngineUsage.engine_id)
+                 .outerjoin(JobDispatch, and_(JobDispatch.subject_type == EngineUsage.subject_type,
+                                              JobDispatch.subject_id == EngineUsage.subject_id))
+                 .filter(own))
+        if cursor is not None:
+            query = query.filter(EngineUsage.id > cursor)
+        rows = query.order_by(EngineUsage.id).limit(limit + 1).all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    return {
+        "attempts": [_attempt_view(u, slug, adapter, media) for u, slug, adapter, media in rows],
+        "total": int(total),
+        "has_more": has_more,
+        "next_cursor": rows[-1][0].id if has_more else None,
+    }
 
-    def query():
-        return (db.query(*columns).select_from(EngineUsage).join(Engine, Engine.id == EngineUsage.engine_id)
-                .outerjoin(JobDispatch, and_(JobDispatch.subject_type == EngineUsage.subject_type,
-                                             JobDispatch.subject_id == EngineUsage.subject_id))
-                .filter(EngineUsage.kind == "job"))
 
-    order = (EngineUsage.created_at, EngineUsage.id)
-    rows = query().filter(EngineUsage.job_id == job_id).order_by(*order).limit(MAX_JOB_ATTEMPTS).all()
-    if not rows:
-        rows = (query().filter(EngineUsage.subject_type == "page", EngineUsage.subject_id == job_id)
-                .order_by(*order).limit(MAX_JOB_ATTEMPTS).all())
-    return [_attempt_view(u, slug, adapter, dispatch_media) for u, slug, adapter, dispatch_media in rows]
 
 
 def _iso(value) -> Optional[str]:

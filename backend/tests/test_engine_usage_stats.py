@@ -208,7 +208,7 @@ def test_job_attempts_lists_the_job_and_its_pages_oldest_first(ledger):
     _usage(ledger, measured=2.5, media=50.0, job_id=JOB, holder="ccc333:7", ago=timedelta(minutes=20))
     _usage(ledger, feature="document_conversion", subject_type="page", measured=1.0, job_id=JOB,
            container_id="ingestify@ddd444", ago=timedelta(minutes=10))
-    attempts = usage_stats.job_attempts(ledger, JOB)
+    attempts = usage_stats.job_attempts(ledger, JOB)["attempts"]
     assert [(a["engine"], a["worker"], a["outcome"]) for a in attempts] == [
         ("modal_1", "ta-9", "failed"), ("local", "ccc333", "succeeded"), ("local", "ingestify@ddd444", "succeeded")]
     first = attempts[0]
@@ -217,8 +217,36 @@ def test_job_attempts_lists_the_job_and_its_pages_oldest_first(ledger):
 
     # Given a page job id, that page's attempts
     page = attempts[2]["subject_id"]
-    assert [a["usage_id"] for a in usage_stats.job_attempts(ledger, page)] == [attempts[2]["usage_id"]]
-    assert usage_stats.job_attempts(ledger, "nobody") == []
+    assert [a["usage_id"] for a in usage_stats.job_attempts(ledger, page)["attempts"]] == [attempts[2]["usage_id"]]
+    assert usage_stats.job_attempts(ledger, "nobody") == \
+        {"attempts": [], "total": 0, "has_more": False, "next_cursor": None}
+
+
+def test_a_job_with_more_attempts_than_one_page_is_reachable_to_the_last(db, people, client):
+    """A 230-page document: the newest attempts (the last retries) were cut at 200, silently"""
+    _engines(db)
+    for n in range(230):
+        _usage(db, feature="document_conversion", subject_type="page", measured=1.0, job_id=JOB,
+               outcome="failed" if n == 229 else "succeeded", error_code="TIMEOUT" if n == 229 else None,
+               ago=timedelta(minutes=300 - n))
+    seen, cursor, pages = [], None, 0
+    while True:
+        query = f"/admin/engines/usage?job_id={JOB}&limit=100" + (f"&cursor={cursor}" if cursor is not None else "")
+        r = call(client, "GET", query, people.op)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["total"] == 230
+        seen += body["attempts"]
+        pages += 1
+        if not body["has_more"]:
+            assert body["next_cursor"] is None
+            break
+        cursor = body["next_cursor"]
+    assert pages == 3 and len(seen) == 230 == len({a["usage_id"] for a in seen})
+    assert [a["usage_id"] for a in seen] == sorted(a["usage_id"] for a in seen)
+    assert seen[-1]["error_code"] == "TIMEOUT"  # the last retry, past the old cut
+
+    assert call(client, "GET", f"/admin/engines/usage?job_id={JOB}&limit=201", people.op).status_code == 422
 
 
 def test_boot_adds_the_period_index_to_an_existing_ledger():

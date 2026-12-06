@@ -12,6 +12,10 @@ export const engineUsageApi = {
     if (params.feature) query.set("feature", params.feature);
     return request<UsageStats>(`/admin/engines/usage-stats?${query.toString()}`);
   },
-  ofJob: (jobId: string) =>
-    request<JobUsage>(`/admin/engines/usage?job_id=${encodeURIComponent(jobId)}`),
+  /** One page of a job's attempts; `cursor` is the previous page's `next_cursor`. */
+  ofJob: (jobId: string, cursor?: number | null, limit = 100) => {
+    const query = new URLSearchParams({ job_id: jobId, limit: String(limit) });
+    if (cursor !== undefined && cursor !== null) query.set("cursor", String(cursor));
+    return request<JobUsage>(`/admin/engines/usage?${query.toString()}`);
+  },
 };

@@ -568,7 +568,7 @@ ecoam valores de credenciais.
 | `GET /admin/routing` · `PUT` · `DELETE /admin/routing/{feature}` | rotas e backlog por feature |
 | `GET /admin/engines/status` | lease, em voo/capacidade por motor e feature, vivos × configurados, backlog |
 | `GET /admin/engines/usage-stats?feature=&period=24h\|7d\|30d&group_by=engine\|worker` | estatísticas de execução das tentativas roteadas (ver [Execuções](#execuções-estatísticas-por-motor-e-por-worker)); `platform.routing.read` |
-| `GET /admin/engines/usage?job_id=` | as tentativas de um job e das suas páginas (ou de uma página): motor, worker, tempos, custo, resultado e erro; `platform.routing.read` |
+| `GET /admin/engines/usage?job_id=&limit=&cursor=` | as tentativas de um job e das suas páginas (ou de uma página), paginadas: `total`, `has_more`, `next_cursor` (até 200 por página); motor, worker, tempos, custo, resultado e erro; `platform.routing.read` |
 | `GET` · `PUT /admin/users/{user_id}/remote-spend` | gasto remoto do usuário no período e o teto dele (ver [Teto de gasto remoto por usuário](#teto-de-gasto-remoto-por-usuário)); `platform.users.read` / `platform.users.update` |
 
 A UI fica em `/admin/engines`, `/admin/gpus`, `/admin/routing`, `/admin/status` e `/admin/executions`.
@@ -612,7 +612,7 @@ Cada container Modal vive minutos, então o agrupamento por worker num período 
 milhares de grupos: a resposta traz os 200 com mais tentativas e `truncated: true`.
 
 Na mesma tela, **Tentativas de um job** aceita o id de um job (ou de uma página) e lista
-cada tentativa com motor, worker, espera (reserva → início), tempos, mídia, custo e erro.
+cada tentativa com motor, worker, espera (reserva → início), tempos, mídia, custo e erro, 100 por vez: "Mostrando N de M" e "Carregar mais" trazem o resto.
 
 A consulta usa o índice `ix_usage_created_feature (created_at, feature)`, criado no boot
 da API (`shared.database._ADDED_INDEXES`) e na revisão alembic `a8e20028c9f5`.

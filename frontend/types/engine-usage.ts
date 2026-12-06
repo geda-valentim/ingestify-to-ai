@@ -73,7 +73,13 @@ export interface UsageAttempt {
   error_detail: string | null;
 }
 
+/** One page of a job's attempts, oldest first. */
 export interface JobUsage {
   job_id: string;
   attempts: UsageAttempt[];
+  /** Every attempt of the job, across pages. */
+  total: number;
+  has_more: boolean;
+  /** Pass as `cursor` for the next page; null on the last one. */
+  next_cursor: number | null;
 }

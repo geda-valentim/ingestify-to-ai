@@ -3037,13 +3037,16 @@ Tentativas de execução de um job
 
 Autorização: **Administrador (JWT ou API key)**. Operation ID: `engine_usage_of_job_admin_engines_usage_get`.
 
-Every attempt of one job (its pages included), oldest first: engine, worker, timings, cost, outcome
+The attempts of one job (its pages included), oldest first: engine, worker, timings,
+cost, outcome. Paged: `total` counts them all; while `has_more`, pass `next_cursor`.
 
 Parâmetros:
 
 | Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- | --- |
 | `job_id` | query | sim | string | minLength=1; maxLength=64 | Job principal ou job de página |
+| `limit` | query | não | integer | default=100; minimum=1; maximum=200 | Tentativas por página |
+| `cursor` | query | não | integer / null |  | `next_cursor` da página anterior |
 
 Respostas declaradas:
 
