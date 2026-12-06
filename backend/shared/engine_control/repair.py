@@ -62,8 +62,8 @@ def plan(db):
         ),
         key=lambda x: x["operation_id"],
     )
-    # The last policy each engine applied; the old expire_maintenance stopped it (max=0)
-    # when it left `stopped_at` without `ended_reason` on a min-0 maintenance.
+    # The last policy each engine applied; the old expire_maintenance stopped it (max=0,
+    # for a real warm expiry too) when it left `stopped_at` without `ended_reason`.
     latest = {}
     for op in ops.values():
         if op.state == "succeeded" and (op.result or {}).get("policy") and op.finished_at:
@@ -74,7 +74,6 @@ def plan(db):
         for engine_id, op in latest.items()
         if ((op.handles or {}).get("maintenance") or {}).get("stopped_at")
         and not ((op.handles or {}).get("maintenance") or {}).get("ended_reason")
-        and not maintenance.is_warm((op.handles or {}).get("maintenance"))
     )
     return {
         "clear_cleanup_required": cleanup,

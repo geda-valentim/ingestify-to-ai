@@ -210,8 +210,8 @@ O watchdog encerra um override assim:
   A auditoria grava `engine.pause`. Se a engine já estava pausada, grava
   `engine.autoscaler_stopped`. O mesmo vale quando a política do perfil não pode ser lida.
 - **Mínimo sem `warm_until`:** só o orçamento encerra.
-- **Falha do provider:** o watchdog grava `MAINTENANCE_RESTORE_UNCONFIRMED` (ou
-  `BUDGET_STOP_UNCONFIRMED`) no `error` da operação e tenta de novo na passada seguinte.
+- **Falha do provider:** o watchdog grava `BUDGET_STOP_UNCONFIRMED` no `error` da operação,
+  na parada e na restauração. Depois tenta de novo na passada seguinte.
 
 As linhas de auditoria do watchdog usam `auth_method='cli'`, `actor_user_id` nulo e
 `after.actor='watchdog'`. O watchdog não mexe num pool que uma operação na fila ou com lease
@@ -232,6 +232,10 @@ auditoria. A correção para isso daqui em diante. As linhas antigas exigem um r
 Antes do reparo, publique o código novo na API, no `worker-control` e no
 `worker-control-watchdog`. Só assim nenhum processo antigo recria a manutenção. Não é preciso
 redeploy do Modal para o código: nenhum arquivo alterado está em `SOURCE_FILES`.
+
+O watchdog novo já limpa, na primeira passada, os ponteiros de operações com override
+encerrado e libera a reserva delas. Por isso o dry-run feito depois do deploy pode listar
+menos do que havia antes. Isso é esperado.
 
 1. Veja o plano. Nada é gravado:
 

@@ -398,6 +398,17 @@ def _production_rows(world):
         )
         db.add(live)
         db.get(ControlResource, "modal:other:main:ingestify-whisper").maintenance_operation_id = live.id
+        # A real warm expiry the old expire_maintenance also ended with max=0.
+        db.add(Engine(id="m3", slug="modal_3", display_name="Modal 3", adapter_type="modal",
+                      status="paused", config={}, deployments={}, limit_usd=50, version=1))
+        db.add(EngineOperation(
+            id=str(uuid4()), engine_id="m3", actor_id="admin", plan_id="p", idempotency_key="k3",
+            request_hash="r", deadline=datetime.utcnow(), reserved_usd=0, state="succeeded",
+            effect_started=True, finished_at=datetime.utcnow(), result={"policy": {"min": 1, "max": 3}},
+            handles={"maintenance": {"warm_until": deadline(-timedelta(hours=1)), "min_replicas": 1,
+                                     "max_replicas": 3, "cleanup_required": False,
+                                     "stopped_at": "2026-12-05T10:00:00"}},
+        ))
         db.commit()
         live_id = live.id
     return stopped, still_open, live_id
@@ -420,7 +431,7 @@ def test_repair_is_idempotent_and_its_dry_run_writes_nothing(world, capsys):
     assert planned["clear_cleanup_required"] == [still_open]
     assert planned["clear_maintenance_owner"] == [{"resource": KEY, "operation_id": stopped}]
     assert {r["operation_id"] for r in planned["release_reservation"]} == {stopped, still_open}
-    assert planned["restore_autoscaler"] == ["m1"]
+    assert planned["restore_autoscaler"] == ["m1", "m3"]
     assert '"dry_run": true' in capsys.readouterr().out
 
     applied = repair.main([], session_factory=world.Session)

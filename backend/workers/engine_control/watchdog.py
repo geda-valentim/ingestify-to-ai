@@ -75,7 +75,8 @@ def round_(session_factory=SessionLocal, now=None):
     _release_orphans(session_factory, set(owners))
     for op_id in owners:
         with session_factory() as db:
-            op = db.get(EngineOperation, op_id)
+            # Lock order of finish/end_overrides: the operation, then its resources.
+            op = db.query(EngineOperation).filter_by(id=op_id).with_for_update().first()
             m = (op.handles or {}).get("maintenance") if op else None
             if not maintenance.is_open(m):
                 # The override already ended (or never existed): drop the stale pointer.
@@ -110,12 +111,10 @@ def round_(session_factory=SessionLocal, now=None):
         driver = registry.create(engine.adapter_type)
         try:
             driver.expire_maintenance(engine, op_id, session_factory, reason=reason)
-        except Exception as exc:
-            code = (
-                "BUDGET_STOP_UNCONFIRMED"
-                if reason == "budget" or "BUDGET_STOP" in str(exc)
-                else "MAINTENANCE_RESTORE_UNCONFIRMED"
-            )
+        except Exception:
+            # The existing catalog code for "the paid override's end is unconfirmed" (stop
+            # or restore alike); the reason stays in the maintenance record when it ends.
+            code = "BUDGET_STOP_UNCONFIRMED"
             with session_factory() as db:
                 op = (
                     db.query(EngineOperation)
