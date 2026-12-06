@@ -275,41 +275,36 @@ def workers(db: Session, *, period: str = "7d", feature: Optional[str] = None,
         raise ValueError(f"period must be one of {', '.join(PERIODS)}")
     now = now or datetime.utcnow()
     since = now - PERIODS[period]
-    label = _worker_key()
-    query = (db.query(Engine.id, label.label("worker"), func.count(EngineUsage.id),
-                      func.count(func.distinct(EngineUsage.job_id)), func.max(EngineUsage.created_at))
-             .select_from(EngineUsage).join(Engine, Engine.id == EngineUsage.engine_id)
-             .filter(EngineUsage.created_at >= since, EngineUsage.kind == "job"))
+    # One row per attempt with its plain group key, so GROUP BY never repeats an expression
+    attempts = (db.query(EngineUsage.engine_id.label("engine_id"),
+                         func.coalesce(_worker_key(), "").label("worker"),
+                         EngineUsage.id.label("id"), EngineUsage.job_id.label("job_id"),
+                         EngineUsage.created_at.label("created_at"))
+                .select_from(EngineUsage).join(Engine, Engine.id == EngineUsage.engine_id)
+                .filter(EngineUsage.created_at >= since, EngineUsage.kind == "job"))
     if feature:
-        query = query.filter(EngineUsage.feature == feature)
-    rows = query.group_by(Engine.id, label).order_by(func.count(EngineUsage.id).desc(), Engine.id).all()
+        attempts = attempts.filter(EngineUsage.feature == feature)
+    a = attempts.subquery("attempts")
 
+    # 1: the busiest workers (attempts without a label count on their engine only)
+    rows = (db.query(a.c.engine_id, a.c.worker, func.count(a.c.id), func.count(func.distinct(a.c.job_id)),
+                     func.max(a.c.created_at))
+            .filter(a.c.worker != "").group_by(a.c.engine_id, a.c.worker)
+            .order_by(func.count(a.c.id).desc(), a.c.engine_id, a.c.worker).limit(MAX_WORKERS + 1).all())
+    truncated = len(rows) > MAX_WORKERS
+    # 2: per engine; a job counts once, whatever the number of its workers there
+    totals = {engine_id: (int(n or 0), int(jobs or 0)) for engine_id, n, jobs in
+              db.query(a.c.engine_id, func.count(a.c.id), func.count(func.distinct(a.c.job_id)))
+              .group_by(a.c.engine_id).all()}
+    # 3: every engine, the idle ones too
     engines = db.query(Engine).order_by(Engine.adapter_type != "local", Engine.slug).all()
     out = {e.id: {"engine": e.slug, "engine_name": e.display_name, "adapter_type": e.adapter_type,
-                  "attempts": 0, "jobs": 0, "workers": []} for e in engines}
-    kept = 0
-    truncated = False
-    for engine_id, worker, attempts, jobs, last_at in rows:
-        group = out.get(engine_id)
-        if group is None:
-            continue
-        group["attempts"] += int(attempts or 0)
-        if not worker:
-            continue
-        if kept >= MAX_WORKERS:
-            truncated = True
-            continue
-        kept += 1
-        group["workers"].append({"worker": worker, "attempts": int(attempts or 0), "jobs": int(jobs or 0),
-                                 "last_attempt_at": _iso(_as_datetime(last_at))})
-    # A job counted once per engine, whatever the number of its workers there
-    per_engine = (db.query(EngineUsage.engine_id, func.count(func.distinct(EngineUsage.job_id)))
-                  .filter(EngineUsage.created_at >= since, EngineUsage.kind == "job"))
-    if feature:
-        per_engine = per_engine.filter(EngineUsage.feature == feature)
-    for engine_id, jobs in per_engine.group_by(EngineUsage.engine_id).all():
+                  "attempts": totals.get(e.id, (0, 0))[0], "jobs": totals.get(e.id, (0, 0))[1], "workers": []}
+           for e in engines}
+    for engine_id, worker, n, jobs, last_at in rows[:MAX_WORKERS]:
         if engine_id in out:
-            out[engine_id]["jobs"] = int(jobs or 0)
+            out[engine_id]["workers"].append({"worker": worker, "attempts": int(n or 0), "jobs": int(jobs or 0),
+                                              "last_attempt_at": _iso(_as_datetime(last_at))})
     for group in out.values():
         group["workers"].sort(key=lambda w: w["worker"])
     return {"period": period, "since": since.isoformat(), "until": now.isoformat(), "feature": feature,

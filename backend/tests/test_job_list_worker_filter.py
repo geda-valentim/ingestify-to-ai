@@ -213,7 +213,14 @@ def test_workers_keep_the_busiest_and_say_so(db, monkeypatch):
     for n in range(3):
         _usage(db, "eng-m1", container_id="ta-busy", job_id=f"b{n}")
     _usage(db, container_id="w@quiet", job_id="q")
-    out = usage_stats.workers(db, period="24h", now=now)
+    statements = []
+    listener = lambda *a, **k: statements.append(a[2])  # noqa: E731
+    event.listen(db.get_bind(), "before_cursor_execute", listener)
+    try:
+        out = usage_stats.workers(db, period="24h", now=now)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", listener)
+    assert len(statements) == 3
     by = {e["engine"]: e for e in out["engines"]}
     assert out["truncated"] is True
     assert [w["worker"] for w in by["modal_1"]["workers"]] == ["ta-busy"]
