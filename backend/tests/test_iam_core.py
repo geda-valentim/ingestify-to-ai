@@ -107,7 +107,8 @@ EXPECTED_ROLES = {
         "platform.stats.read", "platform.jobs.read", "platform.jobs.recover",
         "platform.jobs.cleanup", "platform.monitoring.read", "platform.broker.requeue",
         "platform.settings.read", "platform.settings.update", "platform.routing.read",
-        "platform.routing.update", "platform.audit.read", "platform.users.read", "engines.remote.use",
+        "platform.routing.update", "platform.audit.read", "platform.users.read", "platform.users.update",
+        "engines.remote.use",
         "iam.bindings.read", "iam.bindings.manage",
     },
     "platform_operator": {
@@ -133,7 +134,9 @@ def test_cleanup_belongs_only_to_platform_admin():
 
 def test_user_directory_belongs_only_to_platform_admin():
     # Every user's email, keys and usage: never through the read-only auditor role.
+    # Their remote spend limit is set by platform_admin only as well.
     assert catalog.roles_granting("platform.users.read") == ("platform_admin",)
+    assert catalog.roles_granting("platform.users.update") == ("platform_admin",)
 
 
 def test_catalog_is_closed_and_disjoint_from_0009():

@@ -1,23 +1,31 @@
 """
-User management view for platform administrators: every user, what each one uses
-and which API keys each one holds. Read-only.
+User management view for platform administrators: every user, what each one uses,
+its remote engine spend and which API keys each one holds.
 
-Both routes declare `platform.users.read`, held by `platform_admin` (and so by the
-bootstrap admin and the root user) and by no other managed role. The queries live
-in `shared.admin_users`.
+The reads declare `platform.users.read`, held by `platform_admin` (and so by the
+bootstrap admin and the root user) and by no other managed role. The only write,
+PUT /admin/users/{user_id}/remote-spend (the user's monthly remote spend limit),
+declares `platform.users.update` and a login session, and is audited. The queries
+live in `shared.admin_users` and `shared.engines.user_limits`.
 """
 
+import logging
+from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from api.admin_errors import refusal
 from api.iam_deps import is_login_session, request_principal, require
 from shared import admin_users
 from shared.database import get_db
+from shared.engines import user_limits
 from shared.iam import bindings as iam_bindings
+from shared.models import User
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin", tags=["Admin - Users"])
 
@@ -38,6 +46,10 @@ class AdminUserSummary(BaseModel):
     pages_total: int
     last_job_at: Optional[str] = None
     last_api_key_used_at: Optional[str] = None
+    # Remote engine spend (settled + reserved) in the current budget period
+    remote_spend_usd: float = 0
+    # The user's override of the routes' per-user limit; None: each route's limit applies
+    remote_spend_limit_usd: Optional[float] = None
 
 
 class AdminUserList(BaseModel):
@@ -77,7 +89,40 @@ class AdminUserUsage(BaseModel):
     last_30_days: AdminUserRecentUsage
 
 
+class RemoteSpendFeature(BaseModel):
+    feature: str
+    route_limit_usd: Optional[float] = None
+    limit_usd: Optional[float] = None
+    limit_source: Literal["user", "route", "none"]
+    remaining_usd: Optional[float] = None
+
+
+class RemoteSpend(BaseModel):
+    """
+    Remote (paid) engine spend of one user in the current budget period and the limit
+    of each route with a remote engine. `override_usd` replaces every route's
+    `user_period_limit_usd` for this user when set (0: never remote).
+    """
+    user_id: str
+    override_usd: Optional[float] = None
+    period_start: str
+    period_end: str
+    settled_usd: float
+    reserved_usd: float
+    committed_usd: float
+    features: List[RemoteSpendFeature]
+
+
+class RemoteSpendUpdate(BaseModel):
+    remote_spend_limit_usd: Optional[Decimal] = Field(
+        None, max_digits=12, decimal_places=6,
+        description="Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. "
+                    "null: vale o `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto.",
+    )
+
+
 class AdminUserDetail(AdminUserSummary):
+    remote_spend: RemoteSpend
     api_keys: List[AdminUserApiKey]
     projects: List[AdminUserProject]
     usage: AdminUserUsage
@@ -123,3 +168,54 @@ def get_user(
     if detail is None:
         raise refusal(404, "USER_NOT_FOUND", params={"user_id": user_id})
     return detail
+
+
+@router.get("/users/{user_id}/remote-spend", summary="Gasto remoto do usuário no período", response_model=RemoteSpend)
+def get_user_remote_spend(
+    user_id: str,
+    admin_user=Depends(require("platform.users.read")),
+    db: Session = Depends(get_db),
+):
+    """
+    Gasto do usuário em engines remotas (pagas) no período de orçamento atual: liquidado (`settled_usd`),
+    reservado em andamento (`reserved_usd`) e a soma (`committed_usd`), que é o valor que o dispatcher compara
+    com o teto. `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este
+    usuário (o `override_usd` quando definido, senão o da rota) e quanto ainda cabe. O período é o da engine
+    remota (dia de corte e fuso dela; com corte no dia 1, o mês do calendário).
+    """
+    user = db.get(User, user_id)
+    if user is None:
+        raise refusal(404, "USER_NOT_FOUND", params={"user_id": user_id})
+    return user_limits.view(db, user)
+
+
+@router.put("/users/{user_id}/remote-spend", summary="Definir teto mensal de gasto remoto do usuário",
+            response_model=RemoteSpend)
+def put_user_remote_spend(
+    user_id: str,
+    body: RemoteSpendUpdate,
+    request: Request,
+    admin_user=Depends(require("platform.users.update", session=True)),
+    db: Session = Depends(get_db),
+):
+    """
+    Substitui, para este usuário e em todas as funcionalidades, o `user_period_limit_usd` das rotas.
+    `null` volta ao teto de cada rota; `0` impede o usuário de rodar em engines remotas (o item roda local
+    ou espera/falha conforme `on_no_engine`). Não concede uso remoto: `remote_allowed_for` e
+    `engines.remote.use` continuam decidindo quem pode ir para a nuvem, e o teto vale também para admins.
+    Exige sessão de login (JWT) e fica na auditoria (`user.set_remote_spend_limit`).
+    """
+    user = db.get(User, user_id)
+    if user is None:
+        raise refusal(404, "USER_NOT_FOUND", params={"user_id": user_id})
+    try:
+        user_limits.set_override(db, user, body.remote_spend_limit_usd, actor_user_id=str(admin_user.id),
+                                 auth_method="jwt", ip=request.client.host if request.client else None)
+    except ValueError as e:
+        db.rollback()
+        raise refusal(422, "INVALID_REMOTE_SPEND_LIMIT", e)
+    db.commit()
+    logger.warning(f"[ADMIN] {admin_user.id} set the remote spend limit of user {user.id} "
+                   f"to {body.remote_spend_limit_usd}")
+    db.refresh(user)
+    return user_limits.view(db, user)

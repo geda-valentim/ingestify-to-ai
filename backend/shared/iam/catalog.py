@@ -98,6 +98,9 @@ _PLATFORM = [
     # Every user's email, API key metadata and usage: GET /admin/users*.
     # platform_admin only; kept out of platform_auditor on purpose.
     Permission("platform.users.read", "platform", PLATFORM, False),
+    # Per-user settings an administrator sets, such as the monthly remote spend cap
+    # (users.remote_spend_limit_usd). platform_admin only; audited.
+    Permission("platform.users.update", "platform", PLATFORM, True),
     # Checked per remote placement by the dispatcher. It is a use, not an
     # administrative change: auditing it would write one row per page.
     Permission("engines.remote.use", "platform", PLATFORM, False),
