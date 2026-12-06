@@ -2,7 +2,7 @@
 
 Gerado do OpenAPI da aplicação por `scripts/generate_api_docs.py`. Não edite este arquivo à mão.
 
-API `1.15.0`: **144 operações HTTP** e **1 WebSocket(s)**.
+API `1.15.0`: **147 operações HTTP** e **1 WebSocket(s)**.
 
 Base pública de desenvolvimento: `https://dev.ingestify.ai/api`. Os caminhos abaixo são relativos à base.
 
@@ -28,6 +28,7 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | POST | `/auth/login` | Público | Fazer login |
 | POST | `/auth/refresh` | JWT | Renovar token JWT |
 | GET | `/auth/me` | JWT ou API key | Usuário autenticado |
+| GET | `/auth/me/remote-spend` | JWT ou API key | Meu gasto remoto no período |
 | GET | `/api-keys/` | JWT ou API key | Listar API keys |
 | POST | `/api-keys/` | JWT ou API key | Criar API key |
 | PATCH | `/api-keys/{key_id}` | JWT ou API key | Vincular API key a um projeto |
@@ -43,6 +44,8 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | POST | `/admin/broker/unacked/{delivery_tag}/requeue` | Administrador (JWT ou API key) | Reenfileirar mensagem órfã do broker |
 | GET | `/admin/users` | Administrador (JWT ou API key) | Listar usuários com uso |
 | GET | `/admin/users/{user_id}` | Administrador (JWT ou API key) | Detalhar usuário |
+| GET | `/admin/users/{user_id}/remote-spend` | Administrador (JWT ou API key) | Gasto remoto do usuário no período |
+| PUT | `/admin/users/{user_id}/remote-spend` | Administrador (somente JWT) | Definir teto mensal de gasto remoto do usuário |
 | GET | `/images/faces/capabilities` | JWT ou API key | Modelos, parâmetros e prontidão da análise facial |
 | POST | `/images/faces` | JWT ou API key | Detectar rostos e expressões (JSON base64) |
 | POST | `/images/faces/upload` | JWT ou API key | Detectar rostos e expressões (multipart) |
@@ -339,6 +342,28 @@ Respostas declaradas:
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 200 | application/json | [UserResponse](#model-userresponse) | Successful Response |
+
+### GET /auth/me/remote-spend
+
+Meu gasto remoto no período
+
+Autorização: **JWT ou API key**. Operation ID: `get_my_remote_spend_auth_me_remote_spend_get`.
+
+O gasto do próprio usuário em engines remotas (pagas) no período de orçamento atual e o teto que vale
+para ele em cada funcionalidade com engine remota. Mesmo formato de
+`GET /admin/users/{user_id}/remote-spend`; só lê os dados de quem chama.
+
+- `committed_usd` = `settled_usd` (liquidado) + `reserved_usd` (reservado em andamento): é o valor
+  comparado com o teto antes de cada execução remota.
+- `features[].limit_usd`: o teto efetivo (`override_usd` definido por um admin, senão o
+  `user_period_limit_usd` da rota; `null` = sem teto por usuário; `0` = não roda remoto).
+- O período é o da engine remota (dia de corte e fuso dela); com corte no dia 1, o mês do calendário.
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | [RemoteSpend](#model-remotespend) | Successful Response |
 
 ## Projects
 
@@ -2784,7 +2809,7 @@ Respostas declaradas:
 
 ## Admin - Users
 
-Visão dos usuários para o administrador da plataforma (`platform.users.read`): uso, projetos, API keys e bindings de cada um. Só leitura.
+Visão dos usuários para o administrador da plataforma (`platform.users.read`): uso, gasto remoto do período, projetos, API keys e bindings de cada um. A única escrita é o teto mensal de gasto remoto do usuário (`platform.users.update`, auditada).
 
 ### GET /admin/users
 
@@ -2834,6 +2859,64 @@ Respostas declaradas:
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 200 | application/json | [AdminUserDetail](#model-adminuserdetail) | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+
+### GET /admin/users/{user_id}/remote-spend
+
+Gasto remoto do usuário no período
+
+Autorização: **Administrador (JWT ou API key)**. Operation ID: `get_user_remote_spend_admin_users__user_id__remote_spend_get`.
+
+Gasto do usuário em engines remotas (pagas) no período de orçamento atual: liquidado (`settled_usd`),
+reservado em andamento (`reserved_usd`) e a soma (`committed_usd`), que é o valor que o dispatcher compara
+com o teto. `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este
+usuário (o `override_usd` quando definido, senão o da rota) e quanto ainda cabe. O período é o da engine
+remota (dia de corte e fuso dela; com corte no dia 1, o mês do calendário).
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `user_id` | path | sim | string |  |  |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | [RemoteSpend](#model-remotespend) | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+
+### PUT /admin/users/{user_id}/remote-spend
+
+Definir teto mensal de gasto remoto do usuário
+
+Autorização: **Administrador (somente JWT)**. Operation ID: `put_user_remote_spend_admin_users__user_id__remote_spend_put`.
+
+Substitui, para este usuário e em todas as funcionalidades, o `user_period_limit_usd` das rotas.
+`null` volta ao teto de cada rota; `0` impede o usuário de rodar em engines remotas (o item roda local
+ou espera/falha conforme `on_no_engine`). Não concede uso remoto: `remote_allowed_for` e
+`engines.remote.use` continuam decidindo quem pode ir para a nuvem, e o teto vale também para admins.
+Exige sessão de login (JWT) e fica na auditoria (`user.set_remote_spend_limit`).
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `user_id` | path | sim | string |  |  |
+
+Corpo obrigatório: sim.
+
+Content-Type: `application/json`. Esquema: [RemoteSpendUpdate](#model-remotespendupdate).
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `remote_spend_limit_usd` | sim | number / string / null |  | Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. Obrigatório: null volta ao `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto. |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | [RemoteSpend](#model-remotespend) | Successful Response |
 | 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
 
 ## Admin - Engines
@@ -4752,6 +4835,9 @@ Esquema JSON completo:
 | `pages_total` | sim | integer |  |  |
 | `last_job_at` | não | string / null |  |  |
 | `last_api_key_used_at` | não | string / null |  |  |
+| `remote_spend_usd` | não | number | default=0 |  |
+| `remote_spend_limit_usd` | não | number / null |  |  |
+| `remote_spend` | sim | [RemoteSpend](#model-remotespend) |  |  |
 | `api_keys` | sim | array de [AdminUserApiKey](#model-adminuserapikey) |  |  |
 | `projects` | sim | array de [AdminUserProject](#model-adminuserproject) |  |  |
 | `usage` | sim | [AdminUserUsage](#model-adminuserusage) |  |  |
@@ -4846,6 +4932,25 @@ Esquema JSON completo:
       ],
       "title": "Last Api Key Used At"
     },
+    "remote_spend_usd": {
+      "type": "number",
+      "title": "Remote Spend Usd",
+      "default": 0
+    },
+    "remote_spend_limit_usd": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Remote Spend Limit Usd"
+    },
+    "remote_spend": {
+      "$ref": "#/components/schemas/RemoteSpend"
+    },
     "api_keys": {
       "items": {
         "$ref": "#/components/schemas/AdminUserApiKey"
@@ -4886,6 +4991,7 @@ Esquema JSON completo:
     "jobs_by_status",
     "bytes_uploaded",
     "pages_total",
+    "remote_spend",
     "api_keys",
     "projects",
     "usage",
@@ -5057,6 +5163,8 @@ Esquema JSON completo:
 | `pages_total` | sim | integer |  |  |
 | `last_job_at` | não | string / null |  |  |
 | `last_api_key_used_at` | não | string / null |  |  |
+| `remote_spend_usd` | não | number | default=0 |  |
+| `remote_spend_limit_usd` | não | number / null |  |  |
 
 Esquema JSON completo:
 
@@ -5146,6 +5254,22 @@ Esquema JSON completo:
         }
       ],
       "title": "Last Api Key Used At"
+    },
+    "remote_spend_usd": {
+      "type": "number",
+      "title": "Remote Spend Usd",
+      "default": 0
+    },
+    "remote_spend_limit_usd": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Remote Spend Limit Usd"
     }
   },
   "type": "object",
@@ -15104,6 +15228,199 @@ Esquema JSON completo:
     "revision_id"
   ],
   "title": "Publish"
+}
+```
+
+<a id="model-remotespend"></a>
+
+### RemoteSpend
+
+Remote (paid) engine spend of one user in the current budget period and the limit
+of each route with a remote engine. `override_usd` replaces every route's
+`user_period_limit_usd` for this user when set (0: never remote).
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `user_id` | sim | string |  |  |
+| `override_usd` | não | number / null |  |  |
+| `period_start` | sim | string |  |  |
+| `period_end` | sim | string |  |  |
+| `settled_usd` | sim | number |  |  |
+| `reserved_usd` | sim | number |  |  |
+| `committed_usd` | sim | number |  |  |
+| `features` | sim | array de [RemoteSpendFeature](#model-remotespendfeature) |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "user_id": {
+      "type": "string",
+      "title": "User Id"
+    },
+    "override_usd": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Override Usd"
+    },
+    "period_start": {
+      "type": "string",
+      "title": "Period Start"
+    },
+    "period_end": {
+      "type": "string",
+      "title": "Period End"
+    },
+    "settled_usd": {
+      "type": "number",
+      "title": "Settled Usd"
+    },
+    "reserved_usd": {
+      "type": "number",
+      "title": "Reserved Usd"
+    },
+    "committed_usd": {
+      "type": "number",
+      "title": "Committed Usd"
+    },
+    "features": {
+      "items": {
+        "$ref": "#/components/schemas/RemoteSpendFeature"
+      },
+      "type": "array",
+      "title": "Features"
+    }
+  },
+  "type": "object",
+  "required": [
+    "user_id",
+    "period_start",
+    "period_end",
+    "settled_usd",
+    "reserved_usd",
+    "committed_usd",
+    "features"
+  ],
+  "title": "RemoteSpend",
+  "description": "Remote (paid) engine spend of one user in the current budget period and the limit\nof each route with a remote engine. `override_usd` replaces every route's\n`user_period_limit_usd` for this user when set (0: never remote)."
+}
+```
+
+<a id="model-remotespendfeature"></a>
+
+### RemoteSpendFeature
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `feature` | sim | string |  |  |
+| `route_limit_usd` | não | number / null |  |  |
+| `limit_usd` | não | number / null |  |  |
+| `limit_source` | sim | string | enum=["user", "route", "none"] |  |
+| `remaining_usd` | não | number / null |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "feature": {
+      "type": "string",
+      "title": "Feature"
+    },
+    "route_limit_usd": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Route Limit Usd"
+    },
+    "limit_usd": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Limit Usd"
+    },
+    "limit_source": {
+      "type": "string",
+      "enum": [
+        "user",
+        "route",
+        "none"
+      ],
+      "title": "Limit Source"
+    },
+    "remaining_usd": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Remaining Usd"
+    }
+  },
+  "type": "object",
+  "required": [
+    "feature",
+    "limit_source"
+  ],
+  "title": "RemoteSpendFeature"
+}
+```
+
+<a id="model-remotespendupdate"></a>
+
+### RemoteSpendUpdate
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `remote_spend_limit_usd` | sim | number / string / null |  | Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. Obrigatório: null volta ao `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto. |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "remote_spend_limit_usd": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Remote Spend Limit Usd",
+      "description": "Teto mensal de gasto remoto do usuário em USD, em todas as funcionalidades. Obrigatório: null volta ao `user_period_limit_usd` de cada rota; 0: o usuário nunca roda remoto."
+    }
+  },
+  "type": "object",
+  "required": [
+    "remote_spend_limit_usd"
+  ],
+  "title": "RemoteSpendUpdate"
 }
 ```
 

@@ -1,6 +1,6 @@
 """
 Read-only view of every user for platform administrators: who exists, what each
-one uses and which API keys each one holds (GET /admin/users*).
+one uses, its remote engine spend and which API keys it holds (GET /admin/users*).
 
 Everything here only reads. The list runs a fixed number of queries whatever the
 number of users: one per aggregated table, grouped by user_id. Usage comes from
@@ -16,6 +16,7 @@ from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
 
 from shared.admin import is_effective_admin
+from shared.engines import user_limits
 from shared.iam import bindings as iam_bindings
 from shared.iam import catalog
 from shared.iam.models import IamBinding
@@ -96,8 +97,9 @@ def _project_totals(db: Session, user_ids=None) -> Dict[str, int]:
     return {uid: int(n) for uid, n in q.group_by(Project.user_id)}
 
 
-def _summary(user: User, jobs: dict, keys: tuple, projects: int) -> dict:
+def _summary(user: User, jobs: dict, keys: tuple, projects: int, remote_spend=None) -> dict:
     jobs = jobs or {}
+    limit = user.remote_spend_limit_usd
     return {
         "id": user.id,
         "username": user.username,
@@ -114,6 +116,10 @@ def _summary(user: User, jobs: dict, keys: tuple, projects: int) -> dict:
         "pages_total": jobs.get("pages_total", 0),
         "last_job_at": _iso(jobs.get("last_job_at")),
         "last_api_key_used_at": _iso(keys[1]),
+        # Remote engine spend (settled + reserved) in the current budget period, and the
+        # user's override of the routes' per-user limit (None: each route's applies).
+        "remote_spend_usd": float(remote_spend or 0),
+        "remote_spend_limit_usd": float(limit) if limit is not None else None,
     }
 
 
@@ -146,8 +152,10 @@ def list_users(
     jobs = _job_totals(db, ids) if ids != [] else {}
     keys = _key_totals(db, datetime.utcnow(), ids) if ids != [] else {}
     projects = _project_totals(db, ids) if ids != [] else {}
+    spend = user_limits.period_spend(db, ids)[1] if ids != [] else {}
 
-    items = [_summary(u, jobs.get(u.id), keys.get(u.id, (0, None)), projects.get(u.id, 0)) for u in users]
+    items = [_summary(u, jobs.get(u.id), keys.get(u.id, (0, None)), projects.get(u.id, 0), spend.get(u.id))
+             for u in users]
     # A user without the field (no job yet) goes last in either direction.
     present = [i for i in items if i[sort] is not None]
     missing = [i for i in items if i[sort] is None]
@@ -286,8 +294,10 @@ def get_user(
     jobs = _job_totals(db, [user.id]).get(user.id)
     keys = _key_totals(db, now, [user.id]).get(user.id, (0, None))
     projects = _projects(db, user.id)
-    detail = _summary(user, jobs, keys, len(projects))
+    remote = user_limits.view(db, user, now)
+    detail = _summary(user, jobs, keys, len(projects), remote["committed_usd"])
     detail.update(
+        remote_spend=remote,
         api_keys=_api_keys(db, user.id, now),
         projects=projects,
         usage=_usage(db, user.id, now),

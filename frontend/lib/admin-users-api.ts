@@ -3,9 +3,13 @@ import type {
   AdminUserDetail,
   AdminUserList,
   AdminUserListParams,
+  RemoteSpend,
 } from "@/types/admin-users";
 
-/** Read-only user directory (spec 0024): `platform.users.read`. */
+/**
+ * User directory (spec 0024): reads need `platform.users.read`; the monthly remote
+ * spend limit is the only write (`platform.users.update`, login session, audited).
+ */
 export const adminUsersApi = {
   list: (params: AdminUserListParams = {}) => {
     const query = new URLSearchParams();
@@ -17,4 +21,9 @@ export const adminUsersApi = {
   },
   get: (id: string) =>
     request<AdminUserDetail>(`/admin/users/${encodeURIComponent(id)}`),
+  /** null: back to each route's limit; 0: the user never runs remote. */
+  setRemoteSpendLimit: (id: string, limitUsd: number | null) =>
+    request<RemoteSpend>(`/admin/users/${encodeURIComponent(id)}/remote-spend`, "PUT", {
+      remote_spend_limit_usd: limitUsd,
+    }),
 };

@@ -6,7 +6,7 @@ import { Crown, ShieldCheck, UserX } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { parseApiDate } from "@/lib/utils";
 import { AdminError } from "@/components/admin/admin-error";
-import { ForbiddenCard, Pill } from "@/components/admin/compute-ui";
+import { ForbiddenCard, Pill, formatUsd } from "@/components/admin/compute-ui";
 
 /** Admin → Usuários (spec 0024): small pieces shared by the list and the detail. */
 
@@ -30,6 +30,13 @@ export function formatDate(iso: string | null | undefined): string {
 
 export function formatCount(n: number): string {
   return n.toLocaleString("pt-BR");
+}
+
+/** The user's remote spend limit override: null keeps each route's limit, 0 keeps the user off remote. */
+export function limitLabel(limitUsd: number | null): string {
+  if (limitUsd === null) return "teto da rota";
+  if (limitUsd === 0) return "sem remoto";
+  return `teto ${formatUsd(limitUsd)}`;
 }
 
 export const STATUS_LABELS: Record<string, string> = {

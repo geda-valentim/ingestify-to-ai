@@ -3,8 +3,11 @@ Money an engine may still commit, from the ledger (spec 0003, section 4.7).
 
     admits <=> max(ledger, provider_reported) + reserved + estimate <= limit - min_remaining
                and spend_cap of the step: settled + reserved in the window + estimate <= usd
-               and (remote engine and user_period_limit_usd set => the user's settled + reserved + estimate
+               and (remote engine and the user's limit set => the user's settled + reserved + estimate
                     <= their limit; any remote_allowed_for, bootstrap included: spec 0014 CA10)
+
+The user's limit is `users.remote_spend_limit_usd` when set (every feature), else the
+route's `user_period_limit_usd` (shared.engines.user_limits). 0 means never remote.
 
 The local engine costs nothing, so only capacity limits it. Values are Decimal;
 every sum is read under the engine's row lock by the caller.
@@ -151,10 +154,19 @@ def spend_cap_ok(db: Session, engine: Engine, feature: str, cap: Optional[dict],
     return committed + estimate <= _dec(cap["usd"])
 
 
-def user_committed(db: Session, user_id: str, period: date) -> Decimal:
-    settled_sum = db.query(func.sum(EngineUsage.actual_usd)).filter(
-        EngineUsage.user_id == user_id, EngineUsage.period_start == period, EngineUsage.status == "settled").scalar()
-    reserved_sum = db.query(func.sum(EngineUsage.reserved_usd)).filter(
+def user_settled(db: Session, user_id: str, period: date) -> Decimal:
+    """What the user's remote work already cost in the period: settled ledger rows of every engine and feature"""
+    return _dec(db.query(func.sum(EngineUsage.actual_usd)).filter(
+        EngineUsage.user_id == user_id, EngineUsage.period_start == period, EngineUsage.status == "settled").scalar())
+
+
+def user_reserved(db: Session, user_id: str, period: date) -> Decimal:
+    """The user's reservations still in flight in the period"""
+    return _dec(db.query(func.sum(EngineUsage.reserved_usd)).filter(
         EngineUsage.user_id == user_id, EngineUsage.period_start == period,
-        EngineUsage.status.in_(IN_FLIGHT)).scalar()
-    return _dec(settled_sum) + _dec(reserved_sum)
+        EngineUsage.status.in_(IN_FLIGHT)).scalar())
+
+
+def user_committed(db: Session, user_id: str, period: date) -> Decimal:
+    """settled + reserved: the figure the dispatcher compares with the user's limit"""
+    return user_settled(db, user_id, period) + user_reserved(db, user_id, period)
