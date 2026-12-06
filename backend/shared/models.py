@@ -478,6 +478,9 @@ class FeatureRoute(Base):
         _enum("route_dispatcher_fallback", "local_direct", "hold"), nullable=False, default="local_direct"
     )
     dispatcher_down_seconds = Column(Integer, nullable=False, default=120)
+    # Longest an item may wait in the backlog (waiting/probing) before it fails with
+    # QUEUE_WAIT_EXCEEDED; NULL = routing.DEFAULT_MAX_WAIT_SECONDS (6 h)
+    max_wait_seconds = Column(Integer)
     version = Column(Integer, nullable=False, default=0)
     updated_by = Column(String(36))
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -575,6 +578,9 @@ class JobDispatch(Base):
     job_failures = Column(Integer, nullable=False, default=0)
     skip_count = Column(Integer, nullable=False, default=0)
     blocked_engine_id = Column(String(36))
+    # When the item reserved blocked_engine_id: a reservation that has not placed it
+    # within RESERVATION_MAX_SECONDS is released (workers/engines/dispatcher.py)
+    blocked_at = Column(Micros)
     solo = Column(Boolean, nullable=False, default=False)
     exclude_engines = Column(JSON, nullable=False, default=list)  # [{engine_id, until}]
     payload = Column(JSON, nullable=False, default=dict)  # per-feature allowlisted schema, never secrets

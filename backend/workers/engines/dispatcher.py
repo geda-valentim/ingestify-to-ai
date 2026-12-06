@@ -19,7 +19,9 @@ One tick, as the leader of the epoch-fenced lease:
         nothing fits -> unplaceable_since; on_no_engine=fail fails it after a while
       skip rule (R7): an earlier candidate passed over while a later one took engine
         M counts a skip only if it could run on M once M's work settled; at 10 it
-        reserves M (blocked_engine_id) - later items stop going to M, others go on
+        reserves M (blocked_engine_id) - every other candidate of the tick, requeued
+        (priority 0) ones included, stops going to M; others go on. A reservation
+        that has not placed its item after 30 more skips or 30 minutes is released
     routes being removed (`draining`) hand their backlog back to today's path
 
 Capacity is configured slots minus in-flight ledger rows (reserved/spawning/running,
@@ -39,13 +41,23 @@ from sqlalchemy.orm import Session
 from shared.engines import budget, dispatch, ledger, routing, user_limits
 from shared.engines.capacity import bindings, deploy_state
 from shared.engines.store import in_flight
-from shared.models import Engine, EngineFeatureState, EngineUsage, FeatureRoute, JobDispatch
+from shared.models import AdminAudit, Engine, EngineFeatureState, EngineUsage, FeatureRoute, JobDispatch
 from workers.engines import executors, lease
 
 logger = logging.getLogger(__name__)
 
 HEAD = 20
 SKIP_LIMIT = 10
+# Safety net of a reservation (blocked_engine_id) that does not place its item.
+# Skips keep counting while an item holds a reservation: each one is a later item
+# placed on an engine this one could run on. 30 more skips (three times what earned
+# the reservation) mean the engines kept freeing up and this item still was not
+# placed. 30 minutes is far above a routed transcription's run time (production,
+# last 30 days: about 2 s on average, 18 s at most) and matches the backlog alert,
+# so a reservation waiting for a legitimately busy engine is not cut short.
+# Released, the item may go to any engine again and earn a new reservation.
+RESERVATION_MAX_SKIPS = 30
+RESERVATION_MAX_SECONDS = 1800
 DRAIN_BATCH = 100
 BAD_HEALTH = ("unhealthy", "exhausted", "degraded")
 LOCAL_UNHEALTHY_AFTER_SECONDS = 180
@@ -206,18 +218,18 @@ def _place_feature(tick: _Tick, route: routing.RouteSnapshot) -> None:
             JobDispatch.feature == route.feature, JobDispatch.state == "waiting").scalar() or 0
         db.commit()
 
-        blocked: Dict[str, int] = {}  # engine id -> the earlier candidate that reserved it
+        blocked = _reservations(tick, db, route, candidates, engines)  # engine id -> the candidate holding it
         unplaced: List[JobDispatch] = []
         for cand in candidates:
             placed_on, refusals = _try_place(tick, db, route, cand, engines, backlog, blocked)
             if placed_on is not None:
                 backlog -= 1
+                for engine_id in [e for e, holder in blocked.items() if holder == cand.id]:
+                    del blocked[engine_id]  # placed (there or elsewhere): its reservation is gone
                 for earlier in unplaced:
                     _count_skip(tick, db, route, earlier, placed_on, engines, blocked)
             else:
                 unplaced.append(cand)
-                if cand.blocked_engine_id and _keeps_reservation(tick, db, route, cand, engines):
-                    blocked.setdefault(cand.blocked_engine_id, cand.id)
                 _unplaceable(tick, db, route, cand, refusals)
     finally:
         db.close()
@@ -475,7 +487,7 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
             return refusal
         values = dict(
             kind="job", engine_id=locked.id, feature=feature, subject_type=cand.subject_type,
-            subject_id=cand.subject_id, attempt=cand.placements + 1, job_id=cand.job_id, user_id=cand.user_id,
+            subject_id=cand.subject_id, attempt=_next_attempt(db, cand), job_id=cand.job_id, user_id=cand.user_id,
             period_start=period, status="reserved", placed_by=tick.placed_by, dispatch_epoch=tick.epoch,
             gpu_type=binding.gpu_type or binding.gpu_ref, executions_per_worker=binding.executions_per_worker,
             estimated_usd=estimate, reserved_usd=estimate, rate_usd_per_s=0, heartbeat_at=now, created_at=now,
@@ -489,12 +501,17 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
         if not ledger.cas_dispatch(db, cand, ("waiting",), now, state="assigned", usage_id=usage_id,
                                    engine_id=locked.id, placed_step=index + 1, place_reason=reason,
                                    assigned_at=now, placements=cand.placements + 1, skip_count=0,
-                                   blocked_engine_id=None, unplaceable_since=None, not_before=None):
+                                   blocked_engine_id=None, blocked_at=None, unplaceable_since=None,
+                                   not_before=None):
             db.rollback()
             return "conflict"
         db.commit()
-    except IntegrityError:
+    except IntegrityError as e:
         db.rollback()
+        # Never silent: a conflict is retried on every tick, so one that keeps
+        # happening holds the item in the backlog with nothing else to show for it
+        logger.warning(f"[ENGINES] {feature} item {cand.id} (job {cand.job_id}) could not be reserved on "
+                       f"{engine.slug}: {type(getattr(e, 'orig', None) or e).__name__}")
         return "conflict"
 
     _clear_full(db, engine.id, feature)
@@ -507,6 +524,20 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
     logger.info(f"[ENGINES] {feature} item {cand.id} (job {cand.job_id}) -> {engine.slug}, step {index + 1} "
                 f"({reason}), usage {usage_id}, epoch {tick.epoch}")
     return "placed"
+
+
+def _next_attempt(db: Session, cand: JobDispatch) -> int:
+    """
+    The ledger number of the attempt about to be reserved. Attempts are numbered per
+    subject (uq_usage_subject_attempt), across every backlog row it ever had: a row
+    re-created for the same job (a route drained, then set again) starts with
+    placements=0 while attempts 1..n of the row it replaces are still in the ledger.
+    Read under the engine's row lock, once the item fits: one indexed read per
+    placement, never per candidate.
+    """
+    latest = db.query(func.max(EngineUsage.attempt)).filter(
+        EngineUsage.subject_type == cand.subject_type, EngineUsage.subject_id == cand.subject_id).scalar()
+    return max(cand.placements, latest or 0) + 1
 
 
 # --- fill_first: how long the current engine has been full -------------------------
@@ -604,13 +635,14 @@ def _count_skip(tick: _Tick, db: Session, route, earlier: JobDispatch, engine: E
     db.execute(update(JobDispatch).where(JobDispatch.id == earlier.id, JobDispatch.state == "waiting")
                .values(skip_count=JobDispatch.skip_count + 1).execution_options(synchronize_session=False))
     skips = db.query(JobDispatch.skip_count).filter(JobDispatch.id == earlier.id).scalar() or 0
-    if skips >= SKIP_LIMIT:
+    if skips >= SKIP_LIMIT and engine.id not in blocked:
         n = db.execute(update(JobDispatch)
                        .where(JobDispatch.id == earlier.id, JobDispatch.state == "waiting",
                               JobDispatch.blocked_engine_id.is_(None))
-                       .values(blocked_engine_id=engine.id).execution_options(synchronize_session=False)).rowcount
+                       .values(blocked_engine_id=engine.id, blocked_at=tick.now)
+                       .execution_options(synchronize_session=False)).rowcount
         if n:
-            blocked.setdefault(engine.id, earlier.id)
+            blocked[engine.id] = earlier.id
             logger.info(f"[ENGINES] {route.feature} item {earlier.id} skipped {skips} times: "
                         f"reserves {engine.slug} until it is placed")
     db.commit()
@@ -631,11 +663,73 @@ def _keeps_reservation(tick: _Tick, db: Session, route, cand: JobDispatch, engin
         return True
     db.execute(update(JobDispatch).where(JobDispatch.id == cand.id, JobDispatch.state == "waiting",
                                          JobDispatch.blocked_engine_id == cand.blocked_engine_id)
-               .values(blocked_engine_id=None, skip_count=0).execution_options(synchronize_session=False))
+               .values(blocked_engine_id=None, blocked_at=None, skip_count=0)
+               .execution_options(synchronize_session=False))
     db.commit()
     logger.info(f"[ENGINES] {route.feature} item {cand.id}: engines.remote.use revoked or remote spend "
                 f"limit 0, drops its reservation of {engine.slug}")
     return False
+
+
+def _reservations(tick: _Tick, db: Session, route, candidates: List[JobDispatch],
+                  engines: Dict[str, Engine]) -> Dict[str, int]:
+    """
+    The engines reserved by this tick's candidates (engine id -> holder), known
+    before any candidate is tried. Candidates are tried by (priority, enqueued_at),
+    so a requeued item (priority 0) sorts ahead of the older item that reserved an
+    engine: built while trying them, the map let it take the reserved engine every
+    tick (production, 2026-12-06). The first holder in order keeps an engine; a
+    later one keeps its row and gets the engine once the first is placed or released.
+
+    Read from the candidate rows already loaded: no query unless a reservation is
+    dropped (revoked remote use, or the safety net).
+    """
+    blocked: Dict[str, int] = {}
+    for cand in candidates:
+        if not cand.blocked_engine_id or cand.blocked_engine_id in blocked:
+            continue
+        if _reservation_expired(tick, db, route, cand, engines):
+            continue
+        if _keeps_reservation(tick, db, route, cand, engines):
+            blocked[cand.blocked_engine_id] = cand.id
+    return blocked
+
+
+def _reservation_expired(tick: _Tick, db: Session, route, cand: JobDispatch, engines: Dict[str, Engine]) -> bool:
+    """
+    The safety net: a reservation that has not placed its item within
+    RESERVATION_MAX_SKIPS further skips or RESERVATION_MAX_SECONDS is released
+    (reservation and skip count reset), logged and audited. The item stays in the
+    backlog and may go to any engine again. A reservation older than blocked_at
+    (none recorded) is judged by its skips only.
+    """
+    held_for = (tick.now - cand.blocked_at).total_seconds() if cand.blocked_at else None
+    extra_skips = max((cand.skip_count or 0) - SKIP_LIMIT, 0)
+    if extra_skips < RESERVATION_MAX_SKIPS and (held_for is None or held_for < RESERVATION_MAX_SECONDS):
+        return False
+    engine = engines.get(cand.blocked_engine_id)
+    slug = engine.slug if engine is not None else cand.blocked_engine_id
+    n = db.execute(update(JobDispatch).where(JobDispatch.id == cand.id, JobDispatch.state == "waiting",
+                                             JobDispatch.blocked_engine_id == cand.blocked_engine_id)
+                   .values(blocked_engine_id=None, blocked_at=None, skip_count=0)
+                   .execution_options(synchronize_session=False)).rowcount
+    if n:
+        # audit_auth_method is jwt|cli and is not widened for the dispatcher (as in
+        # shared/iam/decide.py): no actor, "cli", and the real actor in `after`
+        db.add(AdminAudit(actor_user_id=None, auth_method="cli", action="dispatch.reservation_released",
+                          target_type="job_dispatch", target_id=str(cand.id),
+                          before={"blocked_engine_id": cand.blocked_engine_id, "skip_count": cand.skip_count,
+                                  "blocked_at": cand.blocked_at.isoformat() if cand.blocked_at else None},
+                          after={"actor": "dispatcher", "engine": slug, "feature": route.feature,
+                                 "held_seconds": round(held_for) if held_for is not None else None,
+                                 "skips_since_reserved": extra_skips}))
+    db.commit()
+    if n:
+        held = f"{round(held_for)}s" if held_for is not None else "an unknown time"
+        logger.warning(f"[ENGINES] {route.feature} item {cand.id} (job {cand.job_id}) held its reservation of "
+                       f"{slug} for {held} and {extra_skips} more skips without being placed: released, "
+                       f"it may go to any engine")
+    return True
 
 
 def _unplaceable(tick: _Tick, db: Session, route, cand: JobDispatch, refusals: Set[str]) -> None:

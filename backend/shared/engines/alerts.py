@@ -10,7 +10,8 @@ user ids, file names or transcript text (messages pass through redact()). A
 webhook that is down never fails the caller; each alert tries once, briefly.
 
 Deduplication is the caller's: budget alerts fire once per period (the engine's
-alerted_soft_period / alerted_hard_period columns), the watchdog throttles its own.
+alerted_soft_period / alerted_hard_period columns), the watchdog throttles its own,
+backlog_stalled fires once per feature per hour (Redis engines:backlog_alert:{feature}).
 """
 
 import json
@@ -33,6 +34,7 @@ BILLING_DEGRADED = "billing_degraded"
 DISPATCHER_DOWN = "dispatcher_down"
 COST_DIVERGENCE = "cost_divergence"
 ENGINE_PROBE_FAILED = "engine_probe_failed"
+BACKLOG_STALLED = "backlog_stalled"  # a routed feature's oldest backlog item waits too long (sweeper)
 
 # Replaced in tests: (url, body bytes) -> None
 _post: Optional[Callable[[str, bytes], None]] = None

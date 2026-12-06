@@ -124,6 +124,35 @@ def requeue(client: redis.Redis, delivery_tag: str, attempts: int = 5) -> bool:
     return False
 
 
+def job_ids_in_broker(client: redis.Redis, job_ids: Iterable[str]) -> set:
+    """
+    Which of `job_ids` (UUIDs) a broker message still carries: waiting in a queue
+    (every list in the broker database, priority sub-queues included) or delivered
+    and unacknowledged (a running task, or a retry counting down in a worker). A
+    plain substring search of the raw messages: the ids are UUIDs. Raises when the
+    broker cannot be read; the caller then judges nothing.
+    """
+    wanted = {str(j) for j in job_ids}
+    if not wanted:
+        return set()
+    found = set()
+
+    def scan(raw):
+        text = raw.decode(errors="ignore") if isinstance(raw, bytes) else str(raw)
+        for job_id in wanted - found:
+            if job_id in text:
+                found.add(job_id)
+
+    for raw in client.hvals(UNACKED_KEY):
+        scan(raw)
+    for key in client.scan_iter(_type="list", count=1000):
+        for raw in client.lrange(key, 0, -1):
+            scan(raw)
+            if found == wanted:
+                return found
+    return found
+
+
 def broker_client() -> redis.Redis:
     """Redis client on the Celery broker database (not the app cache database)"""
     from shared.config import get_settings, redis_url_with_password

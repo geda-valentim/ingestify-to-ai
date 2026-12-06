@@ -212,6 +212,8 @@ export interface ExplicitRoute extends FeatureRouteBase {
   remote_data_notice: string | null;
   dispatcher_fallback: "local_direct" | "hold";
   dispatcher_down_seconds: number;
+  /** Longest wait in the backlog before an item fails (QUEUE_WAIT_EXCEEDED); null = 6 h. */
+  max_wait_seconds: number | null;
 }
 
 export type FeatureRoute = ImplicitRoute | ExplicitRoute;

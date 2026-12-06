@@ -2962,6 +2962,7 @@ Content-Type: `application/json`. Esquema: [RouteUpdate](#model-routeupdate).
 | `remote_data_notice` | não | string / null |  |  |
 | `dispatcher_fallback` | não | string | default="local_direct"; enum=["local_direct", "hold"] |  |
 | `dispatcher_down_seconds` | não | integer | default=120; minimum=30.0; maximum=3600.0 |  |
+| `max_wait_seconds` | não | integer / null |  |  |
 | `version` | não | integer / null |  |  |
 | `current_password` | não | string / null |  |  |
 
@@ -15575,6 +15576,7 @@ Esquema JSON completo:
 | `remote_data_notice` | não | string / null |  |  |
 | `dispatcher_fallback` | não | string | default="local_direct"; enum=["local_direct", "hold"] |  |
 | `dispatcher_down_seconds` | não | integer | default=120; minimum=30.0; maximum=3600.0 |  |
+| `max_wait_seconds` | não | integer / null |  |  |
 | `version` | não | integer / null |  |  |
 | `current_password` | não | string / null |  |  |
 
@@ -15673,6 +15675,19 @@ Esquema JSON completo:
       "minimum": 30.0,
       "title": "Dispatcher Down Seconds",
       "default": 120
+    },
+    "max_wait_seconds": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "maximum": 2592000.0,
+          "minimum": 300.0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Max Wait Seconds"
     },
     "version": {
       "anyOf": [

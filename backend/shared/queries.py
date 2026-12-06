@@ -93,6 +93,60 @@ def get_stuck_jobs(
         db.close()
 
 
+def _has_engine_attempt_in_flight():
+    """Any routed attempt of the job still reserved or running, heartbeat or not (the sweeper owns those)"""
+    from shared.models import EngineUsage
+
+    return exists().where(
+        EngineUsage.job_id == Job.id,
+        EngineUsage.status.in_(("reserved", "spawning", "running")),
+    )
+
+
+def orphaned_pending_filter(cutoff: datetime):
+    """
+    A MAIN job `pending` since before `cutoff` that nothing will ever run: no open
+    backlog row, no routed attempt in flight, not a live session (its own lifecycle
+    keeps it pending until the client connects) and not a scheduled crawler.
+    Whether a broker message still carries it is checked by the caller.
+    """
+    from shared.models import LiveSession
+
+    return and_(
+        Job.status == JobStatus.PENDING,
+        Job.job_type == "MAIN",
+        Job.parent_job_id.is_(None),
+        Job.created_at < cutoff,
+        Job.updated_at < cutoff,  # every requeue writes the row: a job re-queued since is not orphaned
+        Job.crawler_schedule.is_(None),
+        ~_has_open_backlog_items(),
+        ~_has_engine_attempt_in_flight(),
+        ~exists().where(LiveSession.job_id == Job.id),
+    )
+
+
+def get_orphaned_pending_jobs(threshold_minutes: int = 120, batch_size: int = 100) -> List[str]:
+    """
+    Ids of MAIN jobs `pending` for longer than `threshold_minutes` with nothing left
+    to run them (orphaned_pending_filter). The stuck-job monitor only judges
+    `processing` jobs, which have a started_at; a `pending` one has none.
+    """
+    db = SessionLocal()
+    try:
+        cutoff = datetime.utcnow() - timedelta(minutes=threshold_minutes)
+        ids = [job_id for job_id, in db.query(Job.id).filter(orphaned_pending_filter(cutoff))
+               .order_by(Job.created_at).limit(batch_size)]
+        if ids:
+            logger.info(f"Found {len(ids)} pending jobs with no backlog row or attempt "
+                        f"(threshold: {threshold_minutes}min)")
+        return ids
+    except Exception as e:
+        logger.error(f"Error querying orphaned pending jobs: {e}")
+        return []
+    finally:
+        db.close()
+
+
 def get_stuck_pages(
     threshold_minutes: int = 30,
     batch_size: int = 100

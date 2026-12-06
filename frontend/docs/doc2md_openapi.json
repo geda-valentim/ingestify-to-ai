@@ -16551,6 +16551,19 @@
             "title": "Dispatcher Down Seconds",
             "default": 120
           },
+          "max_wait_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2592000.0,
+                "minimum": 300.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Wait Seconds"
+          },
           "version": {
             "anyOf": [
               {
