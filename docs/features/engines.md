@@ -236,7 +236,7 @@ docker compose exec api python scripts/engines.py routes set transcription \
 ## Capacidade e VRAM
 
 A capacidade do binding legado é **declarada**, não medida. Alterá-la não escala
-containers Docker: a UI mostra "configurado X, vivos Y" e o comando (`scale_hint`).
+containers Docker: a UI mostra "configuradas X, vivas Y" e o comando (`scale_hint`).
 Com o controle da spec 0007 habilitado, operações explícitas aplicam o perfil ao
 serviço registrado pelo agente; o executor verifica réplicas e readiness antes
 de atualizar o aplicado. Veja o [guia de operações](https://dev.ingestify.ai/pt/docs/engine-operations).
@@ -586,7 +586,7 @@ APIs de biblioteca, IAM e vinculação estão em [perfis de execução](executio
 |---|---|---|
 | Itens ficam `in_queue` e nada é colocado | `worker-dispatch` parado (o watchdog só coloca em passos locais) ou a raia local `unhealthy` | `docker compose --profile engines up -d worker-dispatch`; `GET /admin/engines/status` (lease, `dispatcher_seen_at`, vivos) |
 | Local `unhealthy`, nada vai ao local | nenhum worker da feature com heartbeat há 180 s (serviço parado, fila errada) | suba o serviço da feature (`worker-audio`, `worker`, `worker-vision`); confira `engines:local:{feature}:*` no Redis |
-| "configurado X, vivos Y" com Y < X | réplicas declaradas a mais | rode o `scale_hint` mostrado ou reduza `workers`; itens não reivindicados voltam ao backlog em 120 s |
+| "configuradas X, vivas Y" com Y < X | réplicas declaradas a mais | rode o `scale_hint` mostrado ou reduza `workers`; itens não reivindicados voltam ao backlog em 120 s |
 | Motor remoto `needs_redeploy` depois de atualizar o código | o fingerprint cobre o código do app (ex.: protocolo 3 da fatia 7) | `modal-deploy --engine <slug>` (ou `--all`) |
 | `PUT /admin/routing` responde 409 "worker-remote" | sem heartbeat do `worker-remote` | `docker compose --profile engines up -d worker-remote` |
 | 422 "local engines only" | passo remoto numa rota de `document_conversion`/`vision` | só passos locais nessas features por enquanto |

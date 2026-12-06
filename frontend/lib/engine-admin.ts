@@ -89,14 +89,18 @@ export function errorCode(body: unknown): string | null {
   return typeof detail === "string" && /^[A-Z][A-Z0-9_]{3,}$/.test(detail) ? detail : null;
 }
 
-/** `problems` of a 409 ENGINE_NOT_ACTIVATABLE (why the engine cannot be activated). */
+/**
+ * The extra lines `api/admin_errors.refusal(**extra)` puts beside code/message:
+ * `problems` of ENGINE_NOT_ACTIVATABLE (what is missing) and `vram` of
+ * CAPACITY_EXCEEDED (the VRAM arithmetic that does not fit).
+ */
 export function errorProblems(body: unknown): string[] {
   const detail = (body as { detail?: unknown } | null)?.detail;
-  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
-    const problems = (detail as { problems?: unknown }).problems;
-    if (Array.isArray(problems)) return problems.filter((p): p is string => typeof p === "string");
-  }
-  return [];
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return [];
+  const d = detail as { problems?: unknown; vram?: unknown };
+  const lines = (v: unknown) =>
+    Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
+  return [...lines(d.problems), ...lines(d.vram)];
 }
 
 export interface CapacityForm {

@@ -153,7 +153,6 @@ function ActionDialog<T>({
       void invalidateEngineQueries(client);
     },
   });
-  const done = mutation.isSuccess || mutation.isError;
   const wait = ENGINE_ACTIONS[action].waitSeconds;
   const change = (next: boolean) => {
     if (mutation.isPending) return;
@@ -173,34 +172,35 @@ function ActionDialog<T>({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{executionSiteText(action)}</DialogDescription>
         </DialogHeader>
-        {!done && <div className="space-y-3 text-sm">{children}</div>}
+        {/* A refusal keeps the form (a VRAM refusal is the usual one): fix and send again. */}
+        {mutation.isError && <ActionError error={mutation.error} />}
+        {!mutation.isSuccess && <div className="space-y-3 text-sm">{children}</div>}
         {mutation.isPending && (
           <p className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
             <Loader2 className="h-4 w-4 motion-safe:animate-spin" aria-hidden />
             {wait ? `Aguardando o worker-remote (até ${wait} s)…` : "Executando…"}
           </p>
         )}
-        {mutation.isError && <ActionError error={mutation.error} />}
         {mutation.isSuccess && (
           <div className="space-y-2 text-sm" role="status">
             {renderResult(mutation.data)}
           </div>
         )}
         <DialogFooter className="gap-2">
-          {done ? (
+          {mutation.isSuccess ? (
             <Button variant="outline" onClick={() => change(false)}>
               Fechar
             </Button>
           ) : (
             <>
               <Button variant="outline" disabled={mutation.isPending} onClick={() => change(false)}>
-                Cancelar
+                {mutation.isError ? "Fechar" : "Cancelar"}
               </Button>
               <Button
                 disabled={mutation.isPending || confirmDisabled}
                 onClick={() => mutation.mutate()}
               >
-                {confirmLabel ?? ENGINE_ACTIONS[action].label}
+                {mutation.isError ? "Tentar de novo" : confirmLabel ?? ENGINE_ACTIONS[action].label}
               </Button>
             </>
           )}
@@ -399,13 +399,16 @@ function ReconcileResult({ report }: { report: Record<string, Record<string, unk
       {rows.map(([slug, r]) => (
         <li key={slug}>
           <span className="font-mono">{slug}</span>:{" "}
-          {typeof r.error === "string" ? (
-            <span className="text-red-700 dark:text-red-400 break-words">falhou: {r.error}</span>
-          ) : (
+          {r.reported_usd !== undefined && (
             <>
               provedor {formatUsd(r.reported_usd as string)} · registro local{" "}
               {formatUsd(r.ledger_usd as string)}
+              {r.unattributed_usd !== undefined && <> · sem atribuição {formatUsd(r.unattributed_usd as string)}</>}
+              {typeof r.period === "string" && <> · período desde {r.period}</>}
             </>
+          )}
+          {typeof r.error === "string" && (
+            <span className="block text-red-700 dark:text-red-400 break-words">Problema: {r.error}</span>
           )}
         </li>
       ))}
@@ -639,7 +642,10 @@ export function GpusEditor({ engine }: { engine: Engine }) {
   if (!canRunEngineAdmin(user)) return null;
   const update = (i: number, patch: Partial<GpuRow>) =>
     setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const invalid = rows.some(
+  const refs = rows.map((r) => r.ref.trim());
+  const invalid =
+    new Set(refs).size !== refs.length ||
+    rows.some(
     (r) =>
       !/^[a-z0-9][a-z0-9_-]*$/.test(r.ref.trim()) ||
       !(Number(r.vram_gb) > 0) ||

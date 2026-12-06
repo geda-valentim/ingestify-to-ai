@@ -61,6 +61,10 @@ assert.deepEqual(plain(m.errorProblems({ detail: { code: "ENGINE_NOT_ACTIVATABLE
   "no budget",
 ]);
 assert.deepEqual(plain(m.errorProblems({ detail: "x" })), []);
+assert.deepEqual(
+  plain(m.errorProblems({ detail: { code: "CAPACITY_EXCEEDED", vram: ["gpu0: 17 GB > 16 GB"] } })),
+  ["gpu0: 17 GB > 16 GB"],
+);
 
 // Capacity body keeps cpu / vram_override_gb; local uses gpu_ref ("" = CPU), remote gpu_type.
 assert.deepEqual(
