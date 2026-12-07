@@ -232,6 +232,9 @@ class RemoteFeature:
     def before_spawn(self, a: Attempt) -> None:
         """A fresh spawn is about to go out"""
 
+    def after_spawn(self, a: Attempt) -> None:
+        """The call exists (spawned, or found and resumed): what was held only for the spawn can go"""
+
     def media(self, a: Attempt, path: Path):
         """The bytes sent with the spawn, or a callable loading them inside the upload slot"""
         return path.read_bytes
@@ -434,6 +437,7 @@ class FacesRemote(RemoteFeature):
 
     def resolve_input(self, a: Attempt, job_row: Job) -> Path:
         a.faces = remote_faces.claim(a.job_id, a.usage_id, a.holder, session_factory=a.session_factory)
+        remote_faces.hold(a.faces)  # bounded decode: until after_spawn (or end)
         remote_faces.prepare(a.faces)
         return remote_faces.MEDIA_PATH
 
@@ -442,6 +446,13 @@ class FacesRemote(RemoteFeature):
 
     def deadline_seconds(self, a: Attempt) -> float:
         return remote_faces.deadline_seconds(a.faces, a.budget_seconds())
+
+    def before_spawn(self, a: Attempt) -> None:
+        # The slot wait and the prepare may have used the run's room for a cold start up
+        remote_faces.check_room(a.faces, a.engine.config)
+
+    def after_spawn(self, a: Attempt) -> None:
+        remote_faces.release(a.faces)  # the PNG went with the spawn; a resumed call never needs it
 
     def media(self, a: Attempt, path: Path):
         return remote_faces.media(a.faces)
@@ -463,7 +474,7 @@ class FacesRemote(RemoteFeature):
 REMOTE_FEATURES: Dict[str, RemoteFeature] = {
     s.feature: s for s in (TranscriptionRemote(), VisionRemote(), DocumentConversionRemote(), FacesRemote())}
 # Claim refusals after which the item waits for the local step only (the account can never run it)
-LOCAL_ONLY_REFUSALS = frozenset({remote_faces.REFUSED_MODELS})
+LOCAL_ONLY_REFUSALS = frozenset({remote_faces.REFUSED_MODELS, remote_faces.REFUSED_DEADLINE})
 
 
 def strategy_for(feature: str) -> RemoteFeature:
@@ -538,9 +549,9 @@ def claim_check(feature: str, now: datetime) -> Callable:
             return "NEEDS_REDEPLOY"
         if feature == pricing.FACES:
             # After the deploy check: only a current deploy's models say a run is the local step's
-            refused = remote_faces.refusal(db, ledger.dispatch_of(db, usage), engine)
+            refused = remote_faces.refusal(db, ledger.dispatch_of(db, usage), engine, now)
             if refused:
-                return refused  # the run's recorded models are not the account's: the local step's
+                return refused  # other models than the account's, or no room for a cold start: the local step's
         if engine.limit_usd is None:
             return "NO_BUDGET"
         room = budget.headroom(db, engine, usage.period_start)  # this reservation included
@@ -759,6 +770,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         def record(call_id: str, at: datetime, deadline_at: datetime) -> None:
             nonlocal spawned_at
             spawned_at = at
+            strategy.after_spawn(attempt)
             if not ledger.record_call(usage_id, holder, call_id, at, deadline_at, session_factory=session_factory):
                 logger.warning(f"[ENGINES] Usage {usage_id}: call {call_id} recorded after the row was given up")
 
@@ -786,6 +798,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
                 ctx.deadline_at = deadline
                 usage.provider_call_id = entry["call_id"]
         if mode == "resume":
+            strategy.after_spawn(attempt)
             if ctx.deadline_at is not None and clock() > ctx.deadline_at:
                 adapter.cancel(usage.provider_call_id, usage.attempt_key)
             result = adapter.resume(usage.provider_call_id, ctx, spawned_at or clock())

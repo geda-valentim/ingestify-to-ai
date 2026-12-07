@@ -435,6 +435,10 @@ class Settings(BaseSettings):
     remote_worker_concurrency: int = 24
     # Media sent at once (bytes go in the call: MinIO is not reachable from Modal)
     remote_max_concurrent_uploads: int = 4
+    # Faces images decoded and held at once by worker-remote (faces-remote): a 50 MP image
+    # takes about 150-400 MB while it is decoded and its normalized PNG is built, and the
+    # PNG stays until the call is spawned. The rest of the faces attempts wait their turn
+    remote_faces_max_prepared: int = 2
     # True only in worker-remote: its embedded beat reconciles provider spend
     engines_remote_beat: bool = False
     # Engine alerts (budget soft/hard, exhaustion, billing unreadable, dispatcher down,

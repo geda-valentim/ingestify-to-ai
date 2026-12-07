@@ -8,6 +8,9 @@ exactly as with the local worker-faces (workers/image_full_tasks.py):
     claim       the run's lease, under its own holder (a uuid, as the local task) and
                 without the run's usage_id: the accounting claim stays the remote
                 attempt's, beaten by the run's guard thread (Control) from the claim on
+    slot        one of remote_faces_max_prepared slots, taken after the claim (the guard
+                thread beats the usage while the attempt waits) and held until the call
+                is spawned: worker-remote never decodes or holds more images at once
     prepare     prepare_source(), the local task's own: download the durable source,
                 checksum, decode the normalized bitmap (EXIF-transposed RGB, pixel
                 limit), persist it as the run's preview. Nothing is written to disk.
@@ -15,7 +18,10 @@ exactly as with the local worker-faces (workers/image_full_tasks.py):
                 ends the run with the local reason code before any spawn
     request     ONE call per image: the preview's PNG, the run's face options and the
                 model list it recorded; the deadline is the reservation, never past
-                the run's own deadline_at
+                the run's own deadline_at. A run whose deadline leaves no room for a
+                cold start is never spawned: refused at the claim (local step only),
+                or requeued uncounted when the slot wait used the room up. The PNG
+                and the slot go as soon as the call is spawned
     finish      the local step loop (drive_steps) replays the container's answers
                 (RemoteFacePipeline: each step's output, or its reason code, with the
                 container's duration), then the run's report as the local task writes it
@@ -34,12 +40,14 @@ logs image bytes or face data.
 """
 
 import logging
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
 from shared.config import get_settings
+from shared.engines import pricing
 from workers.engines.base import EngineError, ErrorCode
 from workers.engines.modal_apps import faces_protocol
 
@@ -51,6 +59,10 @@ PROFILE = faces_protocol.PROFILE
 # recorded other face models than the account serves. Requeued for the local step only,
 # where the local worker reports face_model_configuration_changed like any such run
 REFUSED_MODELS = "FACE_MODEL_CONFIGURATION_CHANGED"
+# The claim check's refusal: the run's own deadline leaves no room for a cold start, so a
+# call would only time out (counted on the account's faces health) at a cold start's cost.
+# Requeued for the local step only, which can still finish it or ends it with `deadline`
+REFUSED_DEADLINE = "FACES_RUN_DEADLINE_TOO_CLOSE"
 # The spawn's suffix (the request carries the normalized PNG, never the original file)
 MEDIA_PATH = Path("normalized.png")
 # The attempt never runs into the run's own deadline (its reconcile ends the run then)
@@ -83,6 +95,7 @@ class FaceRun:
         self.preview_path: Optional[str] = None
         self.png: Optional[bytes] = None
         self.width = self.height = 0
+        self.slot = False  # holds one of the prepare slots (hold() .. spawned()/end())
 
 
 def _factory(session_factory):
@@ -95,6 +108,37 @@ def _factory(session_factory):
 def _storage():
     from shared.minio_client import get_minio_client
     return get_minio_client()
+
+
+_prepared: Optional[threading.BoundedSemaphore] = None
+_prepared_lock = threading.Lock()
+
+
+def _prepare_slots() -> threading.BoundedSemaphore:
+    global _prepared
+    with _prepared_lock:
+        if _prepared is None:
+            _prepared = threading.BoundedSemaphore(max(1, int(get_settings().remote_faces_max_prepared)))
+    return _prepared
+
+
+# --- the run's deadline ---------------------------------------------------------------------
+
+
+def room_needed(config: Optional[dict]) -> float:
+    """The least time a call needs before the run's deadline: the fixed overhead and the configured cold start"""
+    return pricing.FIXED_OVERHEAD_SECONDS + pricing.cold_start_floor(config or {}, FEATURE)
+
+
+def time_left(deadline_at: Optional[datetime], now: Optional[datetime] = None) -> float:
+    """What the call may use of the run's deadline (its margin taken)"""
+    if deadline_at is None:
+        return float("inf")
+    return (deadline_at - (now or datetime.utcnow())).total_seconds() - DEADLINE_MARGIN_SECONDS
+
+
+def too_close(deadline_at: Optional[datetime], config: Optional[dict], now: Optional[datetime] = None) -> bool:
+    return time_left(deadline_at, now) < room_needed(config)
 
 
 # --- eligibility --------------------------------------------------------------------------
@@ -116,8 +160,12 @@ def version_problem(engine) -> Optional[str]:
     return None
 
 
-def refusal(db, d, engine) -> Optional[str]:
-    """CHECK 2 for one faces item: the run's recorded models must be the ones the account serves"""
+def refusal(db, d, engine, now: Optional[datetime] = None) -> Optional[str]:
+    """
+    CHECK 2 for one faces item: the run's recorded models must be the ones the account
+    serves, and its deadline must leave room for a cold start (else the call only times
+    out, and the timeout counts on the account's faces health though the run caused it)
+    """
     from shared.models import ImageAnalysisRun
 
     run = db.get(ImageAnalysisRun, d.job_id) if d is not None and d.job_id else None
@@ -126,6 +174,8 @@ def refusal(db, d, engine) -> Optional[str]:
     deployed = ((engine.deployments or {}).get(FEATURE) or {}).get("face_models")
     if (run.options or {}).get("face_models") != deployed:
         return REFUSED_MODELS
+    if too_close(run.deadline_at, engine.config, now):
+        return REFUSED_DEADLINE
     return None
 
 
@@ -165,6 +215,38 @@ def claim(job_id: str, usage_id: int, usage_holder: str, *, session_factory=None
     return run
 
 
+def hold(run: FaceRun) -> None:
+    """
+    Wait for a prepare slot (the run's guard thread keeps beating meanwhile). A run lost
+    while waiting ends as prepare() would end it.
+    """
+    slots = _prepare_slots()
+    while not slots.acquire(timeout=1.0):
+        if not run.control.check():
+            _end_run(run, run.control.reason or "lost_lease")  # raises RunClosed or GaveWay
+    run.slot = True
+
+
+def release(run: Optional[FaceRun]) -> None:
+    """The call is spawned (or never will be): the PNG and the slot go (idempotent, never raises)"""
+    if run is None:
+        return
+    run.png = None
+    if run.slot:
+        run.slot = False
+        _prepare_slots().release()
+
+
+def check_room(run: FaceRun, config: Optional[dict], now: Optional[datetime] = None) -> None:
+    """
+    Right before the spawn: the slot wait and the prepare may have used the run's room up.
+    TRANSIENT requeues the item uncounted and uncharged; the next claim refuses it for the
+    local step only (REFUSED_DEADLINE)
+    """
+    if too_close(run.deadline_at, config, now):
+        raise EngineError(ErrorCode.TRANSIENT, "the run's deadline leaves no room for a cold start")
+
+
 def prepare(run: FaceRun) -> None:
     """
     The local task's prepare_source() without a disk copy: the normalized PNG is what
@@ -192,8 +274,7 @@ def prepare(run: FaceRun) -> None:
 
 def deadline_seconds(run: FaceRun, budget_seconds: float, now: Optional[datetime] = None) -> float:
     """The reservation, never past the run's own deadline"""
-    left = (run.deadline_at - (now or datetime.utcnow())).total_seconds() - DEADLINE_MARGIN_SECONDS
-    return max(min(float(budget_seconds), left), 1.0)
+    return max(min(float(budget_seconds), time_left(run.deadline_at, now)), 1.0)
 
 
 def media(run: FaceRun):
@@ -341,7 +422,7 @@ def end(run: Optional[FaceRun]) -> None:
         return
     from workers.image_full_tasks import clean_after_holder
 
-    run.png = None
+    release(run)
     try:
         run.control.stop.set()
         if run.control.thread.is_alive():

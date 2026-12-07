@@ -46,7 +46,12 @@ chamada leva uma imagem.
 - O `worker-remote` reaplica essas respostas no mesmo laço de etapas do worker local e grava o
   relatório da execução. O resultado é o que o `worker-faces` produziria.
 - O prazo da chamada é a reserva (cerca de 60 s com os padrões), mas nunca passa do `deadline_at` da
-  execução.
+  execução. Uma execução com menos de 15 s + o cold start configurado (45 s com os padrões) até o
+  `deadline_at` nunca gera chamada: o claim recusa o item com `FACES_RUN_DEADLINE_TOO_CLOSE` e ele
+  espera só a etapa local. Se a espera pela vaga de decodificação consumir essa folga, o item volta ao
+  backlog como `TRANSIENT`, sem cobrança e sem contar na saúde da conta.
+- O `worker-remote` decodifica no máximo `REMOTE_FACES_MAX_PREPARED` imagens ao mesmo tempo (padrão 2).
+  A vaga vai do claim da execução até o spawn; o PNG normalizado sai da memória logo depois do spawn.
 - Relatório `completed`: o item termina. Relatório `partial`, `failed` ou `cancelled`: o item também
   termina (`done`), sem voltar ao backlog, e o uso é cobrado. Uma falha do container (cold start,
   timeout, app ausente) devolve o item ao backlog e solta o lease da execução na hora. Essas falhas
@@ -219,9 +224,9 @@ O dono aceitou, como dívida técnica, os pontos abaixo. Revise-os antes de qual
 - **Sem medida de cold start.** Os 30 s vêm da imagem CPU (MediaPipe, ONNX Runtime, pesos
   conferidos no start); nunca foram medidos no Modal. Um cold start maior que o prazo conta como
   timeout na saúde de faces da conta.
-- **Prazo da execução curto.** O prazo da chamada nunca passa do `deadline_at` da execução. Uma
-  execução com pouco tempo restante pode estourar o prazo da chamada, e isso conta na saúde de faces
-  da conta, embora a causa seja a execução.
-- **Memória do `worker-remote`.** A decodificação de uma imagem de 50 MP ocupa cerca de 150 MB
-  enquanto o PNG é gerado. Várias ao mesmo tempo, num `worker-remote` de 4 GiB que também espera
-  outras features, podem esgotar a memória. O uso de faces hoje é quase zero.
+- **Prazo da execução curto.** Resolvido: uma execução sem folga para um cold start não gera chamada
+  (recusa `FACES_RUN_DEADLINE_TOO_CLOSE`, só etapa local). Um cold start real maior que os 30 s
+  configurados ainda conta como timeout; ajuste `features.faces.cold_start_seconds` se isso acontecer.
+- **Memória do `worker-remote`.** Limitada: no máximo `REMOTE_FACES_MAX_PREPARED` imagens (padrão 2)
+  decodificadas ou à espera do spawn, cerca de 150-400 MB cada para 50 MP. Os demais attempts de faces
+  esperam a vaga com o lease da execução renovado. Suba o valor só com folga no `mem_limit` (4 GiB).

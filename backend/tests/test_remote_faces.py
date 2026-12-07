@@ -78,6 +78,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(remote, "adapter_factory", lambda engine, creds: ModalAdapter(
         remote.snapshot(engine), creds, modal_module=w.fake, clock=w.clock))
     remote._fingerprint.cache_clear()
+    monkeypatch.setattr(remote_faces, "_prepared", None)  # the prepare slots, per test
     with w.Session() as db:
         local = db.get(Engine, LOCAL)
         local.config = {**local.config, "features": {**local.config["features"], "faces": {"workers": 1}}}
@@ -232,12 +233,72 @@ def test_detection_mode_sends_one_call_and_runs_detection_only(world):
 
 
 def test_the_call_deadline_never_passes_the_runs_own(world):
-    item, job_id, usage_id = place_remote(world, deadline_at=datetime.utcnow() + timedelta(seconds=20))
+    # Above the room a cold start needs (else refused at the claim), below the reservation
+    seconds = remote_faces.room_needed({}) + remote_faces.DEADLINE_MARGIN_SECONDS + 3
+    item, job_id, usage_id = place_remote(world, deadline_at=datetime.utcnow() + timedelta(seconds=seconds))
     assert run(world, usage_id) == "succeeded"
     usage = world.usage(usage_id)
     budget = pricing.deadline_seconds(usage.reserved_usd, Decimal(str(usage.rate_usd_per_s)))
     window = (usage.deadline_at - usage.spawned_at).total_seconds()
-    assert budget > 20 and window <= 20 - remote_faces.DEADLINE_MARGIN_SECONDS + 1
+    assert budget > seconds and window <= seconds - remote_faces.DEADLINE_MARGIN_SECONDS + 1
+
+
+# --- a run whose deadline leaves no room for a cold start is never spawned -----------------------
+
+
+def test_a_run_without_room_for_a_cold_start_is_refused_for_the_local_step(world):
+    # POST /images/faces with deadline_seconds=5, or a run that waited most of its deadline
+    item, job_id, usage_id = place_remote(world, deadline_at=datetime.utcnow() + timedelta(seconds=5))
+    assert run(world, usage_id) == f"refused:{remote_faces.REFUSED_DEADLINE}"
+    assert world.fake.account(TOKEN_ID).spawned == []  # no call, no cold start paid
+    usage = world.usage(usage_id)
+    assert (usage.status, usage.error_code, usage.actual_usd) == ("released", remote_faces.REFUSED_DEADLINE, 0)
+    d = world.item(item)
+    assert d.state == "waiting" and d.remote_allowed is False and d.job_failures == 0
+    assert faces_health(world) == (0, None)  # the run's deadline, never the account's fault
+    r, _ = run_of(world, job_id)
+    assert r.holder is None and r.status not in ("completed", "failed")  # the local step may still finish it
+    tick(world)
+    tick(world)
+    assert world.count(EngineUsage, engine_id=MODAL) == 1
+    assert world.item(item).state == "assigned" and world.item(item).engine_id == LOCAL
+
+
+def test_twelve_short_deadline_runs_never_block_the_faces_app(world):
+    add_modal(world)
+    route(world, [MODAL], [LOCAL])
+    for _ in range(12):
+        job_id = new_run(world, deadline_at=datetime.utcnow() + timedelta(seconds=5))
+        item = add_item(world, job_id)
+        assert (item, "modal_1", 1) in tick(world).placed  # the earlier ones go to the local step
+        assert run(world, world.item(item).usage_id) == f"refused:{remote_faces.REFUSED_DEADLINE}"
+    assert world.fake.account(TOKEN_ID).spawned == []
+    assert faces_health(world) == (0, None)
+    # A run with time to spare still goes to the account
+    job_id = new_run(world)
+    item = add_item(world, job_id)
+    placed = tick(world).placed
+    assert (item, "modal_1", 1) in placed
+    assert run(world, world.item(item).usage_id) == "succeeded"
+
+
+def test_room_used_up_while_waiting_requeues_uncounted_without_a_spawn(world, monkeypatch):
+    item, job_id, usage_id = place_remote(world)
+    prepare = remote_faces.prepare
+
+    def slow_prepare(run_):  # the slot wait and the decode took the run's room
+        prepare(run_)
+        run_.deadline_at = datetime.utcnow() + timedelta(seconds=10)
+
+    monkeypatch.setattr(remote_faces, "prepare", slow_prepare)
+    assert run(world, usage_id) == "failed:TRANSIENT"
+    assert world.fake.account(TOKEN_ID).spawned == []
+    usage = world.usage(usage_id)
+    assert usage.actual_usd == 0 and usage.counts_toward_attempts is False
+    assert faces_health(world) == (0, None)
+    assert world.item(item).state == "waiting"
+    assert run_of(world, job_id)[0].holder is None  # the lease went back at once
+    assert remote_faces._prepare_slots()._value == get_settings().remote_faces_max_prepared
 
 
 # --- the run ends with another report: the item is done, never requeued ------------------------------
@@ -411,5 +472,83 @@ def test_an_account_serving_other_models_than_the_local_manifest_is_never_placed
 def test_the_faces_strategy_is_registered_and_holds_nothing_on_the_run(world):
     assert isinstance(remote.REMOTE_FEATURES["faces"], remote.FacesRemote)
     assert remote.REMOTE_FEATURES["faces"].releases_input is False
-    assert remote.LOCAL_ONLY_REFUSALS == {remote_faces.REFUSED_MODELS}
-    assert len(remote_faces.REFUSED_MODELS) <= 32
+    assert remote.LOCAL_ONLY_REFUSALS == {remote_faces.REFUSED_MODELS, remote_faces.REFUSED_DEADLINE}
+    assert len(remote_faces.REFUSED_MODELS) <= 32 and len(remote_faces.REFUSED_DEADLINE) <= 32
+
+
+# --- worker-remote memory: bounded decodes, the PNG dropped at the spawn ----------------------------
+
+
+def test_the_png_and_the_slot_go_as_soon_as_the_call_is_spawned(world, monkeypatch):
+    item, job_id, usage_id = place_remote(world)
+    seen = []
+    finish = remote_faces.finish
+
+    def watching(run_, output):
+        seen.append((run_.png, run_.slot, remote_faces._prepare_slots()._value))
+        return finish(run_, output)
+
+    monkeypatch.setattr(remote_faces, "finish", watching)
+    assert run(world, usage_id) == "succeeded"
+    # While the call ran and its answer was replayed, nothing of the image was held
+    assert seen == [(None, False, get_settings().remote_faces_max_prepared)]
+
+
+@pytest.mark.parametrize("failure", ["transient", "closed"])
+def test_a_prepare_that_fails_gives_its_slot_back(world, monkeypatch, failure):
+    from workers import image_full_tasks
+    from shared.image_analysis import LostLease
+    item, job_id, usage_id = place_remote(world)
+
+    def broken(*args, **kwargs):
+        if failure == "transient":
+            raise image_full_tasks.SourceUnavailable("storage down")
+        raise LostLease("image_pixel_limit")
+
+    monkeypatch.setattr(image_full_tasks, "prepare_source", broken)
+    outcome = run(world, usage_id)
+    assert outcome == ("failed:TRANSIENT" if failure == "transient" else "closed:IMAGE_PIXEL_LIMIT")
+    assert world.fake.account(TOKEN_ID).spawned == []
+    assert remote_faces._prepare_slots()._value == get_settings().remote_faces_max_prepared
+
+
+def test_concurrent_attempts_never_decode_more_images_than_the_slots(monkeypatch):
+    """Many worker-remote threads on faces at once: at most remote_faces_max_prepared PNGs exist"""
+    import threading
+    import time as _time
+    from workers import image_full_tasks
+
+    monkeypatch.setattr(get_settings(), "remote_faces_max_prepared", 2)
+    monkeypatch.setattr(remote_faces, "_prepared", None)
+    lock, live, peak = threading.Lock(), [0], [0]
+
+    def prepare_source(*args, **kwargs):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        _time.sleep(0.05)
+        return SimpleNamespace(bitmap=SimpleNamespace(close=lambda: None), preview_path="p", preview_png=b"png",
+                               width=1, height=1)
+
+    monkeypatch.setattr(image_full_tasks, "prepare_source", prepare_source)
+
+    def attempt():
+        control = SimpleNamespace(check=lambda force=False: True, reason=None)
+        run_ = remote_faces.FaceRun("job", "holder", 1, {}, "src", datetime.utcnow() + timedelta(minutes=5),
+                                    control, None, None)
+        remote_faces.hold(run_)
+        remote_faces.prepare(run_)
+        assert run_.png == b"png"
+        _time.sleep(0.05)  # the upload slot and the spawn: the PNG is still held
+        with lock:
+            live[0] -= 1  # the spawn took the bytes
+        remote_faces.release(run_)
+        remote_faces.release(run_)  # idempotent (end() releases again)
+
+    threads = [threading.Thread(target=attempt) for _ in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert peak[0] == 2
+    assert remote_faces._prepare_slots()._value == 2
