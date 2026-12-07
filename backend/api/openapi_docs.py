@@ -81,7 +81,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # JOB_FILTER_FORBIDDEN and JOB_OWNER_INVALID; feature_routes.max_wait_seconds; job codes
 # QUEUE_WAIT_EXCEEDED and JOB_PENDING_ORPHANED). Also: Docling 2.156.0, no silent pause after a
 # paid Modal deploy, engine actions in the admin UI.
-API_VERSION = "1.17.0"
+# 1.17.1: patch (worker-vision loads the Florence model once per process: a preload racing the
+# first task broke every load in that process).
+API_VERSION = "1.17.1"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,

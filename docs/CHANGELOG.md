@@ -2,6 +2,22 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: visão carrega o modelo uma vez só (API 1.17.1)
+
+**Por que é patch:** correção de um defeito, sem mudança na API.
+
+**Correção**
+- **worker-vision (#153):** ao subir com imagens na fila, o pré-carregamento e a primeira tarefa
+  carregavam o Florence-2 ao mesmo tempo. As duas cargas sobrepostas deixavam o processo
+  quebrado (`VISION_DEVICE_UNAVAILABLE: Cannot copy out of meta tensor`) e todas as imagens
+  seguintes falhavam até reiniciar. Em 2026-12-07, logo depois do deploy da 1.17.0, isso fez
+  283 jobs de imagem falharem. Agora o modelo é construído e carregado uma vez só por processo.
+  A carga do Whisper ganhou a mesma proteção.
+
+**Rollout**
+- Rebuild e recriação do worker-vision, com o pré-carregamento padrão
+  (`VISION_PRELOAD_MODEL` sem override). O worker-audio recebe a correção quando for recriado.
+
 ## 2026-12: onde cada job rodou, jobs presos, Modal sem pausa silenciosa e Docling 2.156.0 (API 1.17.0)
 
 **Por que é minor:** há endpoints novos, parâmetros e campos opcionais novos e códigos de erro
