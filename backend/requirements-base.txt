@@ -45,9 +45,11 @@ redis==5.0.1
 pydantic>=2.9.0,<2.14
 pydantic-core>=2.23.0,<3.0.0
 pydantic-settings>=2.3.0,<3.0.0
-# SOCKS proxy support for crawler. The cap was added for starlette 0.27 TestClient; kept as-is because
-# 0.28 is untested against the crawler/proxy code and is not part of the security fix.
-httpx[socks]>=0.27.0,<0.28
+# SOCKS proxy support for crawler. 0.28 is the floor because docling >= 2.92 (docling-slim[standard])
+# requires httpx>=0.28; the old <0.28 cap dated from the starlette 0.27 TestClient. Our code already
+# uses `proxy=`/`content=` (the 0.28 removals were `proxies=`/`app=`). requirements-remote.txt keeps
+# its own pin: that image has no docling.
+httpx[socks]>=0.28.1,<0.29
 # python-multipart: CVE-2024-24762 (Content-Type ReDoS, reachable unauthenticated through /auth/login)
 # is fixed in 0.0.7; >=0.0.30 also covers the later multipart/querystring DoS advisories
 python-multipart==0.0.31
@@ -56,10 +58,17 @@ python-dotenv==1.0.0
 # Docling pipeline, pinned to what the production worker image runs (spec 0022 S0).
 # Change these four together and only in a dedicated PR: a rebuild must not swap the
 # conversion pipeline. torch/torchvision are pinned in requirements-cpu.txt / -cuda.txt.
-docling==2.87.0
-docling-core[chunking]==2.104.0
-docling-parse==5.11.0
-docling-ibm-models==3.15.0
+docling==2.156.0
+docling-core[chunking]==2.109.0
+docling-parse==7.28.0
+docling-ibm-models==4.0.5
+# docling 2.87 capped huggingface-hub <2; 2.156 does not, and without this cap pip takes hub 2.x
+# and transformers 5.26 (which needs hub>=2.4). Florence-2 (trust_remote_code) and faster-whisper
+# share both, so keep them where the docling 2.87 image had them (hub 1.x, transformers 5.24).
+huggingface-hub>=1.31.0,<2
+# Same story for Pillow: docling 2.87 capped it <13, 2.156 allows <14, so the CPU set (api image)
+# would jump 12.3 -> 13.0. The vision sets cap it lower (<12) on their own.
+pillow<13
 beautifulsoup4>=4.12.3,<5.0.0
 lxml>=5.0.0  # Fast HTML/XML parser for BeautifulSoup
 requests>=2.32.2,<3.0.0

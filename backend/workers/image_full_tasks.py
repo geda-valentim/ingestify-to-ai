@@ -93,7 +93,8 @@ def run_full_image_task(self, job_id, usage_id=None):
     try:
         if usage_id:
             from shared.engines import ledger
-            outcome, _ = ledger.claim(usage_id, holder)
+            from workers.engines.local import worker_name
+            outcome, _ = ledger.claim(usage_id, holder, worker=worker_name())
             if outcome != ledger.CLAIMED:
                 raise LostLease('accounting_claim_lost')
             accounting_claimed = True

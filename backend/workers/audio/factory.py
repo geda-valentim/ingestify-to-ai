@@ -11,6 +11,7 @@ every later job (spec 0003, slice 4a - the same rule as workers/vision/factory.p
 """
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -27,6 +28,11 @@ logger = logging.getLogger(__name__)
 # Global singleton instance, and the provider it was built for
 _transcriber_instance: Optional[AudioTranscriber] = None
 _transcriber_provider: Optional[str] = None
+# Building a local transcriber loads the Whisper weights in the constructor.
+# The engine-control readiness probe builds one from a background thread at
+# process start while the first task may build its own: single-flight it, as
+# workers/vision/factory.py does (incident 2026-12-07 there).
+_transcriber_lock = threading.RLock()
 
 
 def get_audio_transcriber(force_provider: Optional[str] = None) -> AudioTranscriber:
@@ -72,14 +78,18 @@ def get_audio_transcriber(force_provider: Optional[str] = None) -> AudioTranscri
         return _build_transcriber(provider, settings)
 
     # Return the cached instance while it is the configured provider's
-    if _transcriber_instance is not None and _transcriber_provider == provider:
-        return _transcriber_instance
+    instance = _transcriber_instance
+    if instance is not None and _transcriber_provider == provider:
+        return instance
 
-    logger.info(f"Initializing audio transcriber with provider: {provider}")
-    _transcriber_instance = _build_transcriber(provider, settings)
-    _transcriber_provider = provider
-    logger.info(f"Audio transcriber initialized successfully with provider: {provider}")
-    return _transcriber_instance
+    with _transcriber_lock:
+        if _transcriber_instance is not None and _transcriber_provider == provider:
+            return _transcriber_instance
+        logger.info(f"Initializing audio transcriber with provider: {provider}")
+        _transcriber_instance = _build_transcriber(provider, settings)
+        _transcriber_provider = provider
+        logger.info(f"Audio transcriber initialized successfully with provider: {provider}")
+        return _transcriber_instance
 
 
 def _build_transcriber(provider: str, settings) -> AudioTranscriber:
@@ -232,8 +242,9 @@ def reset_audio_transcriber() -> None:
     with different configuration.
     """
     global _transcriber_instance, _transcriber_provider
-    _transcriber_instance = None
-    _transcriber_provider = None
+    with _transcriber_lock:
+        _transcriber_instance = None
+        _transcriber_provider = None
     logger.info("Audio transcriber instance reset")
 
 

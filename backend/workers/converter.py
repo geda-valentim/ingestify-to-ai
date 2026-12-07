@@ -32,22 +32,24 @@ class DoclingConverter:
             from docling.document_converter import DocumentConverter, PdfFormatOption, InputFormat
             from docling.datamodel.pipeline_options import PdfPipelineOptions
 
-            # Try to import optimized backend (if available)
+            # Pin docling-parse as the PDF backend, under whichever name this docling has.
+            # docling >= 2.9x calls it ThreadedDoclingParseDocumentBackend (its default);
+            # the old DoclingParseDocumentBackend name is now a deprecated alias that warns
+            # on every document and that PdfFormatOption's validators do not recognise.
+            # docling 2.87 only has the old name.
+            import importlib
+            try:
+                parse_backend = importlib.import_module("docling.backend.docling_parse_backend")
+            except ImportError:
+                parse_backend = None  # docling's own default backend
             backend = None
             backend_name = "default"
-            try:
-                from docling.backend.docling_parse_backend import DoclingParseDocumentBackend
-                backend = DoclingParseDocumentBackend
-                backend_name = "DoclingParse"
-            except ImportError:
-                try:
-                    # Try V2 backend (newer versions)
-                    from docling.backend.docling_parse_backend import DoclingParseV2DocumentBackend
-                    backend = DoclingParseV2DocumentBackend
-                    backend_name = "DoclingParseV2"
-                except ImportError:
-                    # Use default backend
-                    pass
+            for name in ("ThreadedDoclingParseDocumentBackend", "DoclingParseDocumentBackend",
+                         "DoclingParseV2DocumentBackend"):
+                backend = getattr(parse_backend, name, None)
+                if backend is not None:
+                    backend_name = name.removesuffix("DocumentBackend")
+                    break
 
             # Configure pipeline options for performance
             pipeline_options = PdfPipelineOptions()

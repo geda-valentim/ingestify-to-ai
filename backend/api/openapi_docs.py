@@ -76,7 +76,14 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # new job code AUDIO_STREAM_MISSING for a file without an audio stream).
 # Otherwise fixes: host agent reports the API's refusal code; a local feature without a profile
 # is admitted on its own services only; tunnel overlay versioned.
-API_VERSION = "1.16.0"
+# 1.17.0: minor (GET /admin/engines/usage-stats, /admin/engines/usage, /admin/engines/workers;
+# GET /jobs gains admin-only engine, worker and owner=all filters, ran_on and owner fields, codes
+# JOB_FILTER_FORBIDDEN and JOB_OWNER_INVALID; feature_routes.max_wait_seconds; job codes
+# QUEUE_WAIT_EXCEEDED and JOB_PENDING_ORPHANED). Also: Docling 2.156.0, no silent pause after a
+# paid Modal deploy, engine actions in the admin UI.
+# 1.17.1: patch (worker-vision loads the Florence model once per process: a preload racing the
+# first task broke every load in that process).
+API_VERSION = "1.17.1"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,

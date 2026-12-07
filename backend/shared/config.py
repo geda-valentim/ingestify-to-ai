@@ -272,6 +272,10 @@ class Settings(BaseSettings):
     # worker died) and would otherwise wait out the whole visibility timeout. Flag it
     # once it is this old, so a message just delivered is never mistaken for one.
     monitoring_unacked_grace_seconds: int = 600
+    # A MAIN job `pending` for longer than this, with no open backlog row, no live
+    # engine attempt and no broker message left to run it, is orphaned: nothing will
+    # ever pick it up. detect_stuck_jobs fails it (JOB_PENDING_ORPHANED)
+    monitoring_pending_job_timeout_minutes: int = 120
     temp_files_retention_hours: int = 72  # Delete leftover local files (failed jobs, aborted uploads) after X hours
 
     # Admission (document_conversion only; spec 0022). None = unlimited. Parse-only: nothing
@@ -424,6 +428,10 @@ class Settings(BaseSettings):
     # cost divergence) are always logged; with a URL they are also POSTed as a small
     # generic JSON body - engine slug, event, numbers; never secrets or user data
     engine_alert_webhook_url: str = ""
+    # Alert (backlog_stalled, at most once per feature per hour) when the oldest item
+    # of a routed feature's backlog has waited longer than this; items fail at the
+    # route's max_wait_seconds (6 h by default)
+    engines_backlog_alert_minutes: int = 30
 
     # Job completion webhook (callback_url on /upload, /convert, /transcribe;
     # shared/webhooks.py). The per-user signing secret is derived from this key, or

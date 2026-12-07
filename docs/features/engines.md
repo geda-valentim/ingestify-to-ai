@@ -77,8 +77,15 @@ spec 0005 continuam pendentes.
 
 ## Diagnóstico rápido
 
-A UI Compute permite configurar e operar engines pelo controlador, além de mostrar os
-comandos Docker/CLI existentes. As leituras de engines e o controle usam sessão JWT. Com
+A UI Compute permite configurar e operar engines pelo controlador. Na página de cada motor,
+o administrador (sessão de login) executa **Ativar**, **Pausar**, **Testar conexão**,
+**Zerar saúde**, **Conciliar gasto**, edita a **Capacidade** (só em motor não gerenciado;
+num motor com perfil de execução a mudança vai pelo perfil em **Operar engine**) e as
+**GPUs** do motor local; `/admin/engines` tem **Testar todas**. Cada confirmação diz onde
+a ação roda: na API (imediato) ou no `worker-remote` pela fila de controle (teste e
+conciliação). Pausar o motor local barra novas colocações de todas as suas
+funcionalidades. O comando CLI equivalente fica em "Comando equivalente (CLI)". A revisão
+de uma operação paga exige marcar "Confirmo o custo máximo de US$ X". As leituras de engines e o controle usam sessão JWT. Com
 acesso de engines ligado (`IAM_MODE=enforce`, ou o alias depreciado
 `ENGINE_ACCESS_ENABLED=true`), usuários delegados veem apenas engines, perfis e ações
 permitidos por seus bindings de engines; o servidor revalida a autorização em cada etapa. Diagnósticos
@@ -100,6 +107,7 @@ e o [runbook de migração/ativação](../runbooks/execution-profiles-access.md)
 | `/admin/gpus` | VRAM orçada × usada e GPUs detectadas sem declaração; valor desconhecido não é zero |
 | `/admin/routing` | Ordem dos motores e backlog de cada feature; sem rota vale a fila local habitual |
 | `/admin/status` | Lease do despachante, disponibilidade do worker remoto e workers configurados × vivos |
+| `/admin/executions` (Execuções) | Tentativas do período por motor ou por worker/container: sucesso, falhas por código, tempo medido (média, p50, p95), cold start, mídia, velocidade e custo; e as tentativas de um job. Veja [Execuções](#execuções-estatísticas-por-motor-e-por-worker) |
 
 ```bash
 # Leituras: substitua a URL e forneça um token JWT de admin, sem o salvar no repositório
@@ -229,7 +237,7 @@ docker compose exec api python scripts/engines.py routes set transcription \
 ## Capacidade e VRAM
 
 A capacidade do binding legado é **declarada**, não medida. Alterá-la não escala
-containers Docker: a UI mostra "configurado X, vivos Y" e o comando (`scale_hint`).
+containers Docker: a UI mostra "configuradas X, vivas Y" e o comando (`scale_hint`).
 Com o controle da spec 0007 habilitado, operações explícitas aplicam o perfil ao
 serviço registrado pelo agente; o executor verifica réplicas e readiness antes
 de atualizar o aplicado. Veja o [guia de operações](https://dev.ingestify.ai/pt/docs/engine-operations).
@@ -266,7 +274,18 @@ Uma rota é, por feature, uma lista **ordenada** de passos:
 Por rota: `max_attempts` (3), `on_no_engine` (`hold`/`fail` + `fail_after_seconds`),
 `remote_allowed_for` (`admins`/`all`; `all` exige `current_password`, `user_period_limit_usd` e
 `remote_data_notice`), `dispatcher_fallback` (`local_direct`/`hold`), `dispatcher_down_seconds`
-(120).
+(120), `max_wait_seconds` (nulo = 6 h; mínimo 300; CLI `--max-wait`).
+
+**Espera máxima no backlog** (`max_wait_seconds`): um item em `waiting` ou `probing` há mais
+tempo que o limite falha de vez com `error_code=QUEUE_WAIT_EXCEEDED`, **qualquer que seja o
+motivo** (nenhum motor, motor cheio, reserva, skips). Ao contrário de `on_no_engine=fail`, que só
+conta o tempo em que *nenhum* motor aceita o item, este limite vale também com `hold`. Quem aplica
+é o sweeper (30 s), pelo mesmo caminho de toda falha terminal do backlog (`ledger.fail_dispatch`:
+job `FAILED` com a mensagem do catálogo, espelho no Redis, `purge_source`, webhook). A espera
+conta do mais recente entre: entrada da linha no backlog, fim da última tentativa iniciada do
+sujeito (um item que voltou à fila recomeça a contar; reserva liberada sem claim não conta) e
+`not_before` (backoff não é espera). O sweeper seleciona as linhas por essa espera efetiva, no SQL,
+até 200 por feature e varredura: linhas cuja espera recomeçou não ocupam o lote.
 
 **Desde a spec 0014** `remote_allowed_for=admins` significa "exige `engines.remote.use`"
 (`shared/iam/remote.py`; em `IAM_MODE=off` continua sendo `is_effective_admin`, em `enforce`
@@ -373,6 +392,40 @@ Estados do job: no backlog fica `PENDING` com `started_at` nulo; `PROCESSING` qu
 começa; `FAILED` só no settle terminal. `GET /jobs/{id}` (só o dono) ganha
 `engine: {kind: local|cloud}` e `queue_reason: in_queue|starting`. O detector de jobs travados
 ignora jobs com tentativa viva no ledger ou com itens abertos no backlog.
+
+**Numeração das tentativas.** `engine_usage.attempt` é único por sujeito
+(`uq_usage_subject_attempt`) e atravessa todas as linhas de backlog que o sujeito já teve. Uma
+linha recriada para o mesmo job (rota drenada e definida de novo) começa com `placements=0`, mas
+a tentativa reservada é `max(attempt do sujeito) + 1`, no dispatcher e no fallback. Antes da
+correção de 2026-12-06 ela usava `placements + 1`: o INSERT batia na unicidade a cada tick, era
+desfeito como "conflito" transitório e o item nunca saía do backlog. Um conflito agora gera um
+aviso no log. `job_failures` continua por linha: a linha recriada ganha de novo `max_attempts`.
+
+**Reserva de motor (skip-starvation).** Um item preterido 10 vezes (`SKIP_LIMIT`) reserva o motor
+que o preteriu (`blocked_engine_id`, `blocked_at`). O mapa de reservas é montado **antes** de
+tentar qualquer candidato do tick: itens reenfileirados (`priority=0`), que ordenam à frente do
+item que reservou, também respeitam a reserva. Um motor tem no máximo um item reservando por vez.
+**Rede de segurança:** a reserva que não colocou o item depois de mais 30 skips
+(`RESERVATION_MAX_SKIPS`) ou 30 min (`RESERVATION_MAX_SECONDS`) é liberada (`blocked_engine_id`,
+`blocked_at` e `skip_count` zerados), com aviso no log e uma linha em `admin_audit`
+(`action=dispatch.reservation_released`, `target_type=job_dispatch`, ator `dispatcher` em
+`after`; `auth_method=cli` porque o enum não foi ampliado). O item continua no backlog e pode ir a
+qualquer motor.
+
+**Jobs `pending` órfãos.** O `detect_stuck_jobs` (beat, a cada
+`MONITORING_CHECK_INTERVAL_MINUTES`) também procura job MAIN em `PENDING` sem mudança há mais de
+`MONITORING_PENDING_JOB_TIMEOUT_MINUTES` (120), sem linha aberta no backlog, sem tentativa em voo
+no ledger, sem sessão ao vivo e sem agendamento de crawler. Antes de falhar, confere o broker do
+Celery: se alguma fila (ou o hash `unacked`) ainda tem mensagem com o id do job, ele está na fila
+do caminho de hoje e fica como está; broker ilegível ⇒ nada é julgado. As filas são lidas antes e
+depois do `unacked`, para ver uma mensagem que mudou de lugar durante a leitura. Uma ausência só
+não basta: o job precisa estar sem mensagem em duas execuções seguidas, com pelo menos 60 s entre
+elas (chave Redis `monitoring:pending_orphan_suspects`; Redis fora ⇒ nada é confirmado), e o broker
+é lido de novo sob o lock da linha, logo antes da falha. Os candidatos são paginados (até 10
+páginas de `MONITORING_BATCH_SIZE` por execução), para que jobs antigos ainda donos de mensagem não
+escondam órfãos mais novos. O job órfão vira `FAILED` com a mensagem de `JOB_PENDING_ORPHANED`
+(rechecado sob o lock da linha), espelho no Redis e `purge_source`. Não há re-enfileiramento automático: a mensagem original se perdeu, e reenfileirar
+às cegas passaria por fora do backlog e das cercas de tentativa da transcrição.
 
 ## Documentos por página (fatia 8)
 
@@ -507,7 +560,13 @@ ainda pode terminar.
 - **Alertas** (`alerts.py`): sempre no log (`[ENGINES] ALERT <evento>`) e, com
   `ENGINE_ALERT_WEBHOOK_URL`, um `POST` JSON `{source, event, engine, message, details, at}` sem
   segredos nem dados de usuário. Eventos: `budget_soft`, `budget_exhausted`, `quota_exhausted`,
-  `billing_degraded`, `dispatcher_down`, `cost_divergence`, `engine_probe_failed`.
+  `billing_degraded`, `dispatcher_down`, `cost_divergence`, `engine_probe_failed`,
+  `backlog_stalled`.
+- **Backlog parado** (`backlog_stalled`, sweeper): o item mais antigo do backlog de uma rota ativa
+  espera há mais de `ENGINES_BACKLOG_ALERT_MINUTES` (30) ⇒ aviso no log a cada varredura e um
+  alerta por feature por hora (chave Redis `engines:backlog_alert:{feature}`, `SET NX EX 3600`;
+  Redis fora ⇒ só o log). `details`: `feature`, `oldest_wait_seconds`, `waiting`,
+  `alert_after_seconds`, `max_wait_seconds`. Os itens falham em `max_wait_seconds` (6 h).
 - **Probes** (`probe_engines`, 10 min): motores ativos usados em 24 h; `test_connection()` sem
   container nem GPU.
 - Configure **também** o limite de gasto no próprio Modal: o do Ingestify enxerga o gasto alheio
@@ -574,12 +633,56 @@ ecoam valores de credenciais.
 | `GET /admin/engines/{id}/benchmarks?feature=` | benchmarks e velocidade aprendida |
 | `GET /admin/routing` · `PUT` · `DELETE /admin/routing/{feature}` | rotas e backlog por feature |
 | `GET /admin/engines/status` | lease, em voo/capacidade por motor e feature, vivos × configurados, backlog |
+| `GET /admin/engines/usage-stats?feature=&period=24h\|7d\|30d&group_by=engine\|worker` | estatísticas de execução das tentativas roteadas (ver [Execuções](#execuções-estatísticas-por-motor-e-por-worker)); `platform.routing.read` |
+| `GET /admin/engines/workers?period=24h\|7d\|30d&feature=` | todos os motores e os workers distintos que rodaram tentativas no período, com tentativas e jobs (de todos os usuários); até 200 workers, os mais ativos (`truncated`). Alimenta o filtro **Worker** da lista de jobs ([jobs-api.md](jobs-api.md#get-jobs)); `platform.routing.read` |
+| `GET /admin/engines/usage?job_id=&limit=&cursor=` | as tentativas de um job e das suas páginas (ou de uma página), paginadas: `total`, `has_more`, `next_cursor` (até 200 por página); motor, worker, tempos, custo, resultado e erro; `platform.routing.read` |
 | `GET` · `PUT /admin/users/{user_id}/remote-spend` | gasto remoto do usuário no período e o teto dele (ver [Teto de gasto remoto por usuário](#teto-de-gasto-remoto-por-usuário)); `platform.users.read` / `platform.users.update` |
 
-A UI fica em `/admin/engines`, `/admin/gpus`, `/admin/routing` e `/admin/status`.
+A UI fica em `/admin/engines`, `/admin/gpus`, `/admin/routing`, `/admin/status` e `/admin/executions`.
 O item Compute e suas abas respeitam as permissões do usuário. Os comandos Docker
 continuam disponíveis; operações gerenciadas usam planos do controlador e autorização atual.
 APIs de biblioteca, IAM e vinculação estão em [perfis de execução](execution-profiles.md).
+
+### Execuções: estatísticas por motor e por worker
+
+A aba **Execuções** (`/admin/executions`, permissão `platform.routing.read`) lê o
+ledger `engine_usage` (linhas `kind=job`) do período escolhido (24 h, 7 dias, 30 dias,
+pela hora de criação da tentativa), com filtro de funcionalidade e agrupamento por
+motor ou por worker. Só entra trabalho roteado: sem rota, o caminho direto não grava
+tentativas e não aparece aqui.
+
+**Quem executou.** `container_id` identifica o executor:
+
+| Tentativa | `container_id` | Preenchido |
+|---|---|---|
+| Remota (Modal) | o container (`ta-01M9…`) | no settle |
+| Local (transcrição, páginas, visão) | o nó Celery, `<fila>@<hostname>` (ex.: `ingestify-audio@1ad415816d41`; no Docker o hostname é o prefixo do id do container) | no claim, também em tentativas perdidas |
+
+Linhas locais anteriores a esta mudança não têm `container_id`; para elas a tela usa
+o hostname do `holder` (`<hostname>:<pid>`).
+
+**O que cada coluna mede.**
+
+| Coluna | Local | Remoto |
+|---|---|---|
+| Medido (`measured_seconds`) | do claim ao settle no worker: arquivo, modelo e saídas | do spawn ao resultado no relógio do `worker-remote`: inclui fila do provedor, cold start e transferência |
+| Executado (`reported_seconds`) | — | o tempo que o container relatou |
+| Mídia | `units.media_seconds` (duração decodificada) ou, em linhas antigas, `job_dispatches.media_seconds` | `units.media_seconds` |
+| Velocidade | mídia ÷ medido | mídia ÷ medido; entre parênteses, mídia ÷ executado |
+
+Por isso o tempo medido local e o remoto não são o mesmo intervalo: compare a
+velocidade (segundos de mídia por segundo). Em 2026-12-06 a GPU local transcrevia ~29×
+o tempo real (média de 2 s por item de ~59 s), e o Modal ~7× medido e ~15–20× executado.
+Falhas mostram o `error_code` (`LOST` para uma tentativa cujo worker parou de bater o
+heartbeat). p50 e p95 são por posto mais próximo, só das tentativas com sucesso.
+Cada container Modal vive minutos, então o agrupamento por worker num período longo tem
+milhares de grupos: a resposta traz os 200 com mais tentativas e `truncated: true`.
+
+Na mesma tela, **Tentativas de um job** aceita o id de um job (ou de uma página) e lista
+cada tentativa com motor, worker, espera (reserva → início), tempos, mídia, custo e erro, 100 por vez: "Mostrando N de M" e "Carregar mais" trazem o resto.
+
+A consulta usa o índice `ix_usage_created_feature (created_at, feature)`, criado no boot
+da API (`shared.database._ADDED_INDEXES`) e na revisão alembic `a8e20028c9f5`.
 
 ## Solução de problemas
 
@@ -587,7 +690,7 @@ APIs de biblioteca, IAM e vinculação estão em [perfis de execução](executio
 |---|---|---|
 | Itens ficam `in_queue` e nada é colocado | `worker-dispatch` parado (o watchdog só coloca em passos locais) ou a raia local `unhealthy` | `docker compose --profile engines up -d worker-dispatch`; `GET /admin/engines/status` (lease, `dispatcher_seen_at`, vivos) |
 | Local `unhealthy`, nada vai ao local | nenhum worker da feature com heartbeat há 180 s (serviço parado, fila errada) | suba o serviço da feature (`worker-audio`, `worker`, `worker-vision`); confira `engines:local:{feature}:*` no Redis |
-| "configurado X, vivos Y" com Y < X | réplicas declaradas a mais | rode o `scale_hint` mostrado ou reduza `workers`; itens não reivindicados voltam ao backlog em 120 s |
+| "configuradas X, vivas Y" com Y < X | réplicas declaradas a mais | rode o `scale_hint` mostrado ou reduza `workers`; itens não reivindicados voltam ao backlog em 120 s |
 | Motor remoto `needs_redeploy` depois de atualizar o código | o fingerprint cobre o código do app (ex.: protocolo 3 da fatia 7) | `modal-deploy --engine <slug>` (ou `--all`) |
 | `PUT /admin/routing` responde 409 "worker-remote" | sem heartbeat do `worker-remote` | `docker compose --profile engines up -d worker-remote` |
 | 422 "local engines only" | passo remoto numa rota de `document_conversion`/`vision` | só passos locais nessas features por enquanto |
@@ -595,6 +698,9 @@ APIs de biblioteca, IAM e vinculação estão em [perfis de execução](executio
 | Motor `degraded` | relatório de gasto ilegível ou zerado por 3 h com ledger > US$ 0,50 | `reconcile --engine <slug>`; confira o token e o CLI `modal` no `worker-remote` |
 | Motor `unhealthy` por `AUTH` | token revogado/errado | regrave as credenciais, `test`, `reset-health` |
 | `/images/*` responde 503 `VISION_ENGINE_UNAVAILABLE` | rota de visão sem passo local e nada pode atender | ponha `local` na rota de visão |
+| Job falha com `QUEUE_WAIT_EXCEEDED` | ficou mais que `max_wait_seconds` (6 h) em `waiting`/`probing`; o alerta `backlog_stalled` avisou aos 30 min | veja o log do `worker-dispatch` (`[ENGINES] ... waited`: estado, placements, skips, reserva) e `GET /admin/routing`; motores pausados, sem orçamento ou raia local `unhealthy` |
+| Job falha com `JOB_PENDING_ORPHANED` | ficou `PENDING` 2 h sem linha no backlog, tentativa nem mensagem no broker (mensagem perdida) | reenvie; investigue o que derrubou a mensagem (worker recriado, Redis) |
+| Log `could not be reserved on <motor>` repetido | INSERT da reserva recusado pelo banco a cada tick (ex.: unicidade de `engine_usage`) | o item não sai do backlog: veja o erro e a linha em `job_dispatches`; o limite de espera o falha em 6 h |
 | Página fica `PENDING` com a rota ativa | a página está no backlog (capacidade de `document_conversion` cheia) ou em backoff | `GET /admin/routing` (backlog), capacidade do `worker` |
 | Legendas ao vivo não aparecem num job remoto | motor ainda no protocolo 2 (deploy antigo) ou fila do Modal indisponível | redeploy; a transcrição termina normalmente de qualquer jeito |
 | Job antigo de Drive/Dropbox falha por token | desde a correção S-01 o token do provedor vai no header `X-Source-Token`, nunca em `Authorization` | reenviar com `X-Source-Token` ([sources.md](sources.md)) |

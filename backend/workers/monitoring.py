@@ -16,6 +16,7 @@ from uuid import uuid4
 from workers.celery_app import celery_app
 from shared.config import get_settings
 from shared.queries import (
+    get_orphaned_pending_jobs,
     get_stuck_jobs,
     get_stuck_pages,
     get_failed_pages_for_retry,
@@ -100,6 +101,137 @@ def _fail_stuck_job(job_id: str, redis_client) -> bool:
 
     _purge_source_if_requested(job_id)
     return True
+
+
+JOB_PENDING_ORPHANED = "JOB_PENDING_ORPHANED"
+# Jobs found with no broker message, by first sighting (epoch s), kept between runs
+# of detect_stuck_jobs: a job is failed only when it is still without one in a later
+# run, at least PENDING_ORPHAN_CONFIRM_SECONDS after it was first seen without.
+PENDING_ORPHAN_SUSPECTS_KEY = "monitoring:pending_orphan_suspects"
+PENDING_ORPHAN_CONFIRM_SECONDS = 60
+PENDING_ORPHAN_SCAN_PAGES = 10  # pages of monitoring_batch_size candidates examined per run
+
+
+def _pending_limit_text(minutes: int) -> str:
+    return f"{minutes / 60:.3g} h" if minutes >= 60 else f"{minutes} min"
+
+
+def _fail_orphaned_pending_job(job_id: str, redis_client, threshold_minutes: int) -> bool:
+    """
+    Fail a MAIN job left `pending` with nothing to run it (JOB_PENDING_ORPHANED).
+    Re-checked under its row lock, in this session: still pending, untouched since
+    the cutoff, no open backlog row, no attempt in flight - a job re-queued or placed
+    meanwhile is left alone. Failing is the whole recovery: the original message is
+    lost, and a blind re-queue would bypass the backlog and the transcription attempt
+    fences (_transcript_attempt_id). A strict audio task that still turns up finds
+    the job FAILED and discards itself.
+
+    The broker is read again while the row is locked: a worker that took the
+    message since the last look (and has not written the job yet) keeps its job.
+    A broker that cannot be read leaves the job alone.
+    """
+    from shared import broker_unacked, error_catalog
+    from shared.job_source import lock_job
+    from shared.queries import orphaned_pending_filter
+
+    cutoff = datetime.utcnow() - timedelta(minutes=threshold_minutes)
+    error_message = error_catalog.describe(JOB_PENDING_ORPHANED, limit=_pending_limit_text(threshold_minutes))[0]
+    db = SessionLocal()
+    try:
+        job = lock_job(db, job_id)
+        if job is None or not db.query(Job.id).filter(Job.id == job_id, orphaned_pending_filter(db, cutoff)).first():
+            db.rollback()
+            return False
+        try:
+            owned = broker_unacked.job_ids_in_broker(broker_unacked.broker_client(), [job_id])
+        except Exception as e:
+            logger.warning(f"[MONITORING] Broker unreadable ({type(e).__name__}): job {job_id} left pending")
+            owned = {job_id}
+        if owned:
+            db.rollback()
+            return False
+        created_at = job.created_at
+        job.status = JobStatus.FAILED
+        job.error_message = error_message
+        job.completed_at = datetime.utcnow()
+        db.commit()
+        logger.warning(f"[MONITORING] Job {job_id} pending since {created_at} with no backlog row, attempt or "
+                       f"broker message: failed {JOB_PENDING_ORPHANED}")
+    except Exception as e:
+        logger.error(f"[MONITORING] Failed to update orphaned pending job {job_id} in MySQL: {e}")
+        db.rollback()
+        return False
+    finally:
+        db.close()
+
+    try:
+        redis_client.set_job_status(job_id=job_id, job_type="main", status="failed", progress=0,
+                                    error=error_message, completed_at=datetime.utcnow())
+    except Exception as e:
+        logger.error(f"[MONITORING] Failed to update orphaned pending job {job_id} in Redis: {e}")
+    _purge_source_if_requested(job_id)
+    return True
+
+
+def _confirmed_suspects(absent: list, now: float) -> list:
+    """
+    The jobs of `absent` (no broker message this run) that were already without one
+    in an earlier run, at least PENDING_ORPHAN_CONFIRM_SECONDS ago. One look can miss
+    a message in transit (taken by a worker, not yet in `unacked`); two looks a run
+    apart cannot, since by the second the worker has it in `unacked` or has moved the
+    job out of `pending`. The sightings are kept in Redis; without Redis nothing is
+    confirmed (fail-safe).
+    """
+    try:
+        client = get_redis_client().client
+        previous = json.loads(client.get(PENDING_ORPHAN_SUSPECTS_KEY) or "{}")
+        if not isinstance(previous, dict):
+            previous = {}
+        seen = {job_id: previous.get(job_id, now) for job_id in absent}
+        ttl = max(settings.monitoring_check_interval_minutes * 60 * 3, 3600)
+        client.set(PENDING_ORPHAN_SUSPECTS_KEY, json.dumps(seen), ex=ttl)
+    except Exception as e:
+        logger.warning(f"[MONITORING] Cannot keep pending-orphan sightings ({type(e).__name__}): none confirmed")
+        return []
+    return [job_id for job_id in absent if now - float(seen[job_id]) >= PENDING_ORPHAN_CONFIRM_SECONDS]
+
+
+def _orphaned_pending_jobs(now: float = None) -> list:
+    """
+    Candidates of get_orphaned_pending_jobs that no broker message carries any more,
+    in two runs in a row (_confirmed_suspects). A job of today's path (no route)
+    waits in a Celery queue with no backlog row: it is queued, not orphaned, however
+    long the queue. When the broker cannot be read, nothing is judged.
+
+    Candidates are paged (oldest first, keyset), up to PENDING_ORPHAN_SCAN_PAGES pages
+    of monitoring_batch_size per run, so old jobs a broker message still owns never
+    hide newer orphaned ones; the broker is read once for all of them.
+    """
+    from shared import broker_unacked
+
+    now = time.time() if now is None else now
+    batch = settings.monitoring_batch_size
+    candidates, after = [], None
+    for _ in range(PENDING_ORPHAN_SCAN_PAGES):
+        page = get_orphaned_pending_jobs(threshold_minutes=settings.monitoring_pending_job_timeout_minutes,
+                                         batch_size=batch, after=after)
+        candidates.extend(job_id for job_id, _ in page)
+        if len(page) < batch:
+            break
+        after = (page[-1][1], page[-1][0])
+    if not candidates:
+        _confirmed_suspects([], now)  # forget earlier sightings
+        return []
+    try:
+        queued = broker_unacked.job_ids_in_broker(broker_unacked.broker_client(), candidates)
+    except Exception as e:
+        logger.warning(f"[MONITORING] Broker unreadable ({type(e).__name__}): {len(candidates)} long-pending "
+                       f"jobs not judged")
+        return []
+    if queued:
+        logger.info(f"[MONITORING] {len(queued)} long-pending jobs still have a broker message: left queued")
+    absent = [job_id for job_id in candidates if job_id not in queued]
+    return _confirmed_suspects(absent, now)[:batch]
 
 
 def _fail_stuck_page(page_id: str, redis_client) -> bool:
@@ -188,6 +320,15 @@ def detect_stuck_jobs():
         except Exception as e:
             logger.error(f"[MONITORING] Error processing stuck job {job_id}: {e}")
 
+    # 1b. MAIN jobs left `pending` with nothing to run them (no started_at: step 1 never sees them)
+    orphaned_count = 0
+    for job_id in _orphaned_pending_jobs():
+        try:
+            if _fail_orphaned_pending_job(job_id, redis_client, settings.monitoring_pending_job_timeout_minutes):
+                orphaned_count += 1
+        except Exception as e:
+            logger.error(f"[MONITORING] Error processing orphaned pending job {job_id}: {e}")
+
     # Describe stages whose watchdog chain died: re-armed from the durable marker
     try:
         from workers import figure_tasks
@@ -210,11 +351,13 @@ def detect_stuck_jobs():
         except Exception as e:
             logger.error(f"[MONITORING] Error processing stuck page {page_id}: {e}")
 
-    logger.info(f"[MONITORING] Stuck job detection complete: {stuck_jobs_count} jobs, {stuck_pages_count} pages marked as failed")
+    logger.info(f"[MONITORING] Stuck job detection complete: {stuck_jobs_count} jobs, {stuck_pages_count} pages, "
+                f"{orphaned_count} orphaned pending jobs marked as failed")
 
     return {
         "stuck_jobs_detected": stuck_jobs_count,
-        "stuck_pages_detected": stuck_pages_count
+        "stuck_pages_detected": stuck_pages_count,
+        "orphaned_pending_detected": orphaned_count,
     }
 
 

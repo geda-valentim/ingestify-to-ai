@@ -3,7 +3,7 @@ Database query helpers for monitoring and recovery
 """
 
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from sqlalchemy import func, and_, exists, or_
 from sqlalchemy.orm import Session
 
@@ -88,6 +88,72 @@ def get_stuck_jobs(
 
     except Exception as e:
         logger.error(f"Error querying stuck jobs: {e}")
+        return []
+    finally:
+        db.close()
+
+
+def _has_engine_attempt_in_flight():
+    """Any routed attempt of the job still reserved or running, heartbeat or not (the sweeper owns those)"""
+    from shared.models import EngineUsage
+
+    return exists().where(
+        EngineUsage.job_id == Job.id,
+        EngineUsage.status.in_(("reserved", "spawning", "running")),
+    )
+
+
+def orphaned_pending_filter(db: Session, cutoff: datetime):
+    """
+    A MAIN job `pending` since before `cutoff` that nothing will ever run: no open
+    backlog row, no routed attempt in flight, not a live session (its own lifecycle
+    keeps it pending until the client connects) and not a scheduled crawler.
+    Whether a broker message still carries it is checked by the caller.
+
+    An existing database that never enabled live transcription has no
+    `live_sessions` table (init_db does not create it there): no job can be a live
+    session then, and referencing the table would fail every run of the monitor.
+    """
+    from shared.live.lifecycle import available
+    from shared.models import LiveSession
+
+    conditions = [
+        Job.status == JobStatus.PENDING,
+        Job.job_type == "MAIN",
+        Job.parent_job_id.is_(None),
+        Job.created_at < cutoff,
+        Job.updated_at < cutoff,  # every requeue writes the row: a job re-queued since is not orphaned
+        Job.crawler_schedule.is_(None),
+        ~_has_open_backlog_items(),
+        ~_has_engine_attempt_in_flight(),
+    ]
+    if available(db):
+        conditions.append(~exists().where(LiveSession.job_id == Job.id))
+    return and_(*conditions)
+
+
+def get_orphaned_pending_jobs(threshold_minutes: int = 120, batch_size: int = 100,
+                              after: Optional[Tuple[datetime, str]] = None) -> List[Tuple[str, datetime]]:
+    """
+    One page of MAIN jobs `pending` for longer than `threshold_minutes` with nothing
+    left to run them (orphaned_pending_filter), as (id, created_at), oldest first.
+    `after` is the last (created_at, id) of the previous page (keyset): the caller
+    pages past candidates a broker message still owns instead of seeing the same
+    first page every run. The stuck-job monitor only judges `processing` jobs, which
+    have a started_at; a `pending` one has none.
+    """
+    db = SessionLocal()
+    try:
+        cutoff = datetime.utcnow() - timedelta(minutes=threshold_minutes)
+        query = db.query(Job.id, Job.created_at).filter(orphaned_pending_filter(db, cutoff))
+        if after is not None:
+            created_at, job_id = after
+            query = query.filter(or_(Job.created_at > created_at,
+                                     and_(Job.created_at == created_at, Job.id > job_id)))
+        return [(job_id, created_at) for job_id, created_at in
+                query.order_by(Job.created_at, Job.id).limit(batch_size)]
+    except Exception as e:
+        logger.error(f"Error querying orphaned pending jobs: {e}")
         return []
     finally:
         db.close()

@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from shared.config import get_settings
@@ -301,9 +302,13 @@ def _reserve_fallback(route, feature, job_id, user_id, remote_allowed, payload, 
             db.flush()
             return None, d.id
         binding = bindings(engine.config or {}).get(feature)
+        # Attempts are numbered per subject across all its backlog rows (uq_usage_subject_attempt):
+        # a job that comes back after a route drain already has some in the ledger
+        earlier = db.query(func.max(EngineUsage.attempt)).filter(
+            EngineUsage.subject_type == subject[0], EngineUsage.subject_id == subject[1]).scalar()
         usage = EngineUsage(
             kind="job", engine_id=engine.id, feature=feature, subject_type=subject[0], subject_id=subject[1],
-            attempt=1, job_id=str(job_id), user_id=user_id, period_start=period_start(engine, now),
+            attempt=(earlier or 0) + 1, job_id=str(job_id), user_id=user_id, period_start=period_start(engine, now),
             status="reserved", placed_by="fallback", gpu_type=binding.gpu_ref if binding else None,
             executions_per_worker=binding.executions_per_worker if binding else None,
             estimated_usd=0, reserved_usd=0, rate_usd_per_s=0, heartbeat_at=now, created_at=now,

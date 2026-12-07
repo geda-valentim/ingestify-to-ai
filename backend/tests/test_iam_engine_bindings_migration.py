@@ -444,8 +444,11 @@ def test_alembic_has_a_single_head_after_the_0018_revision():
     # assets columns follow them as the single head.
     # the describe-stage columns (describe_images / ocr_images) follow them as the single head.
     # users.remote_spend_limit_usd (per-user remote spend cap) follows them as the single head.
+    # the stuck-job prevention columns (job_dispatches deadlines) follow them as the single head.
     # engine_feature_state per-feature health (vision-remote) follows it as the single head.
-    assert scripts.get_heads() == ["a8e20028c9f5"]
+    assert scripts.get_heads() == ["b2e20029d0a6"]
+    assert scripts.get_revision("b2e20029d0a6").down_revision == "a1e20028c9f5"
+    assert scripts.get_revision("a1e20028c9f5").down_revision == "a8e20028c9f5"
     assert scripts.get_revision("a8e20028c9f5").down_revision == "f6d10027b8e4"
     assert scripts.get_revision("f6d10027b8e4").down_revision == "e5c90026a7d3"
     assert scripts.get_revision("e5c90026a7d3").down_revision == "d4b80025f6c2"

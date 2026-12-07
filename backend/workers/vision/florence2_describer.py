@@ -61,6 +61,20 @@ _CORE_ERRORS = {
     florence_core.InferenceFailed: VisionInferenceError,
 }
 
+# One weights load at a time per PROCESS, not per instance. transformers'
+# from_pretrained monkey-patches process globals while it runs (torch.nn.init.*,
+# PreTrainedModel.tie_weights, torch.linspace) and restores them from a saved
+# copy on exit. Two loads interleaved in one process save each other's patched
+# functions as the "originals", so the patches outlive both calls. Reproduced
+# with transformers 5.24 / torch 2.13: PreTrainedModel.tie_weights stays a
+# no-op, tied weights stay on the meta device, and every later load of a tied
+# model (Florence-2 is one) in that process fails with "Cannot copy out of meta
+# tensor" - incident 2026-12-07, preload thread vs first task. Retrying in the
+# same process cannot cure that, so the loads must never overlap. A
+# per-instance lock is not enough: the factory's throwaway instances and a
+# reset during a load each bring their own instance.
+_LOAD_LOCK = threading.Lock()
+
 
 def _vision_error(exc: "florence_core.FlorenceError") -> VisionError:
     """The VisionError with the same meaning and message as a florence_core failure."""
@@ -101,7 +115,7 @@ class Florence2Describer(ImageDescriber):
         self._model = None
         self._torch_dtype = None
         self._resolved_dtype_name: Optional[str] = None
-        self._lock = threading.Lock()
+        self._lock = _LOAD_LOCK
         self._full_context = None
         self._generation_metadata = {}
 

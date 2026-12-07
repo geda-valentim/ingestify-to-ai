@@ -272,6 +272,7 @@ def _claim(usage_id: int, job_id: str):
     """
     from shared.engines import dispatch as engine_dispatch
     from shared.engines import ledger
+    from workers.engines.local import worker_name
 
     holder = ledger.holder_id()
     try:
@@ -281,7 +282,7 @@ def _claim(usage_id: int, job_id: str):
         subject = None
     backlog = subject == "job"
     try:
-        outcome, _ = ledger.claim(usage_id, holder)
+        outcome, _ = ledger.claim(usage_id, holder, worker=worker_name())
     except Exception as exc:  # accounting must never cost an inline caller the answer
         logger.warning("vision: could not claim usage %s for job %s: %s", usage_id, job_id, exc)
         outcome = ledger.LOST
@@ -348,7 +349,7 @@ def _run_accounted(
                 # The job's FAILED state (DB and Redis) was already written by this task,
                 # with the error code the waiting route reads: no job change to mirror
                 ledger.settle_failed(usage_id, holder, error_code=code[:32], detail=detail, counts=False,
-                                     terminal=True)
+                                     terminal=True, measured_seconds=round(time.monotonic() - started, 3))
         except Exception as exc:  # the sweeper settles a silent row; the caller still gets the answer
             logger.warning("vision: could not settle usage %s: %s", usage_id, exc)
         if backlog:

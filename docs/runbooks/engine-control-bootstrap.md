@@ -192,6 +192,97 @@ Se qualquer passo não confirmar, não libere: recuse e tente a operação de no
 
 Depois, rode a operação de novo pelo painel.
 
+## Manutenção paga, watchdog e reservas
+
+Só uma operação que aplica um override pago de aquecimento grava uma "manutenção"
+(`handles.maintenance` com `cleanup_required=true`) e assume o
+`maintenance_operation_id` do pool: mínimo de réplicas maior que zero ou um `warm_until`.
+Um `deploy`, `apply_profile`, `restart` ou `scale` com mínimo 0 e sem `warm_until` não grava
+manutenção. Ele encerra os overrides anteriores, porque a política do perfil os substituiu
+no Modal.
+
+O watchdog encerra um override assim:
+
+- **`warm_until` venceu:** restaura o autoscaler do perfil (min 0, `max_replicas` e
+  `idle_timeout_seconds` do perfil). A engine continua ativa e a `version` não muda. A
+  auditoria grava `engine.autoscaler_restored`.
+- **Orçamento esgotado:** para o pool (`max=0`, `scaledown_window=2`) e pausa a engine.
+  A auditoria grava `engine.pause`. Se a engine já estava pausada, grava
+  `engine.autoscaler_stopped`. O mesmo vale quando a política do perfil não pode ser lida.
+- **Mínimo sem `warm_until`:** só o orçamento encerra.
+- **Falha do provider:** o watchdog grava `BUDGET_STOP_UNCONFIRMED` no `error` da operação,
+  na parada e na restauração. Depois tenta de novo na passada seguinte.
+
+As linhas de auditoria do watchdog usam `auth_method='cli'`, `actor_user_id` nulo e
+`after.actor='watchdog'`. O watchdog não mexe num pool que uma operação na fila ou com lease
+vivo ainda vai publicar, salvo quando o orçamento esgotou.
+
+Uma parada feita enquanto o executor ainda pode agir não é definitiva: o executor pode
+reaplicar o mínimo pago depois dela. Nesse caso a manutenção continua com
+`cleanup_required=true`. O watchdog repete a parada (ou a restauração) e a confirma quando o
+executor assenta:
+- a operação terminou;
+- a operação está em `needs_attention` e o executor saiu (`executor_exited`).
+
+Lease vencido não basta: perder o heartbeat não para o executor nem uma chamada ao Modal que
+ele já fez. Enquanto o executor não sai, a manutenção continua aberta e o watchdog não a
+encerra. Um executor morto sem gravar `executor_exited` (processo encerrado à força) deixa a
+manutenção aberta, como já acontece com a recuperação (`EXECUTOR_NOT_NEUTRALIZED`).
+
+Uma operação em `needs_attention` mantém a reserva até a recuperação terminá-la.
+
+**Reservas.** Uma operação terminada (`succeeded`, `failed`, `cancelled`) sem override aberto
+libera o `reserved_usd`. O valor fica em `handles.reservation_released`. Um override aberto
+mantém a reserva até terminar. `needs_attention` mantém a reserva. A liberação não confirma
+custo: `cost_confirmed` continua falso. O gasto real do período vem do relatório do provider
+(`provider_reported_usd`).
+
+### Reparar linhas gravadas antes da correção
+
+Até a correção, todo `deploy` pago deixava uma manutenção falsa e a reserva presa. O watchdog
+então enviava `max_containers=0`/`scaledown_window=2` ao Modal e pausava a engine sem
+auditoria. A correção para isso daqui em diante. As linhas antigas exigem um reparo único.
+
+Antes do reparo, publique o código novo na API, no `worker-control` e no
+`worker-control-watchdog`. Só assim nenhum processo antigo recria a manutenção. Não é preciso
+redeploy do Modal para o código: nenhum arquivo alterado está em `SOURCE_FILES`.
+
+O watchdog novo já limpa, na primeira passada, os ponteiros de operações com override
+encerrado e libera a reserva delas. Por isso o dry-run feito depois do deploy pode listar
+menos do que havia antes. Isso é esperado.
+
+1. Veja o plano. Nada é gravado:
+
+   ```bash
+   docker compose exec -T api python -m shared.engine_control.repair --dry-run
+   ```
+
+   O JSON lista:
+   - `clear_cleanup_required`: operações terminadas sem override de aquecimento;
+   - `clear_maintenance_owner`: ponteiros para operações inexistentes ou com override encerrado;
+   - `release_reservation`: reservas presas de operações terminadas;
+   - `restore_autoscaler`: engines cuja última política o `expire_maintenance` antigo parou.
+2. Aplique. O comando é idempotente: uma segunda execução lista tudo vazio, exceto
+   `restore_autoscaler`, que é informativo:
+
+   ```bash
+   docker compose exec -T api python -m shared.engine_control.repair
+   ```
+
+   O reparo só altera SQL. Ele não chama o Modal e não muda `status` nem `version` das
+   engines. Ele não toca overrides de aquecimento abertos, mesmo vencidos, porque encerrá-los
+   exige uma chamada ao provider: o watchdog faz isso. Operações em `needs_attention` mantêm
+   a reserva.
+3. **Restaure o autoscaler no Modal.** Nas contas em que o `expire_maintenance` antigo rodou, o
+   Modal pode continuar com `max_containers=0` e `scaledown_window=2`. Isso inclui todas as
+   engines de `restore_autoscaler`. Em produção, até 2026-12-06: modal_1 a modal_4. Não confie
+   em nenhum comportamento do Modal com `max=0`. Rode um `apply_profile` (ou um redeploy) de
+   cada uma pelo painel: o decorator volta a aplicar `max_containers` e `scaledown_window` do
+   perfil. Confira em runtime-status que `observed.policy.max` é igual ao `max_replicas` do
+   perfil.
+4. Se alguma engine ficou pausada pelo watchdog antigo e não foi reativada, reative-a pelo
+   painel depois do passo 3.
+
 ## Re-registrar o host
 
 Use após mudar manifests compose, serviços permitidos, imagens ou GPUs. É uma

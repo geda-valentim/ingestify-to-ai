@@ -116,6 +116,17 @@ _PT = {
         "automáticas. Envie o arquivo novamente, ou sem essas opções.",
         ["retry"],
     ),
+    "QUEUE_WAIT_EXCEEDED": (
+        "O job esperou {limit} na fila de processamento sem que nenhuma engine o "
+        "executasse, então foi encerrado com falha. Envie o arquivo novamente; se "
+        "acontecer de novo, avise o administrador.",
+        ["retry"],
+    ),
+    "JOB_PENDING_ORPHANED": (
+        "O job ficou na fila por mais de {limit} sem nada que o executasse (a tarefa de "
+        "processamento se perdeu), então foi encerrado com falha. Envie o arquivo novamente.",
+        ["retry"],
+    ),
     "RETRY_NOT_QUEUED": (
         "A nova tentativa automática não pôde ser agendada (fila indisponível), então "
         "o processamento foi encerrado com falha. Envie o arquivo novamente.",

@@ -21,17 +21,17 @@ const ALL = [...Object.keys(ADMIN_SECTION_PERMISSIONS)];
 assert.deepEqual(sections(null), []);
 assert.deepEqual(sections(viewer([], true)), ALL);
 
-// platform_operator: Routing and Status, nothing else (GPUs stays admin only).
+// platform_operator: Routing, Status and Execuções, nothing else (GPUs stays admin only).
 assert.deepEqual(
   sections(viewer(["platform.stats.read", "platform.routing.read", "platform.jobs.read"])),
-  ["/admin/routing", "/admin/status"],
+  ["/admin/routing", "/admin/status", "/admin/executions"],
 );
 // platform_admin by binding: every section that is not admin only, Usuários included.
 assert.equal(canOpenAdminSection(viewer(["platform.users.read"]), "/admin/users"), true);
 // platform_auditor: the bindings list (Acesso) and the read-only platform views.
 assert.deepEqual(
   sections(viewer(["platform.routing.read", "iam.bindings.read", "platform.audit.read"])),
-  ["/admin/access", "/admin/routing", "/admin/status"],
+  ["/admin/access", "/admin/routing", "/admin/status", "/admin/executions"],
 );
 // Acesso serves both binding families (spec 0018 CA11): either authority opens it.
 assert.equal(canOpenAdminSection(viewer(["access.grants.manage"]), "/admin/access"), true);

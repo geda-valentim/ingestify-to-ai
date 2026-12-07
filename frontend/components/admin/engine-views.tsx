@@ -3,8 +3,8 @@
 import { AlertTriangle, CheckCircle2, Cloud, KeyRound, Server, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Engine, Feature, FeatureCapacity } from "@/types/compute";
+import { CliDisclosure } from "@/components/admin/engine-actions";
 import {
-  CommandHint,
   DeployStateBadge,
   ENGINES_CLI,
   ENGINES_CLI_REMOTE,
@@ -13,7 +13,7 @@ import {
   Pill,
   StatusBadge,
   featureTitle,
-  formatAgo,
+  formatAgoPt,
   formatUsd,
 } from "@/components/admin/compute-ui";
 
@@ -27,7 +27,7 @@ export function EngineIcon({ engine, className }: { engine: Pick<Engine, "adapte
 }
 
 export function adapterLabel(adapter: string) {
-  if (adapter === "local") return "This server";
+  if (adapter === "local") return "Este servidor";
   if (adapter === "modal") return "Modal";
   return adapter;
 }
@@ -57,17 +57,22 @@ export function setCapacityCommand(engine: Engine, feature: Feature, cap?: Featu
   return parts.join(" ");
 }
 
-/** One feature's binding on an engine: device, capacity vs in flight, replicas or deploy. */
+/**
+ * One feature's binding on an engine: device, capacity vs in flight, replicas or deploy.
+ * `showCommands` adds the CLI behind a closed disclosure; `actions` is the edit control.
+ */
 export function FeatureCapacityRow({
   engine,
   feature,
   cap,
   showCommands = false,
+  actions,
 }: {
   engine: Engine;
   feature: Feature;
   cap: FeatureCapacity;
   showCommands?: boolean;
+  actions?: React.ReactNode;
 }) {
   const local = isLocal(engine);
   const configured = cap.workers_configured ?? cap.binding.workers;
@@ -80,9 +85,9 @@ export function FeatureCapacityRow({
         <div className="min-w-0">
           <p className="font-medium text-sm">{featureTitle(feature)}</p>
           <p className="text-xs text-muted-foreground">
-            {bindingDevice(engine, cap)} · {cap.binding.workers} {local ? "replica" : "container"}
-            {cap.binding.workers === 1 ? "" : "s"} × {cap.binding.executions_per_worker} at a time
-            {cap.binding.vram_override_gb ? ` · ${cap.binding.vram_override_gb} GB each (override)` : ""}
+            {bindingDevice(engine, cap)} · {cap.binding.workers} {local ? "réplica" : "container"}
+            {cap.binding.workers === 1 ? "" : "s"} × {cap.binding.executions_per_worker} por vez
+            {cap.binding.vram_override_gb ? ` · ${cap.binding.vram_override_gb} GB cada (override)` : ""}
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -90,22 +95,23 @@ export function FeatureCapacityRow({
             <Pill
               tone={alive === 0 && configured > 0 ? "bad" : short ? "warn" : "ok"}
               icon={short ? AlertTriangle : CheckCircle2}
-              title="Replicas declared on the engine vs worker heartbeats seen in the last minutes"
+              title="Réplicas declaradas no motor × heartbeats de workers vistos nos últimos minutos"
             >
-              configured {configured}, alive {alive}
+              configuradas {configured}, vivas {alive}
             </Pill>
           )}
           <DeployStateBadge state={cap.deploy_state} />
         </div>
       </div>
       <Meter
-        label="In flight / capacity"
+        label="Em andamento / capacidade"
         value={cap.in_flight}
         max={cap.capacity}
-        valueText={`${cap.in_flight} of ${cap.capacity}`}
+        valueText={`${cap.in_flight} de ${cap.capacity}`}
       />
+      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
       {showCommands && (
-        <CommandHint
+        <CliDisclosure
           commands={
             local
               ? [setCapacityCommand(engine, feature, cap), ...(cap.scale_hint ? [cap.scale_hint] : [])]
@@ -116,20 +122,20 @@ export function FeatureCapacityRow({
           }
           note={
             local
-              ? "The first line records the capacity (validated against VRAM); the second starts that many replicas."
-              : "A capacity change takes effect only after the deploy; until then the binding takes no new work."
+              ? "A primeira linha grava a capacidade (validada contra a VRAM); a segunda sobe essas réplicas."
+              : "Uma mudança de capacidade só vale depois do deploy; até lá o binding não recebe trabalho novo."
           }
         />
       )}
       {!showCommands && short && cap.scale_hint && (
         <p className="text-xs text-amber-700 dark:text-amber-400">
-          Fewer replicas alive than configured. Start them with <code className="font-mono">{cap.scale_hint}</code>
+          Menos réplicas vivas que configuradas. Suba-as com <code className="font-mono">{cap.scale_hint}</code>
         </p>
       )}
       {!showCommands && cap.deploy_state === "needs_redeploy" && (
         <p className="text-xs text-amber-700 dark:text-amber-400">
-          The binding changed since the last deploy; it takes no new work until{" "}
-          <code className="font-mono">engines.py modal-deploy --engine {engine.slug}</code> runs.
+          O binding mudou desde o último deploy; não recebe trabalho novo até{" "}
+          <code className="font-mono">engines.py modal-deploy --engine {engine.slug}</code> rodar.
         </p>
       )}
     </div>
@@ -139,13 +145,13 @@ export function FeatureCapacityRow({
 export function BudgetSummary({ engine, compact = false }: { engine: Engine; compact?: boolean }) {
   const b = engine.budget;
   if (isLocal(engine)) {
-    return <p className="text-sm text-muted-foreground">No cost: runs on this server.</p>;
+    return <p className="text-sm text-muted-foreground">Sem custo: roda neste servidor.</p>;
   }
   if (b.limit_usd === null) {
     return (
       <p className="text-sm flex items-center gap-1.5 text-amber-700 dark:text-amber-400">
         <Wallet className="h-4 w-4" aria-hidden />
-        No budget set: the engine cannot be activated without one.
+        Sem orçamento: o motor não pode ser ativado sem um.
       </p>
     );
   }
@@ -154,16 +160,16 @@ export function BudgetSummary({ engine, compact = false }: { engine: Engine; com
       <p className="flex items-center gap-1.5">
         <Wallet className="h-4 w-4 text-muted-foreground" aria-hidden />
         <span>
-          Limit <span className="font-medium">{formatUsd(b.limit_usd)}</span> per period
+          Limite <span className="font-medium">{formatUsd(b.limit_usd)}</span> por período
         </span>
       </p>
       {!compact && (
         <p className="text-xs text-muted-foreground">
-          Warn at {b.soft_pct ?? "—"} % · keep {formatUsd(b.min_remaining_usd)} in reserve · period starts on day{" "}
+          Alerta em {b.soft_pct ?? "—"} % · reserva de {formatUsd(b.min_remaining_usd)} · período começa no dia{" "}
           {b.period_anchor_day ?? 1} ({b.period_tz ?? "UTC"})
         </p>
       )}
-      <p className="text-xs text-muted-foreground">Spend so far is not exposed by the API yet.</p>
+      <p className="text-xs text-muted-foreground">A API ainda não expõe o gasto acumulado do período.</p>
     </div>
   );
 }
@@ -175,7 +181,7 @@ export function CredentialsSummary({ engine }: { engine: Engine }) {
     return (
       <p className="text-sm flex items-center gap-1.5 text-amber-700 dark:text-amber-400">
         <KeyRound className="h-4 w-4" aria-hidden />
-        No credentials stored
+        Nenhuma credencial guardada
       </p>
     );
   }
@@ -186,22 +192,31 @@ export function CredentialsSummary({ engine }: { engine: Engine }) {
         <span key={name}>
           <span className="text-muted-foreground">{name}</span>{" "}
           <span className="font-medium">
-            {state.is_set ? (state.hint ? `set (…${state.hint})` : "set") : "not set"}
+            {state.is_set ? (state.hint ? `definida (…${state.hint})` : "definida") : "não definida"}
           </span>
         </span>
       ))}
       {engine.credentials_updated_at && (
-        <span className="text-xs text-muted-foreground">changed {formatAgo(engine.credentials_updated_at)}</span>
+        <span className="text-xs text-muted-foreground">alteradas {formatAgoPt(engine.credentials_updated_at)}</span>
       )}
     </div>
   );
 }
 
+/** Status and health badges, with the health reason in plain text beside them (not only a tooltip). */
 export function EngineBadges({ engine }: { engine: Engine }) {
   return (
-    <div className="flex flex-wrap gap-1.5">
-      <StatusBadge status={engine.status} />
-      <HealthBadge health={engine.health} reason={engine.health_reason} />
+    <div className="flex min-w-0 flex-col gap-1 sm:items-end">
+      <div className="flex flex-wrap gap-1.5">
+        <StatusBadge status={engine.status} />
+        <HealthBadge health={engine.health} reason={engine.health_reason} />
+      </div>
+      {engine.health_reason && (
+        <p className="max-w-sm break-words text-xs text-muted-foreground sm:text-right">
+          <span className="font-medium text-foreground">Motivo da saúde: </span>
+          {engine.health_reason}
+        </p>
+      )}
     </div>
   );
 }

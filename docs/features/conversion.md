@@ -554,7 +554,7 @@ Variáveis lidas por [backend/shared/config.py](../../backend/shared/config.py):
 | `CONVERSION_ASSET_MAX_TOTAL_MB` | `200` | Máximo de bytes PNG por job. |
 | `ASSET_RETENTION_SECONDS` | `3600` | Com `purge_source=true`, quanto tempo as imagens ficam depois do fim do job. |
 | `DEVICE` | `auto` | Dispositivo do Docling (e de Whisper/Florence-2). |
-| `DOCLING_USE_V2_BACKEND` | `true` | **Sem efeito**: declarado mas não lido por nenhum código. O conversor sempre tenta `DoclingParseDocumentBackend` e depois `DoclingParseV2DocumentBackend`. |
+| `DOCLING_USE_V2_BACKEND` | `true` | **Sem efeito**: declarado mas não lido por nenhum código. O conversor sempre fixa o backend docling-parse: `ThreadedDoclingParseDocumentBackend` (docling ≥ 2.9x) ou, num docling antigo, `DoclingParseDocumentBackend` e depois `DoclingParseV2DocumentBackend`. |
 | `CELERY_TASK_DEFAULT_QUEUE` | `ingestify` | Fila das tasks de documento. |
 
 ## Limites e lacunas conhecidas

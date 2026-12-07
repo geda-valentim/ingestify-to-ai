@@ -132,7 +132,7 @@ _ADDED_COLUMNS = {
     },
     "engine_feature_state": {
         "workers_seen_at": "DATETIME(6) NULL",  # alembic 5d2e8f1a6c47 (spec 0003, slice 3b)
-        # alembic a8e20028c9f5: per-feature health of a remote engine (vision-remote)
+        # alembic b2e20029d0a6: per-feature health of a remote engine (vision-remote)
         "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
         "unhealthy_until": "DATETIME(6) NULL",
         "unhealthy_reason": "VARCHAR(1000) NULL",
@@ -144,6 +144,13 @@ _ADDED_COLUMNS = {
     "image_analysis_submissions": {
         "attempt": "INTEGER NOT NULL DEFAULT 1",  # alembic a7d30021c5e9 (attempt per Idempotency-Key)
     },
+    # alembic a1e20028c9f5: stuck-job prevention
+    "job_dispatches": {
+        "blocked_at": "DATETIME(6) NULL",  # when the item reserved blocked_engine_id (safety net)
+    },
+    "feature_routes": {
+        "max_wait_seconds": "INTEGER NULL",  # longest wait in the backlog; NULL = 6 h
+    },
 }
 
 # Unique indexes on _ADDED_COLUMNS, created separately: SQLite cannot ADD COLUMN ... UNIQUE.
@@ -151,6 +158,13 @@ _ADDED_UNIQUE_INDEXES = {
     "uq_users_root_slot": ("users", "root_slot"),  # at most one root user (spec 0019)
     # one row per page of a split PDF (alembic b8f20022e1c4)
     "uq_pages_job_page": ("pages", "job_id, page_number"),
+}
+
+# Plain indexes added to existing tables after they were first created (create_all
+# only builds them with a new table). Production never runs alembic: boot adds them.
+_ADDED_INDEXES = {
+    # admin execution stats by period and feature (alembic a8e20028c9f5)
+    "ix_usage_created_feature": ("engine_usage", "created_at, feature"),
 }
 
 
@@ -206,3 +220,11 @@ def _add_missing_columns(bind=None) -> None:
                                    "`alembic upgrade head` to add uq_pages_job_page")
                     continue
                 conn.execute(text(f"CREATE UNIQUE INDEX {name} ON {table} ({column})"))
+    for name, (table, columns) in _ADDED_INDEXES.items():
+        if table not in existing_tables or name in {i["name"] for i in inspector.get_indexes(table)}:
+            continue
+        try:
+            with bind.begin() as conn:
+                conn.execute(text(f"CREATE INDEX {name} ON {table} ({columns})"))
+        except Exception as e:  # a speed-up only: another process may have just created it
+            logger.warning(f"Could not create index {name} on {table}: {e}")
