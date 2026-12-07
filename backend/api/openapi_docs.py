@@ -89,7 +89,10 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # their workers fed with a per-feature queue-ahead).
 # 1.19.0: minor (document_conversion becomes remote-routable: PDF pages overflow to the Modal
 # app ingestify-docling at min_backlog; per-feature pricing specs; worker-remote 24 threads / 4g).
-API_VERSION = "1.19.0"
+# 1.20.0: minor (standalone faces becomes remote-routable: overflow to the CPU-only Modal app
+# ingestify-faces; routing admin accepts the faces feature; engine-control test checks the
+# requested feature's app).
+API_VERSION = "1.20.0"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
