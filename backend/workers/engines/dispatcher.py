@@ -29,6 +29,8 @@ fallback rows included) - never heartbeats. Heartbeats only decide health.
 """
 
 import logging
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -114,14 +116,35 @@ def _session(session_factory) -> Session:
     return SessionLocal()
 
 
-def _default_alive(feature: str) -> Optional[int]:
-    """Live local workers of a feature (heartbeats); None when Redis cannot tell"""
+# Heartbeats are written every 10 s and only decide health (180 s threshold): a tick
+# reuses a count up to this old instead of scanning Redis again. The scan runs inside
+# the leader's tick, before any placement, so its cost delays every routed item.
+ALIVE_CACHE_SECONDS = 5.0
+_alive_cache: Dict[str, Tuple[float, int]] = {}
+_alive_lock = threading.Lock()
+
+
+def reset_alive_cache() -> None:
+    with _alive_lock:
+        _alive_cache.clear()
+
+
+def _default_alive(feature: str, clock=time.monotonic) -> Optional[int]:
+    """Live local workers of a feature (heartbeats, cached 5 s); None when Redis cannot tell"""
+    now = clock()
+    with _alive_lock:
+        hit = _alive_cache.get(feature)
+        if hit and hit[0] > now:
+            return hit[1]
     try:
         from shared.engines.liveness import alive
         from shared.redis_client import get_redis_client
-        return len(alive(feature, get_redis_client().client))
+        count = len(alive(feature, get_redis_client().client))
     except Exception:
-        return None
+        return None  # never cached: the next tick asks again
+    with _alive_lock:
+        _alive_cache[feature] = (now + ALIVE_CACHE_SECONDS, count)
+    return count
 
 
 def _lead(db: Session, holder: str, kind: str, now: datetime) -> Optional[int]:
