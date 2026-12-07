@@ -9,6 +9,7 @@ from shared.engine_control.models import ControlResource
 from shared.engine_control.contracts import utc_deadline
 from shared.engines.capacity import Binding
 from workers.engine_control import common
+from workers.engines.modal_apps.apps import APPS, app_for
 
 
 def pool_count(stats):
@@ -29,25 +30,25 @@ class ModalControlAdapter:
         identity = (engine.config or {}).get("control_identity")
         environment = (engine.config or {}).get("modal_environment") or "main"
         # test/reconcile before identity qualification have no deployment side effect.
-        return [f"modal:{identity or engine.id}:{environment}:ingestify-whisper"]
+        # A feature with no Modal app (refused later by validate) keeps the Whisper key it always had
+        app = APPS.get(feature, APPS["transcription"])
+        return [f"modal:{identity or engine.id}:{environment}:{app.app_name}"]
 
     def validate(self, engine, feature, p, db):
         p = common.validate(engine, feature, p, db)
-        if (engine.config or {}).get("whisperx_manifest"):
+        # The WhisperX manifest belongs to transcription; it never enters another app's deploy
+        if feature == "transcription" and (engine.config or {}).get("whisperx_manifest"):
             raise ValueError("WHISPERX_CONTROL_PROFILE_NOT_QUALIFIED")
         if p["provider_settings"]:
             raise ValueError("Unknown Modal provider settings")
         if not (engine.config or {}).get("control_identity"):
             raise ValueError("TEST_CONNECTION_FIRST")
-        from shared.engines.pricing import modal_decorator
+        from shared.engines.pricing import control_config, modal_decorator
 
         modal_decorator(
-            dict(
-                engine.config or {},
-                control_fingerprint_version=2,
-                control_memory_mb=p.get("memory_mb"),
-            ),
+            control_config(engine.config or {}, feature, p.get("memory_mb")),
             Binding(**p["binding"]),
+            feature,
         )
         return p
 
@@ -73,7 +74,7 @@ class ModalControlAdapter:
                     p["desired_replicas"] if req.type in ("warmup", "start") else 0,
                 )
                 required = (
-                    rate_usd_per_s(engine.config or {}, Binding(**p["binding"]))
+                    rate_usd_per_s(engine.config or {}, Binding(**p["binding"]), req.feature)
                     * Decimal(str(seconds))
                     * minimum
                     * Decimal("1.2")
@@ -89,24 +90,31 @@ class ModalControlAdapter:
             ).get(req.feature, {}).get("control_protocol"):
                 raise ValueError("CONTROL_REDEPLOY_REQUIRED")
             if req.type in ("deploy", "apply_profile", "restart"):
+                from shared.engines.pricing import control_config
                 from workers.engines.modal_apps.files import lock_is_hashed
 
-                if not lock_is_hashed():
+                # The feature's own app and lock: a vision deploy never reads Whisper's
+                if not lock_is_hashed(app_for(req.feature).lock_file):
                     raise ValueError("HASHED_MODEL_LOCK_REQUIRED")
                 from workers.engines.modal_apps.fingerprint import deploy_spec
 
-                config = dict(engine.config or {})
-                config["control_fingerprint_version"] = 2
-                config["control_memory_mb"] = p.get("memory_mb")
+                config = control_config(engine.config or {}, req.feature, p.get("memory_mb"))
                 base["artifact_fingerprint"] = deploy_spec(
                     req.feature, config, Binding(**p["binding"])
                 )["fingerprint"]
         return base
 
-    def _adapter(self, engine):
+    def _adapter(self, engine, feature="transcription"):
         from workers.engines import remote
 
-        return remote.adapter_factory(engine, remote.open_credentials(engine))
+        return remote.for_feature(
+            remote.adapter_factory(engine, remote.open_credentials(engine)), feature
+        )
+
+    @staticmethod
+    def _method(obj, feature):
+        """The deployed class method whose pool the autoscaler stats describe"""
+        return getattr(obj, app_for(feature).method)
 
     def apply(self, plan, ctx):
         from shared.models import Engine
@@ -157,7 +165,13 @@ class ModalControlAdapter:
                 human=True,
             )
         p = plan["profile"]
-        adapter = self._adapter(engine)
+        app_name = app_for(plan["feature"]).app_name
+        # The pool this operation scales: overrides of the engine's other app stay untouched
+        pool = {
+            "feature": plan["feature"],
+            "keys": self.resource_keys(engine, plan["feature"], p),
+        }
+        adapter = self._adapter(engine, plan["feature"])
         if action in ("deploy", "apply_profile", "restart", "start"):
             ctx.event("deploying", "Build e deploy do artifact aprovado", effect=True)
             # Deploy from the frozen desired binding, never mutate the scheduler config early.
@@ -175,7 +189,7 @@ class ModalControlAdapter:
             engine.deployments = dict(
                 engine.deployments or {}, **{plan["feature"]: entry}
             )
-            adapter = self._adapter(engine)
+            adapter = self._adapter(engine, plan["feature"])
         obj = adapter._runner()
         if not hasattr(obj, "update_autoscaler"):
             raise RuntimeError("SDK_AUTOSCALER_UNAVAILABLE")
@@ -214,7 +228,7 @@ class ModalControlAdapter:
                 # This override replaces any older one in the provider: one owner per pool.
                 maintenance.end_overrides(
                     db, engine.id, keep=ctx.op_id, reason="superseded",
-                    superseded_by=ctx.op_id,
+                    superseded_by=ctx.op_id, **pool,
                 )
                 db.commit()
         ctx.admit_effect("autoscaler")
@@ -229,7 +243,7 @@ class ModalControlAdapter:
             with ctx.Session() as db:
                 service.fenced(db, ctx.op_id, ctx.generation)
                 maintenance.end_overrides(
-                    db, engine.id, reason="superseded", superseded_by=ctx.op_id
+                    db, engine.id, reason="superseded", superseded_by=ctx.op_id, **pool
                 )
                 db.commit()
         ctx.handles(
@@ -265,7 +279,7 @@ class ModalControlAdapter:
         else:
             found = {}
         # Public Function stats apply to a class method's shared service pool.
-        stats = obj.transcribe.get_current_stats()
+        stats = self._method(obj, plan["feature"]).get_current_stats()
         count = pool_count(stats)
         if cold:
             ctx.event("cooling", "Aguardando liberação observada dos containers")
@@ -273,7 +287,9 @@ class ModalControlAdapter:
             while count and time.monotonic() < end:
                 ctx.check()
                 time.sleep(2)
-                count = pool_count(obj.transcribe.get_current_stats())
+                count = pool_count(
+                    self._method(obj, plan["feature"]).get_current_stats()
+                )
             if count:
                 raise RuntimeError("COOLDOWN_NOT_VERIFIED")
             if action == "drain_stop":
@@ -285,7 +301,7 @@ class ModalControlAdapter:
                             "modal",
                             "app",
                             "stop",
-                            "ingestify-whisper",
+                            app_name,
                             "--yes",
                         ],
                         env=adapter.subprocess_env(home),
@@ -303,7 +319,7 @@ class ModalControlAdapter:
                 # Verified cold: every override of this pool ended. Finished operations
                 # release their reservations; the provider report bounds what they cost.
                 maintenance.end_overrides(
-                    db, engine.id, reason=action, superseded_by=ctx.op_id
+                    db, engine.id, reason=action, superseded_by=ctx.op_id, **pool
                 )
                 db.commit()
         return {
@@ -318,11 +334,11 @@ class ModalControlAdapter:
         }
 
     def observe(self, engine, feature, profile, context):
-        adapter = self._adapter(engine)
+        adapter = self._adapter(engine, feature)
         obj = adapter._runner()
         meta = adapter.deployed_meta()
         return {
-            "replicas_alive": pool_count(obj.transcribe.get_current_stats()),
+            "replicas_alive": pool_count(self._method(obj, feature).get_current_stats()),
             "fingerprint": meta.get("fingerprint"),
             "ready_replicas": 0,
             "protocol": meta.get("protocol"),
@@ -349,6 +365,17 @@ class ModalControlAdapter:
     def cancel(self, operation, context):
         return {"cancel_requested": True, "requires_observation": True}
 
+    @staticmethod
+    def _operation_feature(op_id, session_factory):
+        """The feature whose app an operation scaled (its plan); Whisper for older plans"""
+        from shared.engine_control.models import EngineOperation, OperationPlan
+
+        with session_factory() as db:
+            op = db.get(EngineOperation, op_id)
+            plan = db.get(OperationPlan, op.plan_id) if op is not None else None
+            feature = ((plan.body or {}) if plan is not None else {}).get("feature")
+        return feature if feature in APPS else "transcription"
+
     def expire_maintenance(self, engine, op_id, session_factory, reason="expired"):
         """End a paid warm override.
 
@@ -373,7 +400,10 @@ class ModalControlAdapter:
         from shared.engine_control.models import EngineOperation, OperationPlan
         from shared.models import Engine
 
-        obj = self._adapter(engine)._runner()  # Resolved before any row lock is taken.
+        # The app the operation warmed (its plan's feature): a vision pool left at min > 0
+        # bills a GPU too. Resolved, like the runner, before any row lock is taken.
+        feature = self._operation_feature(op_id, session_factory)
+        obj = self._adapter(engine, feature)._runner()
         with session_factory() as db:
             # Lock order of the watchdog and finish/end_overrides: the operation, then its
             # resources. The Engine row is not taken here (enqueue locks it before these).
@@ -408,7 +438,7 @@ class ModalControlAdapter:
             )
             db.commit()  # Releases the row locks only after the provider call returned.
         try:
-            count = pool_count(obj.transcribe.get_current_stats())
+            count = pool_count(self._method(obj, feature).get_current_stats())
         except Exception:
             if stop:
                 raise RuntimeError("BUDGET_STOP_UNCONFIRMED") from None

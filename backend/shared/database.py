@@ -132,6 +132,10 @@ _ADDED_COLUMNS = {
     },
     "engine_feature_state": {
         "workers_seen_at": "DATETIME(6) NULL",  # alembic 5d2e8f1a6c47 (spec 0003, slice 3b)
+        # alembic b2e20029d0a6: per-feature health of a remote engine (vision-remote)
+        "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
+        "unhealthy_until": "DATETIME(6) NULL",
+        "unhealthy_reason": "VARCHAR(1000) NULL",
     },
     "users": {
         "root_slot": "SMALLINT NULL",  # alembic f1c90019d3e4 (spec 0019); unique index below

@@ -32,6 +32,7 @@ from workers.engine_control import runner, watchdog
 from workers.engine_control.modal import ModalControlAdapter
 
 KEY = "modal:ident:main:ingestify-whisper"
+VISION_KEY = "modal:ident:main:ingestify-vision"
 
 
 class FakeRunner:
@@ -77,7 +78,8 @@ def world(monkeypatch):
     monkeypatch.setattr(get_settings(), "engine_control_enabled", True)
     fake = FakeRunner()
     monkeypatch.setattr(
-        ModalControlAdapter, "_adapter", lambda self, engine: SimpleNamespace(_runner=lambda: fake)
+        ModalControlAdapter, "_adapter",
+        lambda self, engine, feature="transcription": SimpleNamespace(_runner=lambda: fake)
     )
     from workers.engines import modal_deploy
 
@@ -110,6 +112,7 @@ def world(monkeypatch):
             )
         )
         db.add(ControlResource(key=KEY, owner_engine_id="m1"))
+        db.add(ControlResource(key=VISION_KEY, owner_engine_id="m1"))
         db.commit()
     yield SimpleNamespace(Session=Session, fake=fake)
     db_engine.dispose()
@@ -137,26 +140,27 @@ def deadline(delta):
     return (datetime.now(timezone.utc) + delta).isoformat()
 
 
-def queue(world, kind, prof=None, reserved="0.50"):
+def queue(world, kind, prof=None, reserved="0.50", feature="transcription"):
     """An accepted paid operation, as `service.enqueue` leaves it."""
     prof = prof or profile()
     with world.Session() as db:
         e = db.get(Engine, "m1")
         revision = db.query(RuntimeProfile).filter_by(engine_id="m1").count() + 1
-        rp = RuntimeProfile(engine_id="m1", feature="transcription", revision=revision, profile=prof)
+        key = VISION_KEY if feature == "vision" else KEY
+        rp = RuntimeProfile(engine_id="m1", feature=feature, revision=revision, profile=prof)
         db.add(rp)
         db.flush()
         body = dict(
             adapter_type="modal",
             adapter_version=1,
             engine_id="m1",
-            feature="transcription",
+            feature=feature,
             type=kind,
             profile=prof,
             profile_revision=revision,
             drain=False,
             drain_timeout_seconds=60,
-            resources=[KEY],
+            resources=[key],
             max_usd=reserved,
             estimated_max_usd=reserved,
         )
@@ -186,13 +190,13 @@ def queue(world, kind, prof=None, reserved="0.50"):
             )
         )
         db.add(OperationOutbox(operation_id=op_id))
-        db.get(ControlResource, KEY).operation_id = op_id
+        db.get(ControlResource, key).operation_id = op_id
         db.commit()
     return op_id
 
 
-def execute(world, kind, prof=None, reserved="0.50"):
-    op_id = queue(world, kind, prof, reserved)
+def execute(world, kind, prof=None, reserved="0.50", feature="transcription"):
+    op_id = queue(world, kind, prof, reserved, feature)
     runner.run(op_id, world.Session)
     return op_id
 
@@ -467,16 +471,74 @@ def test_a_min_zero_policy_ends_an_older_warm_override(world):
         store.clear_credentials(db, e, version=e.version, actor_user_id=None, auth_method="cli")
 
 
+def test_a_policy_on_one_app_leaves_the_other_apps_warm_override_open(world):
+    """One engine, two Modal apps (Whisper and vision): each is its own pool. A vision
+    apply_profile replaces only the vision pool's policy in the provider, so the Whisper
+    warm override stays open, owned and reserved for the watchdog to expire."""
+    world.fake.run = world.fake.transcribe  # the vision app's method: same fake pool stats
+    warm = execute(world, "warmup", profile(warm_until=deadline(timedelta(hours=1))))
+    vision = execute(world, "apply_profile", feature="vision")
+    with world.Session() as db:
+        op = db.get(EngineOperation, vision)
+        assert op.state == "succeeded", (op.error, op.stage)
+        old = db.get(EngineOperation, warm)
+        assert old.handles["maintenance"]["cleanup_required"]
+        assert "superseded_by" not in old.handles["maintenance"]
+        assert old.reserved_usd > 0
+        assert db.get(ControlResource, KEY).maintenance_operation_id == warm
+    # The same policy on the Whisper app ends it.
+    whisper = execute(world, "apply_profile")
+    with world.Session() as db:
+        old = db.get(EngineOperation, warm)
+        assert not old.handles["maintenance"]["cleanup_required"]
+        assert old.handles["maintenance"]["superseded_by"] == whisper
+        assert db.get(ControlResource, KEY).maintenance_operation_id is None
+
+
+def test_budget_expiry_scales_down_the_app_the_operation_warmed(world, monkeypatch):
+    """A vision warm override ends on the vision app (its own adapter and pool stats),
+    never on Whisper's: a vision pool left at min > 0 bills a GPU."""
+    views, stats = [], []
+    fake = world.fake
+
+    def pool(name):
+        def get_current_stats():
+            stats.append(name)
+            return SimpleNamespace(num_total_runners=fake.alive)
+
+        return SimpleNamespace(get_current_stats=get_current_stats)
+
+    fake.run, fake.transcribe = pool("run"), pool("transcribe")
+    monkeypatch.setattr(
+        ModalControlAdapter, "_adapter",
+        lambda self, engine, feature="transcription": views.append(feature)
+        or SimpleNamespace(_runner=lambda: fake),
+    )
+    warm = execute(world, "warmup", profile(warm_until=deadline(timedelta(hours=1))), feature="vision")
+    views.clear(), stats.clear()
+    with world.Session() as db:
+        engine = db.get(Engine, "m1")
+        db.expunge(engine)
+    ModalControlAdapter().expire_maintenance(engine, warm, world.Session, reason="budget")
+    assert views == ["vision"] and stats == ["run"]
+    assert fake.autoscaler[-1] == {
+        "min_containers": 0, "max_containers": 0, "buffer_containers": 0, "scaledown_window": 2,
+    }
+    with world.Session() as db:
+        assert not db.get(EngineOperation, warm).handles["maintenance"]["cleanup_required"]
+        assert db.get(ControlResource, VISION_KEY).maintenance_operation_id is None
+
+
 def _race_the_expiry(world, monkeypatch, newer):
     """Run `newer` after the watchdog decided to expire, before its provider request."""
     resolve = ModalControlAdapter._adapter
     raced = []
 
-    def adapter(self, engine):
+    def adapter(self, engine, feature="transcription"):
         if not raced and world.fake.autoscaler[-1]["min_containers"]:
             raced.append(None)  # once: `newer` resolves the adapter too
             raced[0] = newer()  # the warm minimum is still the provider's last word
-        return resolve(self, engine)
+        return resolve(self, engine, feature)
 
     monkeypatch.setattr(ModalControlAdapter, "_adapter", adapter)
     return raced

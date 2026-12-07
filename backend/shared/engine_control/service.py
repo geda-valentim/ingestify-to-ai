@@ -871,8 +871,10 @@ def publish_applied(db, op_id, generation, observed):
                 features[plan.body["feature"]] = binding
             config["features"] = features
             if (op.handles or {}).get("deployment"):
-                config["control_fingerprint_version"] = 2
-                config["control_memory_mb"] = p.profile.get("memory_mb")
+                from shared.engines.pricing import control_config
+
+                # Transcription: the engine-wide control keys; vision: its own section
+                config = control_config(config, plan.body["feature"], p.profile.get("memory_mb"))
                 e.deployments = dict(
                     e.deployments or {},
                     **{plan.body["feature"]: op.handles["deployment"]},

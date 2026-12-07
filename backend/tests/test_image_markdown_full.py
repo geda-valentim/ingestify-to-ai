@@ -32,7 +32,7 @@ def world(memory, monkeypatch):
     monkeypatch.setattr(routes, "get_minio_client", lambda: storage)
     monkeypatch.setattr(image_full_tasks, "dispatch", lambda *args: None)
     from shared.face_analysis import manifest
-    monkeypatch.setattr(face_routes, "require_faces", lambda mode: {"models": manifest()["models"]})
+    monkeypatch.setattr(face_routes, "require_faces", lambda mode, lane="faces": {"models": manifest()["models"]})
     monkeypatch.setattr(faces, "FacePipeline", Pipeline)
     monkeypatch.setattr(image_routes.settings, "enable_image_description", True)
     app = FastAPI()

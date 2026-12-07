@@ -515,6 +515,25 @@ def cleanup_old_jobs():
 VISION_IMAGE_ORPHAN_MIN_AGE_SECONDS = 3600
 
 
+def _queued_vision_jobs() -> frozenset:
+    """
+    Jobs whose image a vision backlog item still needs: an item can wait longer than
+    the sweep's age (a route that holds, a paused engine, a spent budget). Unknown
+    (the database is down) keeps nothing back, as before the backlog existed.
+    """
+    from shared.engines.ledger import OPEN_DISPATCH
+    from shared.models import JobDispatch
+
+    try:
+        with SessionLocal() as db:
+            rows = db.query(JobDispatch.job_id).filter(JobDispatch.feature == "vision",
+                                                       JobDispatch.state.in_(OPEN_DISPATCH)).all()
+        return frozenset(job_id for (job_id,) in rows if job_id)
+    except Exception as e:
+        logger.warning(f"[MONITORING] Could not read the vision backlog: {type(e).__name__}")
+        return frozenset()
+
+
 def sweep_orphaned_vision_images() -> int:
     """
     Delete image handoff directories that nobody is coming back for.
@@ -540,7 +559,7 @@ def sweep_orphaned_vision_images() -> int:
         settings.vision_task_timeout_seconds * 4,
         VISION_IMAGE_ORPHAN_MIN_AGE_SECONDS,
     )
-    swept = sweep_image_handoffs(settings.temp_storage_path, max_age)
+    swept = sweep_image_handoffs(settings.temp_storage_path, max_age, keep=_queued_vision_jobs())
     if swept:
         logger.warning(
             f"[MONITORING] Swept {swept} orphaned vision image handoff(s) older than "

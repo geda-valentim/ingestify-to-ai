@@ -524,7 +524,7 @@ def test_a_route_needs_capacity_on_its_engines(world):
 
 
 def test_document_pages_and_vision_can_be_routed_on_local_engines_only(world, monkeypatch):
-    """Slice 8: every feature has a routed entry; remote steps stay transcription-only"""
+    """Slice 8: every feature has a routed entry; Docling takes local steps only (vision-remote F6 opened vision)"""
     from shared.models import Engine
     monkeypatch.setattr(admin, "_alive_by_feature", lambda: {})
     with world.Session() as db:
@@ -536,9 +536,9 @@ def test_document_pages_and_vision_can_be_routed_on_local_engines_only(world, mo
     assert put(world, feature="vision", steps=[{"engine_ids": ["local"]}])["state"] == "active"
     assert put(world, feature="document_conversion", steps=[{"engine_ids": ["local"]}])["state"] == "active"
 
-    world.add_remote("fake_1", config={"features": {"vision": {"gpu_type": "L4", "workers": 1}}})
+    world.add_remote("fake_1", config={"features": {"document_conversion": {"gpu_type": "L4", "workers": 1}}})
     with pytest.raises(HTTPException) as exc:
-        put(world, feature="vision", steps=[{"engine_ids": ["local"]}, {"engine_ids": ["fake_1"]}])
+        put(world, feature="document_conversion", steps=[{"engine_ids": ["local"]}, {"engine_ids": ["fake_1"]}])
     assert exc.value.status_code == 422 and "local engines only" in exc.value.detail["technical"]
 
 

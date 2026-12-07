@@ -218,7 +218,7 @@ def discard_image_handoff(temp_storage_path: Union[str, Path], job_id: str) -> b
 
 
 def sweep_image_handoffs(
-    temp_storage_path: Union[str, Path], max_age_seconds: float
+    temp_storage_path: Union[str, Path], max_age_seconds: float, keep=frozenset()
 ) -> int:
     """Remove handoff directories older than ``max_age_seconds``. Never raises.
 
@@ -230,7 +230,8 @@ def sweep_image_handoffs(
 
     ``max_age_seconds`` must be comfortably longer than a task can legitimately
     hold its image, or this would delete a file out from under a running
-    inference.
+    inference. ``keep`` names job ids whose image must stay whatever its age:
+    requests still waiting in the vision backlog.
 
     Returns:
         The number of directories removed.
@@ -249,7 +250,7 @@ def sweep_image_handoffs(
     cutoff = time.time() - max_age_seconds
     for entry in entries:
         try:
-            if not entry.is_dir() or entry.stat().st_mtime > cutoff:
+            if not entry.is_dir() or entry.name in keep or entry.stat().st_mtime > cutoff:
                 continue
             shutil.rmtree(entry)
             removed += 1

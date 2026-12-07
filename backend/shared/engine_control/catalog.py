@@ -1,11 +1,12 @@
 """Approved profiles use existing loaders, never browser supplied code or repos."""
 
 from shared.config import get_settings
+from shared.engines.features import default_vram_gb
 
 
 def profiles():
     s = get_settings()
-    from workers.engines.modal_apps import protocol
+    from workers.engines.modal_apps import protocol, vision_protocol
 
     builtins = [
         dict(
@@ -51,9 +52,28 @@ def profiles():
             backend=s.vision_provider,
             model=s.vision_model_id,
             revision=s.vision_model_revision,
-            footprint_gb=1.8 if s.vision_model_id.endswith("base") else 3.8,
+            # One source with the capacity check: base and base-ft 1.8 GB, large 3.8 GB
+            footprint_gb=default_vram_gb("vision", s.vision_model_id),
             device="cuda",
             approved=s.vision_provider == "florence2" and s.enable_image_description,
+        ),
+        dict(
+            # The Modal app runs exactly the pinned model of the local worker; approved
+            # only while the local worker is configured with that same model and commit
+            id="vision-modal",
+            title=f"{vision_protocol.MODEL_REPO} / Modal",
+            feature="vision",
+            adapters=["modal"],
+            backend="florence2",
+            model=vision_protocol.MODEL_REPO,
+            revision=vision_protocol.MODEL_REVISION,
+            compute_type=vision_protocol.COMPUTE_TYPE,
+            footprint_gb=default_vram_gb("vision", vision_protocol.MODEL_REPO),
+            device="cuda",
+            approved=s.vision_provider == "florence2"
+            and s.enable_image_description
+            and s.vision_model_id == vision_protocol.MODEL_REPO
+            and s.vision_model_revision == vision_protocol.MODEL_REVISION,
         ),
         dict(
             id="live-local",

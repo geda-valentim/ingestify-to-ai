@@ -99,7 +99,8 @@ def submit(request, http_request, image_bytes, filename, current_user, db, tags,
     face_models = []
     if standalone_faces or raw_options.get('profile') == 'image-full-v2':
         from api.face_routes import require_faces
-        face_models = require_faces(raw_options['mode'] if standalone_faces else 'expressions')['models']
+        face_models = require_faces(raw_options['mode'] if standalone_faces else 'expressions',
+                                    'faces' if standalone_faces else 'vision')['models']
         if not standalone_faces:
             from api.image_routes import _read_capabilities_heartbeat
             try:

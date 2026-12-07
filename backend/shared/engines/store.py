@@ -287,6 +287,8 @@ def reset_health(db: Session, engine: Engine, *, actor_user_id: Optional[str], a
     before_write(db, engine, actor=actor_user_id, auth_method=auth_method)
     before = {"health": engine.health, "health_reason": engine.health_reason}
     engine.health, engine.health_reason, engine.health_until, engine.consecutive_failures = "unknown", None, None, 0
+    from shared.engines import feature_health
+    feature_health.clear(db, engine.id)
     _bump(engine)
     audit(db, actor_user_id=actor_user_id, auth_method=auth_method, ip=ip, action="engine.reset_health",
           engine=engine, before=before, after={"health": "unknown"})
@@ -404,6 +406,8 @@ def set_credentials(db: Session, engine: Engine, fields: dict, *, public_key: st
     engine.config = config
     if engine.health == "unhealthy":
         engine.health, engine.health_reason, engine.health_until = "unknown", None, None
+    from shared.engines import feature_health
+    feature_health.clear(db, engine.id)
     _bump(engine)
     audit(db, actor_user_id=actor_user_id, auth_method=auth_method, ip=ip, action="engine.set_credentials",
           engine=engine, before=None, after={"credentials": "replaced", "key_id": kid})

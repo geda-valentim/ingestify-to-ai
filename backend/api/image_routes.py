@@ -19,6 +19,16 @@ enfileirar — e apenas *espera* o resultado com um prazo:
     ficaria atrás de conversões de PDF de vários minutos e daria 504 por
     motivos que não têm nada a ver com visão.
 
+## Com uma rota de visão: o backlog
+
+`/images/describe` e `/images/ocr` entram no backlog da rota `vision`
+(`job_dispatches`, subject_type `job`), como `/transcribe`: o dispatcher coloca
+cada pedido num engine pela rota, com as checagens de orçamento, e o worker de
+visão local reivindica a reserva. A rota espera pelo job (status e resultado no
+Redis) em vez do `AsyncResult`, com o mesmo prazo e o mesmo 504. Sem rota, nada
+muda. `wait=false` devolve 202 com o `job_id` na hora. `/images/analyze` continua
+colocado na hora (`place_now`).
+
 ## O 504 não perde trabalho
 
 Antes de despachar, a rota cria um job de verdade (Redis + MySQL, dono
@@ -75,6 +85,7 @@ from shared.schemas import (
     VISION_CAPTION_TASKS,
     IMAGE_OUTPUT_FORMAT_DESCRIPTION,
     IMAGE_OUTPUT_FORMAT_IDEMPOTENCY,
+    IMAGE_WAIT_DESCRIPTION,
     ImageDescribeRequest,
     ImageDescribeResponse,
     ImageOutputFormat,
@@ -320,6 +331,80 @@ def _place_vision(job_id: str, current_user: User) -> "engine_dispatch.Placement
         return engine_dispatch.Placement("today")
 
 
+def _engine_celery():
+    """The Celery app routed work is published with (by task name, see shared/engines/dispatch.py)"""
+    from workers.celery_app import celery_app
+    return celery_app
+
+
+def _submit_vision(kind: str, kwargs: Dict[str, Any], current_user: User, media_bytes: int):
+    """
+    Hand a describe/OCR request to the vision route's backlog (spec 0003, 4.3).
+
+    Returns (outcome, async_result). Without an active vision route submit() calls
+    today(): the exact dispatch the route always made, whose `AsyncResult` the
+    request waits on. With one the item joins `job_dispatches` (or, dispatcher
+    down, goes straight to the local workers with a reservation); the dispatcher
+    places it with its budget checks, and the request waits on the job instead.
+    """
+    sent: Dict[str, Any] = {}
+
+    def today():
+        sent["result"] = _dispatch_vision_task(kind, **kwargs)
+
+    payload = engine_dispatch.vision_payload(
+        job_id=kwargs["job_id"], operation=kind, image_path=kwargs["image_path"], task=kwargs.get("task"),
+        today_queue=settings.vision_queue)
+    outcome = engine_dispatch.submit(
+        feature="vision", job_id=kwargs["job_id"], user_id=current_user.id,
+        remote_use=lambda: can_use_remote(current_user, session_factory=SessionLocal),
+        payload=payload, today=today, celery=_engine_celery(), media_bytes=media_bytes,
+        session_factory=SessionLocal,
+    )
+    return outcome, sent.get("result")
+
+
+def _job_outcome(job_id: str) -> Optional[Any]:
+    """
+    A backlog item's answer, read from the job (Redis only: the wait must not hold a
+    database connection). None while it is not settled, or when the cache cannot
+    tell: the caller keeps waiting and ends in the usual 504 with `job_id`.
+
+    The task writes the result before it marks the job completed, and a typed
+    failure's `error_code`/`http_status` into the failed status, so both read here
+    exactly as the task's return value reads on the direct path. A failure
+    without a code (a crash, the backlog giving up) is a 500, like a task that raised.
+    """
+    try:
+        redis_client = get_redis_client()
+        status = redis_client.get_job_status(job_id) or {}
+        state = status.get("status")
+        if state == "completed":
+            result = redis_client.get_job_result(job_id)
+            return result if isinstance(result, dict) else None
+    except Exception as e:
+        logger.warning(f"Could not read vision job {job_id} from Redis: {type(e).__name__}")
+        return None
+    if state in ("failed", "cancelled"):
+        if status.get("error_code"):
+            return {"ok": False, "error_code": status["error_code"],
+                    "http_status": status.get("http_status") or 500, "detail": status.get("error")}
+        return RuntimeError(status.get("error") or state)
+    return None
+
+
+async def _wait_for_job(job_id: str, timeout_seconds: float) -> Optional[Any]:
+    """`_wait_for_result` for a request that went through the backlog: same budget, same polling"""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        outcome = _job_outcome(job_id)
+        if outcome is not None:
+            return outcome
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+
+
 def _read_capabilities_heartbeat() -> Optional[Dict[str, Any]]:
     """
     Lê o último heartbeat do worker de visão. Nunca enfileira nada.
@@ -333,7 +418,15 @@ def _read_capabilities_heartbeat() -> Optional[Dict[str, Any]]:
     Devolve `None` para "nenhum worker de visão" — sem distinguir "nunca
     existiu" de "morreu": nenhum dos dois é evidência de que a visão funciona.
     """
-    payload = get_redis_client().get_vision_heartbeat()
+    return _fresh(get_redis_client().get_vision_heartbeat())
+
+
+def _read_faces_heartbeat() -> Optional[Dict[str, Any]]:
+    """The latest faces worker (FACES_QUEUE) heartbeat, under the same age rule."""
+    return _fresh(get_redis_client().get_faces_heartbeat())
+
+
+def _fresh(payload) -> Optional[Dict[str, Any]]:
     if not isinstance(payload, dict):
         return None
 
@@ -655,10 +748,14 @@ async def _run_vision(
     elif kind == "analyze":
         kwargs["options"] = options
 
-    # Com uma rota de visão (spec 0003, fatia 8) a requisição é colocada aqui mesmo,
-    # sem backlog: uma vaga livre vira uma reserva que o worker reivindica; sem vaga
-    # e com passo local, segue a fila de visão como hoje; sem nada que a aceite
-    # agora, 503 com Retry-After. Sem rota, nada disto é consultado.
+    if kind in ("describe", "ocr"):
+        return await _run_backlogged(kind, kwargs, job_id, image_bytes, mime, checksum, safe_name,
+                                     current_user, db, db_job, location, wait)
+
+    # /images/analyze: with a vision route (spec 0003, slice 8) the request is placed
+    # right here, without a backlog: a free slot becomes a reservation the worker
+    # claims; no slot and a local step, the vision queue as today; nothing that takes
+    # it now, 503 with Retry-After. Without a route none of this is consulted.
     placement = _place_vision(job_id, current_user)
     if placement.outcome == "unavailable":
         _discard_image(job_id)
@@ -695,6 +792,46 @@ async def _run_vision(
         _mark_job_failed(job_id, db, db_job, str(e))
         raise _error(503, "CELERY_UNAVAILABLE", job_id, key="VISION_ENQUEUE_FAILED", error=e)
 
+    return await _answer(kind, job_id, image_bytes, mime, checksum, safe_name, db, db_job, location, wait,
+                         lambda: _wait_for_result(async_result, settings.vision_request_timeout_seconds))
+
+
+async def _run_backlogged(kind, kwargs, job_id, image_bytes, mime, checksum, safe_name, current_user, db,
+                          db_job, location, wait) -> Dict[str, Any]:
+    """
+    describe/OCR: through the vision route's backlog when there is one, the vision
+    queue as today when there is none. No 503 here: nothing is refused at the door,
+    the item waits for an engine (and the route's on_no_engine decides how long).
+    """
+    try:
+        outcome, async_result = _submit_vision(kind, kwargs, current_user, len(image_bytes))
+    except ImportError as e:
+        logger.error(f"Vision tasks not available: {e}")
+        _discard_image(job_id)
+        _mark_job_failed(job_id, db, db_job, render("CELERY_UNAVAILABLE", lang="en"))  # stored job error: English
+        raise _error(503, "CELERY_UNAVAILABLE", job_id, key="VISION_TASKS_UNAVAILABLE")
+    except Exception as e:
+        # The broker or the backlog could not take it (submit undid its own rows)
+        logger.error(f"Error enqueueing vision job {job_id}: {e}", exc_info=True)
+        _discard_image(job_id)
+        _mark_job_failed(job_id, db, db_job, str(e))
+        raise _error(503, "CELERY_UNAVAILABLE", job_id, key="VISION_ENQUEUE_FAILED", error=e)
+
+    if async_result is not None:
+        def wait_for():
+            return _wait_for_result(async_result, settings.vision_request_timeout_seconds)
+    else:
+        logger.info(f"Vision {kind} job {job_id} handed to the vision route ({outcome})")
+
+        def wait_for():
+            return _wait_for_job(job_id, settings.vision_request_timeout_seconds)
+    return await _answer(kind, job_id, image_bytes, mime, checksum, safe_name, db, db_job, location, wait,
+                         wait_for)
+
+
+async def _answer(kind, job_id, image_bytes, mime, checksum, safe_name, db, db_job, location, wait,
+                  wait_for) -> Dict[str, Any]:
+    """wait=false: the job, at once. wait=true: the result, or 504 with the job to poll"""
     if not wait:
         return {"job_id": job_id, "status": "queued",
                 "created_at": db_job.created_at if db_job else datetime.utcnow(),
@@ -711,7 +848,7 @@ async def _run_vision(
     folder_info = location.folder_info() if location else None
     db.commit()
 
-    result = await _wait_for_result(async_result, settings.vision_request_timeout_seconds)
+    result = await wait_for()
 
     if result is None:
         # A task NÃO é revogada: `vision_task_timeout_seconds` é o dobro deste
@@ -762,7 +899,15 @@ def _rendered(response, operation: str, filename: Optional[str], output_format: 
         response.model_dump(mode="json"), operation=operation, job_id=response.job_id, filename=filename))
 
 
-def _describe_response(common: Dict[str, Any], requested_task: str, output_format: str = "json"):
+def _queued(common: Dict[str, Any]) -> JSONResponse:
+    """wait=false: 202 with the job (JSON whatever output_format; the format is the result's)"""
+    return JSONResponse(status_code=202, content=JobCreatedResponse(**common).model_dump(mode="json"))
+
+
+def _describe_response(common: Dict[str, Any], requested_task: str, output_format: str = "json",
+                       wait: bool = True):
+    if not wait:
+        return _queued(common)
     payload = common.pop("_payload")
     filename = common.pop("_filename", None)
     response = ImageDescribeResponse(
@@ -773,7 +918,9 @@ def _describe_response(common: Dict[str, Any], requested_task: str, output_forma
     return _rendered(response, "describe", filename, output_format)
 
 
-def _ocr_response(common: Dict[str, Any], output_format: str = "json"):
+def _ocr_response(common: Dict[str, Any], output_format: str = "json", wait: bool = True):
+    if not wait:
+        return _queued(common)
     payload = common.pop("_payload")
     filename = common.pop("_filename", None)
     lines = [OcrLine(**line) for line in payload.get("lines", [])]
@@ -787,7 +934,7 @@ def _ocr_response(common: Dict[str, Any], output_format: str = "json"):
 @router.post(
     "/describe",
     response_model=ImageDescribeResponse,
-    responses=markdown_responses("A descrição"),
+    responses={**markdown_responses("A descrição"), 202: {"model": JobCreatedResponse}},
     summary="Descrever imagem (JSON base64)",
 )
 async def describe_image(
@@ -817,10 +964,11 @@ async def describe_image(
     dimensões, modelo, tarefa, job). O formato fica gravado no job e é o padrão
     de `GET /jobs/{job_id}/result`.
 
-    ## Timeout
+    ## Timeout e `wait`
     Se a inferência passar de `VISION_REQUEST_TIMEOUT_SECONDS`, a resposta é
     504 com `job_id`/`poll_url`: a task continua e o resultado sai em
-    `/jobs/{job_id}/result`.
+    `/jobs/{job_id}/result`. Com `wait=false` a resposta é 202 com `job_id` na
+    hora (sempre JSON), e o resultado sai pelo mesmo polling.
     """
     _require_vision_enabled()
 
@@ -839,13 +987,14 @@ async def describe_image(
         path=http_request.url.path,
         purge_source=request.purge_source,
         output_format=request.output_format,
+        wait=request.wait,
     )
-    return _describe_response(common, request.task, request.output_format)
+    return _describe_response(common, request.task, request.output_format, request.wait)
 
 
 def _analyze_response(common: Dict[str, Any], wait: bool, output_format: str = "json"):
     if not wait:
-        return JSONResponse(status_code=202, content=JobCreatedResponse(**common).model_dump(mode="json"))
+        return _queued(common)
     payload = common.pop("_payload")
     filename = common.pop("_filename", None)
     response = ImageAnalyzeResponse(task=payload["task"], text=payload["text"],
@@ -974,7 +1123,7 @@ async def analyze_image_upload(
 @router.post(
     "/describe/upload",
     response_model=ImageDescribeResponse,
-    responses=markdown_responses("A descrição"),
+    responses={**markdown_responses("A descrição"), 202: {"model": JobCreatedResponse}},
     summary="Descrever imagem (multipart)",
 )
 async def describe_image_upload(
@@ -986,6 +1135,7 @@ async def describe_image_upload(
     tags: Optional[str] = Form(None, description=TAGS_FORM_DESCRIPTION),
     purge_source: bool = Form(False, description=IMAGE_PURGE_SOURCE_DESCRIPTION),
     output_format: ImageOutputFormat = Form("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION),
+    wait: bool = Form(True, description=IMAGE_WAIT_DESCRIPTION),
     http_request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("images.analyze")),
@@ -1021,11 +1171,13 @@ async def describe_image_upload(
         path=http_request.url.path if http_request is not None else "",
         purge_source=purge_source,
         output_format=output_format,
+        wait=wait,
     )
-    return _describe_response(common, task, output_format)
+    return _describe_response(common, task, output_format, wait)
 
 
-@router.post("/ocr", response_model=ImageOcrResponse, responses=markdown_responses("O texto"),
+@router.post("/ocr", response_model=ImageOcrResponse,
+             responses={**markdown_responses("O texto"), 202: {"model": JobCreatedResponse}},
              summary="OCR de imagem (JSON base64)")
 async def ocr_image(
     request: ImageOcrRequest,
@@ -1046,6 +1198,9 @@ async def ocr_image(
     Com `output_format=markdown`: `text/markdown; charset=utf-8` com
     `# Texto da imagem` e uma linha por linha detectada ("Nenhum texto
     detectado." quando vazio), seguido dos metadados.
+
+    Com `wait=false`: 202 com `job_id` na hora (sempre JSON); o resultado sai em
+    `GET /jobs/{job_id}/result`, como depois de um 504.
     """
     _require_vision_enabled()
 
@@ -1064,17 +1219,20 @@ async def ocr_image(
         path=http_request.url.path,
         purge_source=request.purge_source,
         output_format=request.output_format,
+        wait=request.wait,
     )
-    return _ocr_response(common, request.output_format)
+    return _ocr_response(common, request.output_format, request.wait)
 
 
-@router.post("/ocr/upload", response_model=ImageOcrResponse, responses=markdown_responses("O texto"),
+@router.post("/ocr/upload", response_model=ImageOcrResponse,
+             responses={**markdown_responses("O texto"), 202: {"model": JobCreatedResponse}},
              summary="OCR de imagem (multipart)")
 async def ocr_image_upload(
     file: UploadFile = File(..., description="Imagem (PNG, JPEG, WEBP, BMP, GIF, TIFF)"),
     tags: Optional[str] = Form(None, description=TAGS_FORM_DESCRIPTION),
     purge_source: bool = Form(False, description=IMAGE_PURGE_SOURCE_DESCRIPTION),
     output_format: ImageOutputFormat = Form("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION),
+    wait: bool = Form(True, description=IMAGE_WAIT_DESCRIPTION),
     http_request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("images.analyze")),
@@ -1098,8 +1256,9 @@ async def ocr_image_upload(
         path=http_request.url.path if http_request is not None else "",
         purge_source=purge_source,
         output_format=output_format,
+        wait=wait,
     )
-    return _ocr_response(common, output_format)
+    return _ocr_response(common, output_format, wait)
 
 
 @router.get(

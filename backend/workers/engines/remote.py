@@ -21,6 +21,11 @@ worker-remote side - run(usage_id), one thread per in-flight item:
              requeue at the head of the backlog off this engine (engine errors do not
              count toward max_attempts)
 
+A vision item (vision-remote, F5) takes the same path on the ingestify-vision app:
+remote_vision.py reads its image, builds the batch and ends the job like the local
+vision task; an image the container reports with a Florence code fails the job with
+that code, settled without blaming the engine.
+
 A redelivered or republished message finds its row out of `reserved`: with a live
 holder it is acknowledged; with a dead one it is taken over and the recorded call
 resumed (or, before the call id was recorded, spawned again under the same
@@ -38,10 +43,11 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from uuid import uuid4
 
 from shared.config import get_settings
-from shared.engines import alerts, budget, budget_watch, dispatch, ledger, pricing, speed
+from shared.engines import alerts, budget, budget_watch, dispatch, feature_health, ledger, pricing, speed
 from shared.engines.capacity import Binding, bindings, deploy_state
 from shared.engines.redact import redact, register_secret
 from shared.models import Engine, EngineUsage, Job, JobDispatch, JobStatus
+from workers.engines import remote_vision
 from workers.engines.base import EngineError, ErrorCode, ExecutionContext
 
 logger = logging.getLogger(__name__)
@@ -105,6 +111,9 @@ class RemoteExecutor:
     wants_db = True  # the estimate reads the key's learned speed (shared/engines/speed.py)
 
     def estimate(self, engine: Engine, binding: Binding, item: JobDispatch, db=None) -> Decimal:
+        if item.feature != pricing.TRANSCRIPTION:
+            # Units per feature (pricing.UNITS); vision has no learned speed yet: the worst case
+            return pricing.hold_usd(engine.config or {}, binding, units_of(item), feature=item.feature)
         stats = None
         profile = ((((item.payload or {}).get('kwargs') or {}).get('options') or {}).get('transcription_profile') or {})
         if db is not None and profile.get('provider') != 'whisperx':
@@ -117,8 +126,8 @@ class RemoteExecutor:
     def reservation_values(self, engine: Engine, binding: Binding, feature: str) -> Dict[str, Any]:
         config = engine.config or {}
         return {
-            "rate_usd_per_s": pricing.rate_usd_per_s(config, binding),
-            "price_snapshot": pricing.prices(config, binding),
+            "rate_usd_per_s": pricing.rate_usd_per_s(config, binding, feature),
+            "price_snapshot": pricing.prices(config, binding, feature),
             "fingerprint": expected_fingerprint(engine, feature, binding),
         }
 
@@ -127,6 +136,22 @@ class RemoteExecutor:
 
     def publish(self, celery, engine: Engine, item: JobDispatch, usage_id: int) -> None:
         celery.send_task(EXECUTE_TASK, args=[usage_id], queue=get_settings().remote_queue)
+
+
+def units_of(item: JobDispatch):
+    """
+    How much work one backlog item is, in its feature's unit (pricing.UNITS):
+    transcription the media's seconds, vision the images in `payload["units"]["images"]`.
+    """
+    if item.feature == pricing.TRANSCRIPTION:
+        return float(item.media_seconds) if item.media_seconds is not None else None
+    return ((item.payload or {}).get("units") or {}).get(pricing.UNITS.get(item.feature, ""))
+
+
+def for_feature(adapter, feature: str):
+    """The adapter's view of `feature`'s app; adapters with one app (and test fakes) are used as they are"""
+    view = getattr(adapter, "for_feature", None)
+    return view(feature) if view is not None else adapter
 
 
 # --- worker-remote ------------------------------------------------------------------------
@@ -183,6 +208,8 @@ def claim_check(feature: str, now: datetime) -> Callable:
             return "ENGINE_PAUSED"
         if engine.health in BAD_HEALTH and (engine.health_until is None or engine.health_until > now):
             return "ENGINE_UNHEALTHY"
+        if feature_health.problem(db, engine.id, feature, now):
+            return "ENGINE_UNHEALTHY"  # this feature's app on the account, not the account
         binding = bindings(engine.config or {}).get(feature)
         if binding is None or engine_deploy_state(engine, feature, binding) != "deployed":
             return "NEEDS_REDEPLOY"
@@ -217,10 +244,18 @@ def _resolve_media(job: Job, source: str) -> Path:
 
 
 def _mark_engine(session_factory, engine_id: str, code: Optional[str], detail: str, now: datetime,
-                 period_end: Optional[datetime] = None) -> None:
-    """The engine's health after an attempt (spec 0003, Appendix J); success clears the failure count"""
+                 period_end: Optional[datetime] = None, feature: Optional[str] = None) -> None:
+    """
+    The engine's health after an attempt (spec 0003, Appendix J); success clears the
+    failure count. AUTH and QUOTA_EXHAUSTED are the account's; anything else of a
+    feature with its own health (vision) is counted and blocked on that feature only
+    (shared.engines.feature_health), never on the account transcription relies on.
+    """
     def work(db):
         engine = db.query(Engine).filter(Engine.id == engine_id).with_for_update().one()
+        if feature_health.has_own_health(feature) and code not in (ErrorCode.AUTH, ErrorCode.QUOTA_EXHAUSTED):
+            _mark_feature(db, engine_id, feature, code, detail, now)
+            return
         if code is None:
             engine.consecutive_failures = 0
             if engine.health in ("unknown", "degraded") or (engine.health_until and engine.health_until <= now):
@@ -243,6 +278,23 @@ def _mark_engine(session_factory, engine_id: str, code: Optional[str], detail: s
         ledger.run_txn(session_factory, work)
     except Exception as e:
         logger.warning(f"[ENGINES] Could not record the health of engine {engine_id}: {e}")
+
+
+def _mark_feature(db, engine_id: str, feature: str, code: Optional[str], detail: str, now: datetime) -> None:
+    """The same rules as the account's, on the feature's own row (run under the engine's row lock)"""
+    state = feature_health.state_for_update(db, engine_id, feature, now)
+    if code is None:
+        state.consecutive_failures = 0
+        if state.unhealthy_until is not None and state.unhealthy_until <= now:
+            state.unhealthy_until, state.unhealthy_reason = None, None
+        return
+    reason = redact(f"{code}: {detail}")[:1000]
+    if code in (ErrorCode.NOT_DEPLOYED, ErrorCode.COLD_START_FAILED):
+        state.unhealthy_until, state.unhealthy_reason = now + timedelta(minutes=UNHEALTHY_MINUTES), reason
+    elif code in ErrorCode.COUNTED:
+        state.consecutive_failures = (state.consecutive_failures or 0) + 1
+        if state.consecutive_failures >= UNHEALTHY_AFTER_FAILURES:
+            state.unhealthy_until, state.unhealthy_reason = now + timedelta(minutes=UNHEALTHY_MINUTES), reason
 
 
 def _period_end(engine: Engine, now: datetime) -> datetime:
@@ -356,10 +408,12 @@ def run(usage_id: int, *, session_factory=None, celery=None, redis_client=None, 
 def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holder: str, mode: str, *,
              session_factory, celery, redis_client, es_client, finish, clock) -> str:
     usage_id, job_id, feature = usage.id, usage.job_id, usage.feature
+    vision = feature == pricing.VISION  # remote_vision.py: the image and the job; the money is the same
+    released = False  # a vision item settled for good here: its image goes
     binding = bindings(engine.config or {}).get(feature)
     rate = Decimal(str(usage.rate_usd_per_s or 0))
     if rate <= 0 and binding is not None:
-        rate = pricing.rate_usd_per_s(engine.config or {}, binding)
+        rate = pricing.rate_usd_per_s(engine.config or {}, binding, feature)
     spawned_at: Optional[datetime] = usage.spawned_at
     started = time.monotonic()
     change = None
@@ -368,7 +422,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
             raise EngineError(ErrorCode.INTERNAL, "the backlog row of this attempt is gone")
         kwargs = d.payload.get("kwargs") or {}
         options = kwargs.get("options") or {}
-        adapter = adapter_factory(engine, open_credentials(engine))
+        adapter = for_feature(adapter_factory(engine, open_credentials(engine)), feature)
 
         def record(call_id: str, at: datetime, deadline_at: datetime) -> None:
             nonlocal spawned_at
@@ -381,18 +435,23 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
             heartbeat=lambda: ledger.heartbeat(usage_id, holder, session_factory=session_factory),
             deadline_at=usage.deadline_at,
         )
-        expected = float(d.media_seconds or 0) / float((engine.config or {}).get("default_speed") or
-                                                       pricing.DEFAULT_SPEED) + pricing.DEFAULT_COLD_START_SECONDS
-        ctx.on_progress = _progress(redis_client, job_id, expected)
-        ctx.on_segments = _live_captions(redis_client, job_id)
+        if vision:
+            operation = remote_vision.operation_of(d.payload)
+            # No live text: the vision app refuses live requests
+            ctx.on_progress = _progress(redis_client, job_id, pricing.deadline_seconds(usage.reserved_usd, rate))
+        else:
+            expected = float(d.media_seconds or 0) / float((engine.config or {}).get("default_speed") or
+                                                           pricing.DEFAULT_SPEED) + pricing.DEFAULT_COLD_START_SECONDS
+            ctx.on_progress = _progress(redis_client, job_id, expected)
+            ctx.on_segments = _live_captions(redis_client, job_id)
 
         job_row = ledger.run_txn(session_factory, lambda db: _detached(db, Job, job_id))
         if job_row is None:
             raise EngineError(ErrorCode.INTERNAL, "the job is gone")
-        if isinstance(getattr(job_row, 'transcription_profile', None), dict):
+        if not vision and isinstance(getattr(job_row, 'transcription_profile', None), dict):
             from shared.transcription import options_from_profile
             options = options_from_profile(job_row.transcription_profile, options)
-        if options.get('transcriber_provider') == 'whisperx':
+        if not vision and options.get('transcriber_provider') == 'whisperx':
             from workers.engines.pipeline import begin_transcription_attempt
             options = dict(options, _usage_id=usage_id, _usage_holder=holder)
             # Provider idempotency survives takeover; publication ownership does
@@ -405,7 +464,8 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
                 lambda: raw_progress(*args), session_factory=session_factory)
             ctx.on_segments = lambda *args: with_transcription_attempt(job_id, options,
                 lambda: raw_segments(*args), session_factory=session_factory)
-        file_path = _resolve_media(job_row, kwargs.get("source"))
+        file_path = remote_vision.resolve_image(job_id, d.payload) if vision else \
+            _resolve_media(job_row, kwargs.get("source"))
         _set_processing(session_factory, redis_client, job_id)
 
         if mode == "respawn":
@@ -421,6 +481,13 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
             if ctx.deadline_at is not None and clock() > ctx.deadline_at:
                 adapter.cancel(usage.provider_call_id, usage.attempt_key)
             result = adapter.resume(usage.provider_call_id, ctx, spawned_at or clock())
+        elif vision:
+            # The deadline is the reservation (pricing.vision_hold_usd: the configured cold start included)
+            result = adapter.execute(media=remote_vision.media(job_id, operation, file_path),
+                                     suffix=file_path.suffix.lower(),
+                                     options=remote_vision.request_options(operation, d.payload), ctx=ctx,
+                                     budget_seconds=pricing.deadline_seconds(usage.reserved_usd, rate),
+                                     spawn_guard=_upload_slot)
         else:
             # A fresh spawn: whatever live text an earlier attempt left is not this one's
             _drop_live_text(redis_client, job_id)
@@ -439,13 +506,24 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
                                  terminal=True, outcome="cancelled", session_factory=session_factory,
                                  actual_usd=actual, container_id=result.usage.container_id,
                                  measured_seconds=result.usage.measured_seconds)
+            released = vision
             return "cancelled"
 
-        (finish or _finish)(job_id, result.output, options=options, file_path=file_path,
-                            processing_seconds=round(result.usage.measured_seconds, 1),
-                            compute_type=result.usage.units.get("compute_type"), redis_client=redis_client,
-                            es_client=es_client)
-        _check_divergence(usage_id, result.usage)
+        if vision:
+            image_error = remote_vision.finish(job_id, operation, file_path, result.output, result.usage.units)
+            released = True
+            if image_error is not None:
+                return _settle_image_error(usage_id, engine, holder, image_error, actual, result.usage,
+                                           session_factory, clock)
+        else:
+            (finish or _finish)(job_id, result.output, options=options, file_path=file_path,
+                                processing_seconds=round(result.usage.measured_seconds, 1),
+                                compute_type=result.usage.units.get("compute_type"), redis_client=redis_client,
+                                es_client=es_client)
+        if not vision:
+            # Vision's measured time is spawn -> result (boot, upload, RPC) against a
+            # reported exec of a fraction of a second: the ratio always "diverges"
+            _check_divergence(usage_id, result.usage)
         settled = ledger.settle_succeeded(
             usage_id, holder, measured_seconds=round(result.usage.measured_seconds, 3), session_factory=session_factory,
             actual_usd=actual, reported_seconds=round(result.usage.reported_seconds or 0, 3),
@@ -456,7 +534,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         )
         if not settled:
             logger.warning(f"[ENGINES] Usage {usage_id} was given up while running; its output is persisted anyway")
-        _mark_engine(session_factory, engine.id, None, "", clock())
+        _mark_engine(session_factory, engine.id, None, "", clock(), feature=feature)
         logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: succeeded, US$ {actual} "
                     f"(reported {result.usage.reported_seconds:.1f}s, measured {result.usage.measured_seconds:.1f}s)")
         return "succeeded"
@@ -467,10 +545,34 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         change = _fail(usage, engine, holder, error, spawned_at, rate, started, session_factory, clock)
         return f"failed:{error.code}"
     finally:
+        if vision and (released or (change is not None and change.status == "failed")):
+            remote_vision.release(job_id)  # before the change: purge_source runs once the image is gone
         ledger.apply_job_change(redis_client, change)
         budget_watch.check(engine.id, session_factory=session_factory, now=clock())  # soft/hard alerts, exhausted
         if celery is not None:
             dispatch.kick(celery, redis_client)
+
+
+def _settle_image_error(usage_id: int, engine: Engine, holder: str, image_error, actual: Decimal, usage,
+                        session_factory, clock) -> str:
+    """
+    The vision call worked but the container reported the image with a Florence code
+    (remote_vision.finish already failed the job with it, as the local worker does):
+    terminal for the item, not counted, charged what ran, and not the engine's fault.
+    """
+    code, message = image_error
+    ledger.settle_failed(usage_id, holder, error_code=code[:32], detail=message, counts=False, terminal=True,
+                         session_factory=session_factory, actual_usd=actual,
+                         measured_seconds=round(usage.measured_seconds, 3),
+                         reported_seconds=round(usage.reported_seconds or 0, 3), container_id=usage.container_id,
+                         cold_start_seconds=usage.cold_start_seconds, units=usage.units)
+    # The job's typed failure (code, HTTP status, bare message) is already in Redis: the
+    # ledger's change ("CODE: message", no code) is not mirrored over it. A generation
+    # failure may be the container's (GPU memory): it never clears the engine's failure count
+    if code != remote_vision.INFERENCE_FAILED:
+        _mark_engine(session_factory, engine.id, None, "", clock(), feature=pricing.VISION)
+    logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: the image failed with {code}, US$ {actual}")
+    return f"failed:{code}"
 
 
 def _detached(db, model, key):
@@ -496,9 +598,24 @@ def _check_divergence(usage_id: int, usage) -> None:
                          {"usage_id": usage_id, "ratio": round(ratio, 3)})
 
 
+def bare_detail(code: str, detail: str) -> str:
+    """
+    The detail without its own code in front: the ledger and the engine's health
+    reason write "CODE: detail" themselves, and a provider error often already starts
+    with the code (InputRejected -> "INPUT_REJECTED: ..."), which read
+    "INPUT_REJECTED: INPUT_REJECTED: ..." in the job's error
+    """
+    prefix = f"{code}:"
+    detail = (detail or "").strip()
+    while detail.startswith(prefix):
+        detail = detail[len(prefix):].strip()
+    return detail
+
+
 def _fail(usage: EngineUsage, engine: Engine, holder: str, error: EngineError, spawned_at: Optional[datetime],
           rate: Decimal, started: float, session_factory, clock):
     counts, terminal, exclude = ERROR_POLICY.get(error.code, ERROR_POLICY[ErrorCode.INTERNAL])
+    detail = bare_detail(error.code, error.detail)
     now = clock()
     measured = error.usage.measured_seconds or ((now - spawned_at).total_seconds() if spawned_at else 0.0)
     actual = pricing.settle_usd(error.usage.reported_seconds, measured, rate) if spawned_at else Decimal("0")
@@ -508,13 +625,14 @@ def _fail(usage: EngineUsage, engine: Engine, holder: str, error: EngineError, s
         logger.warning(f"[ENGINES] Usage {usage.id}: the call's output expired at the provider -> {outcome}")
         return change
     _, change = ledger.settle_failed(
-        usage.id, holder, error_code=error.code, detail=error.detail, counts=counts, terminal=terminal,
+        usage.id, holder, error_code=error.code, detail=detail, counts=counts, terminal=terminal,
         exclude_minutes=exclude, session_factory=session_factory, now=now, actual_usd=actual,
         measured_seconds=round(measured, 3), container_id=error.usage.container_id,
     )
-    _mark_engine(session_factory, engine.id, error.code, error.detail, now, period_end=_period_end(engine, now))
+    _mark_engine(session_factory, engine.id, error.code, detail, now, period_end=_period_end(engine, now),
+                 feature=usage.feature)
     if error.code == ErrorCode.QUOTA_EXHAUSTED:
-        budget_watch.quota_exhausted(engine.id, redact(error.detail), session_factory=session_factory, now=now)
-    logger.warning(f"[ENGINES] Usage {usage.id} on {engine.slug}: {error.code} ({redact(error.detail)[:200]}); "
+        budget_watch.quota_exhausted(engine.id, redact(detail), session_factory=session_factory, now=now)
+    logger.warning(f"[ENGINES] Usage {usage.id} on {engine.slug}: {error.code} ({redact(detail)[:200]}); "
                    f"charged US$ {actual}, " + ("job failed" if terminal else "item back in the backlog"))
     return change

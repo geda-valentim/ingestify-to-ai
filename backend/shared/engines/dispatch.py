@@ -44,13 +44,24 @@ TICK_TASK = "workers.engines.tasks.dispatch_tick"
 SWEEP_TASK = "workers.engines.tasks.sweep_usage"
 KICK_KEY = "engines:kick"
 KICK_DEDUP_MS = 500
+# One trailing tick per dedup window: a kick that lands inside the window (a worker
+# that just freed its slot) is deferred by KICK_DEDUP_MS, never dropped
+KICK_PENDING_KEY = "engines:kick:pending"
 SEEN_CACHE_SECONDS = 5.0
 
 CONVERT_PAGE = "workers.tasks.convert_page_task"
 
 # The local task of each routed backlog feature (the LocalAdapter's `execute` is the task
-# of today). Vision is synchronous and has no backlog: see place_now().
+# of today). Vision has one task per operation: see VISION_TASKS and local_task().
 LOCAL_TASKS = {"transcription": PROCESS_CONVERSION, "document_conversion": CONVERT_PAGE}
+
+# /images/describe and /images/ocr join the vision backlog (subject_type "job": each
+# request is a real Job). /images/analyze and mode=full are still placed inline: see
+# place_now(). The payload names the operation, never a task: only these two can run.
+VISION_TASKS = {
+    "describe": "workers.vision_tasks.describe_image_task",
+    "ocr": "workers.vision_tasks.ocr_image_task",
+}
 
 # Features whose items are measured before placement (media duration). A PDF page
 # needs no probe: it is one unit, and only local steps run it for now.
@@ -109,6 +120,31 @@ def page_payload(*, page_job_id: str, parent_job_id: str, page_number: int, opti
     else:
         kwargs["source_pdf_path"] = str(source_pdf_path)
     return {"kwargs": kwargs, "today_queue": today_queue}
+
+
+def vision_payload(*, job_id: str, operation: str, image_path: str, task: Optional[str],
+                   today_queue: str) -> Dict[str, Any]:
+    """
+    The backlog payload of one /images/describe or /images/ocr request: the path of
+    the image on the shared temp volume (never its bytes, spec S21), the operation
+    and one image as the unit a remote executor prices (pricing.UNITS["vision"]).
+    """
+    if operation not in VISION_TASKS:
+        raise ValueError(f"Unknown vision operation {operation!r}")
+    kwargs: Dict[str, Any] = {"job_id": str(job_id), "image_path": str(image_path)}
+    if operation == "describe":
+        kwargs["task"] = task
+    return {"kwargs": kwargs, "operation": operation, "units": {"images": 1}, "today_queue": today_queue}
+
+
+def local_task(feature: str, payload: Dict[str, Any]) -> str:
+    """The Celery task that runs one item of `feature` locally"""
+    if feature == "vision":
+        operation = (payload or {}).get("operation")
+        if operation not in VISION_TASKS:
+            raise ValueError(f"Vision item without a known operation: {operation!r}")
+        return VISION_TASKS[operation]
+    return LOCAL_TASKS[feature]
 
 
 def local_queue(feature: str) -> str:
@@ -308,12 +344,12 @@ def publish_local(celery, feature: str, payload: Dict[str, Any], usage_id: int) 
     """The local executor: today's task, on the feature's own lane, with the reservation it must claim"""
     kwargs = dict(payload["kwargs"])
     kwargs["usage_id"] = usage_id
-    celery.send_task(LOCAL_TASKS[feature], kwargs=kwargs, queue=local_queue(feature))
+    celery.send_task(local_task(feature, payload), kwargs=kwargs, queue=local_queue(feature))
 
 
 def publish_today(celery, feature: str, payload: Dict[str, Any]) -> None:
     """Today's path for an item leaving the backlog (route removed): no usage_id, its original queue"""
-    celery.send_task(LOCAL_TASKS[feature], kwargs=dict(payload["kwargs"]),
+    celery.send_task(local_task(feature, payload), kwargs=dict(payload["kwargs"]),
                      queue=payload.get("today_queue") or local_queue(feature))
 
 
@@ -330,24 +366,33 @@ def mark_published(session_factory, usage_id: int, now: Optional[datetime] = Non
 
 
 def kick(celery, redis_client=None) -> bool:
-    """Ask for a dispatcher tick now; deduplicated to one per 500 ms"""
+    """
+    Ask for a dispatcher tick now; deduplicated to one per 500 ms. A kick inside the
+    window is not lost: it schedules one trailing tick 500 ms later (at most one
+    pending at a time), so a slot freed just after a tick that found it busy is
+    placed within about 500 ms instead of waiting for the 5 s beat.
+    """
+    countdown = None
     try:
         if redis_client is None:
             from shared.redis_client import get_redis_client
             redis_client = get_redis_client()
         if not redis_client.client.set(KICK_KEY, "1", nx=True, px=KICK_DEDUP_MS):
-            return False
+            if not redis_client.client.set(KICK_PENDING_KEY, "1", nx=True, px=KICK_DEDUP_MS):
+                return False  # a trailing tick is already scheduled for this window
+            countdown = KICK_DEDUP_MS / 1000
     except Exception:
         pass  # without Redis there is no broker either; the send below fails on its own
     try:
-        celery.send_task(TICK_TASK, queue=get_settings().dispatch_queue, expires=30)
+        extra = {"countdown": countdown} if countdown else {}
+        celery.send_task(TICK_TASK, queue=get_settings().dispatch_queue, expires=30, **extra)
         return True
     except Exception as e:
         logger.warning(f"[ENGINES] Could not kick the dispatcher: {e}")
         return False
 
 
-# --- synchronous features: placed inline by the API (vision; spec 0003, 4.14) ---------
+# --- synchronous requests placed inline by the API (/images/analyze; spec 0003, 4.14) --
 
 # How long a caller refused with 503 is told to wait before trying again
 SYNC_RETRY_AFTER_SECONDS = 30
@@ -375,9 +420,9 @@ def place_now(*, feature: str, subject_id: str, job_id: Optional[str], user_id: 
     Place one synchronous request without a backlog: walk the route's steps in
     order and reserve the first engine with a free slot, under its row lock, like
     the dispatcher does. A caller is holding a connection open, so nothing waits:
-    a remote engine is only eligible when it is warm (no cold start inside the
-    request) and none is yet - remote vision has no adapter in this slice -, so
-    today only local slots are placed; a full local engine sends the request down
+    remote engines are never placed here (a cold start does not fit inside the
+    request; describe/OCR reach Modal through the backlog, vision-remote F6), so
+    only local slots are placed; a full local engine sends the request down
     today's path (the vision queue) rather than refusing it.
     """
     route = routing.get_route(feature, session_factory)
@@ -435,8 +480,8 @@ def _sync_ineligible(engine: Engine, feature: str, remote_allowed: bool, now: da
     if binding is None or binding.capacity <= 0:
         return "no_binding"
     if engine.adapter_type != "local":
-        # A synchronous request cannot wait for a cold container, and no remote adapter
-        # runs this feature yet (spec 0003, slice 8: remote vision is out of this slice)
+        # A synchronous request cannot wait for a cold container: /images/analyze stays
+        # local; describe/OCR reach remote engines only through the backlog
         return "not_remote_allowed" if not remote_allowed else "no_warm_remote"
     return None
 

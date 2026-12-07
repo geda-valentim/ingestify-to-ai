@@ -72,11 +72,11 @@ def cancel_usage(usage_id: int, session_factory=None) -> str:
         if usage is None or usage.status not in ("spawning", "running"):
             return "nothing to cancel"
         engine = db.get(Engine, usage.engine_id)
-        call_id, key = usage.provider_call_id, usage.attempt_key
+        call_id, key, feature = usage.provider_call_id, usage.attempt_key, usage.feature
         db.expunge(engine)
     finally:
         db.close()
-    adapter = remote.adapter_factory(engine, remote.open_credentials(engine))
+    adapter = remote.for_feature(remote.adapter_factory(engine, remote.open_credentials(engine)), feature)
     adapter.cancel(call_id, key)
     logger.warning(f"[ENGINES] Usage {usage_id}: cancel sent to {engine.slug} (call {call_id})")
     return "cancelled"

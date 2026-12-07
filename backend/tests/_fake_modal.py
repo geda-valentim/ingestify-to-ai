@@ -9,7 +9,7 @@ flag and calls; a call's behaviour is scripted by `account.behaviour(request)`.
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
 
-from workers.engines.modal_apps import protocol
+from workers.engines.modal_apps import protocol, vision_protocol
 
 
 class _Exc:
@@ -46,6 +46,31 @@ def response_for(request, *, exec_seconds=100.0, cold=12.0, container="ta-contai
              "cold_start_seconds": cold, "container_id": container, "gpu": "L4", "model": "turbo",
              "compute_type": "float16", "fingerprint": "f" * 64, "protocol": protocol.PROTOCOL_VERSION}
     return protocol.build_response(result, usage)
+
+
+def vision_response_for(request, *, exec_seconds=3.0, cold=2.0, container="ta-vision-1", started=None,
+                        error=None, description="a cat on a mat"):
+    """A finished ingestify-vision call answering every image of `request`; `error` = (code, message)"""
+    started = started if started is not None else 1_000.0
+    images = []
+    for image in request["images"]:
+        entry = {"id": image["id"], "operation": image["operation"]}
+        if error is not None:
+            entry.update(ok=False, error={"code": error[0], "message": error[1]})
+        elif image["operation"] == "describe":
+            entry.update(ok=True, output={"description": description, "task": request["options"].get(
+                "caption_task", "<MORE_DETAILED_CAPTION>"), "width": 4, "height": 3, "duration_ms": 900})
+        else:
+            entry.update(ok=True, output={"text": "HELLO", "lines": [
+                {"text": "HELLO", "quad_box": [0, 0, 4, 0, 4, 1, 0, 1], "bbox": [0, 0, 4, 1]}],
+                "width": 4, "height": 3, "duration_ms": 900})
+        images.append(entry)
+    result = {"images": images, "model": vision_protocol.MODEL_REPO, "revision": vision_protocol.MODEL_REVISION}
+    usage = {"exec_started_unix": started, "exec_ended_unix": started + exec_seconds, "exec_seconds": exec_seconds,
+             "cold_start_seconds": cold, "container_id": container, "gpu": "T4", "model": vision_protocol.MODEL_NAME,
+             "compute_type": "float16", "fingerprint": "v" * 64, "images": len(images),
+             "protocol": vision_protocol.PROTOCOL_VERSION}
+    return vision_protocol.build_response(result, usage)
 
 
 class Account:
@@ -144,17 +169,18 @@ class FakeModal:
                 return _Dict(client)
 
         class _Method:
-            def __init__(self, client):
+            def __init__(self, client, wire=protocol):
                 self.client = client
+                self.wire = wire  # the app's protocol: Whisper's, or ingestify-vision's
 
             def spawn(self, request):
                 _check(self.client)
                 account = self.client.account
                 if not account.deployed:
-                    raise _Exc.NotFoundError("App 'ingestify-whisper' not found")
+                    raise _Exc.NotFoundError(f"App '{self.wire.APP_NAME}' not found")
                 if account.spawn_error is not None:
                     raise account.spawn_error
-                protocol.parse_request(request)
+                self.wire.parse_request(request)
                 account.spawned.append(request)
                 polls, outcome = account.behaviour(request) or (None, None)
                 call = FakeCall(account, f"fc-{len(account.spawned)}", polls, outcome)
@@ -196,6 +222,8 @@ class FakeModal:
         class Cls:
             @staticmethod
             def from_name(app, name, *, environment_name=None, client=None):
+                if app == vision_protocol.APP_NAME:
+                    return lambda: SimpleNamespace(run=_Method(client, vision_protocol))
                 return lambda: SimpleNamespace(transcribe=_Method(client))
 
         class _Function:

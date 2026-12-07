@@ -97,8 +97,10 @@ def test_modal_gpu_must_be_offered_and_within_the_account_limit():
 
 
 def test_modal_runs_only_what_its_adapter_supports():
-    with pytest.raises(CapacityError, match="cannot run vision"):
-        validate_engine_config("modal", {"features": {"vision": {"gpu_type": "L4", "workers": 1}}})
+    # Transcription and, since vision-remote F3, vision (the ingestify-vision app)
+    validate_engine_config("modal", {"features": {"vision": {"gpu_type": "L4", "workers": 1}}})
+    with pytest.raises(CapacityError, match="cannot run document_conversion"):
+        validate_engine_config("modal", {"features": {"document_conversion": {"gpu_type": "L4", "workers": 1}}})
 
 
 def test_capacity_and_deploy_state():

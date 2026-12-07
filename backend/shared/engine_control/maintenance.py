@@ -93,12 +93,25 @@ def end_maintenance(op, reason, **extra) -> bool:
     return changed
 
 
-def end_overrides(db, engine_id, *, keep=None, reason, superseded_by=None):
-    """A newer policy replaced every older override of this engine in the provider.
+def operation_feature(db, op) -> str:
+    """The feature whose pool `op` scaled (its plan's); transcription for older plans."""
+    from shared.engine_control.models import OperationPlan
 
-    Clears their `cleanup_required`, points the engine's resources at `keep` (the new warm
+    plan = db.get(OperationPlan, op.plan_id)
+    return ((plan.body if plan is not None else None) or {}).get("feature") or "transcription"
+
+
+def end_overrides(db, engine_id, *, keep=None, reason, superseded_by=None, feature=None, keys=None):
+    """A newer policy replaced every older override of this pool in the provider.
+
+    Clears their `cleanup_required`, points the pool's resources at `keep` (the new warm
     owner, or nobody) and releases the reservations of finished operations. Call it only
     after the newer policy was applied (or, for a warm owner, durably claimed).
+
+    One engine may run one pool per feature (a Modal app each: Whisper, vision). `feature`
+    and `keys` scope the call to that pool: overrides of operations on another feature and
+    resources outside `keys` are left alone, because the newer policy never reached them.
+    Without them the whole engine is treated as one pool.
     """
     extra = {"superseded_by": superseded_by} if superseded_by else {}
     for op in (
@@ -106,14 +119,16 @@ def end_overrides(db, engine_id, *, keep=None, reason, superseded_by=None):
         .filter(EngineOperation.engine_id == engine_id, EngineOperation.id != keep)
         .with_for_update()
     ):
-        if holds_override(op):
+        if holds_override(op) and (feature is None or operation_feature(db, op) == feature):
             end_maintenance(op, reason, **extra)
-    for r in (
+    resources = (
         db.query(ControlResource)
         .filter_by(owner_engine_id=engine_id)
         .filter(ControlResource.maintenance_operation_id.isnot(None))
-        .with_for_update()
-    ):
+    )
+    if keys is not None:
+        resources = resources.filter(ControlResource.key.in_(list(keys)))
+    for r in resources.with_for_update():
         if r.maintenance_operation_id != keep:
             r.maintenance_operation_id = None
 

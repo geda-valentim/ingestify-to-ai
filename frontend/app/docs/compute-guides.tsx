@@ -132,8 +132,8 @@ const guides: Record<string, Guide> = {
         ],
         paragraphs: [
           x(
-            "O catálogo de modelos do controle contém whisper-local, whisper-turbo-modal, docling-local, vision-local e live-local. Aprovação depende das configurações instaladas: áudio local exige faster-whisper; visão exige Florence-2 habilitado; live exige o piloto habilitado. WhisperX não está qualificado para o perfil de controle Modal. Consulte capabilities e /admin/model-profiles antes de escolher.",
-            "The control model catalog contains whisper-local, whisper-turbo-modal, docling-local, vision-local and live-local. Approval depends on installed settings: local audio requires faster-whisper; vision requires enabled Florence-2; live requires the enabled pilot. WhisperX is not qualified for the Modal control profile. Read capabilities and /admin/model-profiles before choosing.",
+            "O catálogo de modelos do controle contém whisper-local, whisper-turbo-modal, docling-local, vision-local, vision-modal e live-local. Aprovação depende das configurações instaladas: áudio local exige faster-whisper; visão exige Florence-2 habilitado (vision-modal, além disso, exige o modelo e o commit padrão); live exige o piloto habilitado. WhisperX não está qualificado para o perfil de controle Modal. Consulte capabilities e /admin/model-profiles antes de escolher.",
+            "The control model catalog contains whisper-local, whisper-turbo-modal, docling-local, vision-local, vision-modal and live-local. Approval depends on installed settings: local audio requires faster-whisper; vision requires enabled Florence-2 (vision-modal also requires the default model and commit); live requires the enabled pilot. WhisperX is not qualified for the Modal control profile. Read capabilities and /admin/model-profiles before choosing.",
           ),
           x(
             "AUDIO_TRANSCRIBER_PROVIDER escolhe o backend de áudio local, não uma engine. openai-api pode enviar áudio para fora mesmo em engine local; suas cobranças não entram no orçamento Modal. A captura de microfone é separada das legendas parciais de arquivos.",

@@ -199,10 +199,16 @@ def _run(
     usage_id: Optional[int] = None,
 ) -> dict:
     """Shared body for both vision tasks: run it, record it, report it, bin it."""
+    holder = None
+    backlog = False
+    if usage_id is not None:
+        holder, backlog, skipped = _claim(usage_id, job_id)
+        if skipped is not None:
+            return skipped
     _set_status(job_id, "processing", progress=10, started_at=datetime.utcnow())
     try:
-        if usage_id is not None:
-            return _run_accounted(operation, job_id, image_path, options, usage_id)
+        if holder is not None:
+            return _run_accounted(operation, job_id, image_path, options, usage_id, holder, backlog)
         return _run_inner(operation, job_id, image_path, options)
     except Exception as exc:
         _set_status(job_id, "failed", error=str(exc), completed_at=datetime.utcnow())
@@ -212,11 +218,84 @@ def _run(
         # This is the only cleanup that runs in the normal case - the sweeper in
         # `workers/monitoring.cleanup_old_jobs` is a periodic backstop for the
         # hard-kill case, and periodic cannot bound a tight upload loop.
+        # A backlog item's every failure is terminal (see _run_accounted), so this
+        # never removes the image of an item that will run again.
+        release_job(job_id)
+
+
+def release_job(job_id: str) -> None:
+    """
+    The end of a job's image once the job is settled for good: the handoff goes,
+    then purge_source applies, so `source_deleted_at` is only recorded once nothing
+    of the original remains. Never raises. Also run by worker-remote when a remote
+    vision item settles for good (never when it goes back to the backlog).
+    """
+    discard_image_handoff(settings.temp_storage_path, job_id)
+    _purge_source_if_requested(job_id)
+
+
+def fail_job(job_id: str, error_code: str, http_status: int, message: str) -> None:
+    """
+    A typed failure, recorded exactly as the local task records a VisionError: the
+    bare message as the job's error, the code and HTTP status in its Redis status
+    (what a request waiting on the backlog answers with).
+    """
+    _set_status(job_id, "failed", error=message, completed_at=datetime.utcnow(),
+                details={"error_code": error_code, "http_status": http_status})
+
+
+def _usage_subject(usage_id: int) -> Optional[str]:
+    """subject_type of a usage row: "vision_request" (placed inline) or "job" (backlog)"""
+    from shared import database
+    from shared.models import EngineUsage
+
+    with database.SessionLocal() as db:  # read at call time, like the ledger's own sessions
+        usage = db.get(EngineUsage, usage_id)
+        return usage.subject_type if usage is not None else None
+
+
+def _claim(usage_id: int, job_id: str):
+    """
+    Take the reservation before anything is written. Returns (holder, backlog, skipped):
+    `holder` when claimed; `skipped` (the task's return value) when this message must
+    not run at all.
+
+    Two kinds of reservation reach this task:
+      - "vision_request": /images/analyze placed inline by the API (spec 0003, 4.14).
+        A caller is waiting and there is no backlog to return to, so a lost claim (a
+        lapsed reservation, a redelivery) still runs - outside the accounting.
+      - "job": a /images/describe or /images/ocr request the dispatcher placed from
+        the vision backlog. A lost claim means another attempt owns the item (or it
+        went back to the queue): acknowledge and leave, like _run_routed_transcription,
+        and keep the image for the attempt that will run. A job already completed or
+        closed is settled by the claim itself; its image is no longer needed.
+    """
+    from shared.engines import dispatch as engine_dispatch
+    from shared.engines import ledger
+    from workers.engines.local import worker_name
+
+    holder = ledger.holder_id()
+    try:
+        subject = _usage_subject(usage_id)
+    except Exception as exc:  # unknown: behave as before the backlog existed
+        logger.warning("vision: could not read usage %s of job %s: %s", usage_id, job_id, type(exc).__name__)
+        subject = None
+    backlog = subject == "job"
+    try:
+        outcome, _ = ledger.claim(usage_id, holder, worker=worker_name())
+    except Exception as exc:  # accounting must never cost an inline caller the answer
+        logger.warning("vision: could not claim usage %s for job %s: %s", usage_id, job_id, exc)
+        outcome = ledger.LOST
+    if outcome == ledger.CLAIMED:
+        return holder, backlog, None
+    if not backlog:
+        logger.info("vision: usage %s of job %s is %s; running outside the accounting", usage_id, job_id, outcome)
+        return None, False, None
+    logger.info("vision: usage %s of job %s is %s - acknowledged without running", usage_id, job_id, outcome)
+    if outcome != ledger.LOST:
         discard_image_handoff(settings.temp_storage_path, job_id)
-        # Settled for good (max_retries=0): purge_source applies now, after the
-        # handoff is gone, so `source_deleted_at` is only recorded once nothing of
-        # the original remains. Never raises.
-        _purge_source_if_requested(job_id)
+        engine_dispatch.kick(celery_app)
+    return None, True, {"job_id": job_id, "status": outcome}
 
 
 def _purge_source_if_requested(job_id: str) -> None:
@@ -246,38 +325,35 @@ def _run_accounted(
     image_path: str,
     options: Optional[Dict[str, Any]],
     usage_id: int,
+    holder: str,
+    backlog: bool = False,
 ) -> dict:
     """
-    A request the API placed on the local engine of a vision route (spec 0003,
-    4.14): claim the reservation, heartbeat it while the model runs, settle it.
+    Run a claimed reservation: heartbeat it while the model runs, settle it.
 
-    Unlike a backlog item there is nothing to send the request back to - a caller
-    is waiting - so a lost claim (the reservation lapsed: the sweeper released it,
-    or this is a redelivery) still runs the request, just outside the accounting,
-    exactly as it would without a route.
+    Every failure is terminal, inline or from the backlog: a typed failure is the
+    input's or the deploy's fault (it would fail again), and a crash has always
+    been final for vision (max_retries=0). Only an attempt whose worker died
+    (the sweeper's `lost`) or a reservation nobody claimed goes back to the
+    backlog. A backlog item asks the dispatcher for its next placement at once.
     """
+    from shared.engines import dispatch as engine_dispatch
     from shared.engines import ledger
-    from workers.engines.local import UsageHeartbeat, worker_name
-
-    holder = ledger.holder_id()
-    try:
-        outcome, _ = ledger.claim(usage_id, holder, worker=worker_name())
-    except Exception as exc:  # accounting must never cost the caller the answer
-        logger.warning("vision: could not claim usage %s for job %s: %s", usage_id, job_id, exc)
-        outcome = ledger.LOST
-    if outcome != ledger.CLAIMED:
-        logger.info("vision: usage %s of job %s is %s; running outside the accounting", usage_id, job_id, outcome)
-        return _run_inner(operation, job_id, image_path, options)
+    from workers.engines.local import UsageHeartbeat
 
     def settle(succeeded: bool, code: str = "INTERNAL", detail: str = "") -> None:
         try:
             if succeeded:
                 ledger.settle_succeeded(usage_id, holder, measured_seconds=round(time.monotonic() - started, 3))
             else:
+                # The job's FAILED state (DB and Redis) was already written by this task,
+                # with the error code the waiting route reads: no job change to mirror
                 ledger.settle_failed(usage_id, holder, error_code=code[:32], detail=detail, counts=False,
                                      terminal=True, measured_seconds=round(time.monotonic() - started, 3))
         except Exception as exc:  # the sweeper settles a silent row; the caller still gets the answer
             logger.warning("vision: could not settle usage %s: %s", usage_id, exc)
+        if backlog:
+            engine_dispatch.kick(celery_app)
 
     heartbeat = UsageHeartbeat(usage_id, holder).start()
     started = time.monotonic()
@@ -320,7 +396,10 @@ def _run_inner(
             exc.error_code,
             exc,
         )
-        _set_status(job_id, "failed", error=str(exc), completed_at=datetime.utcnow())
+        # The code and status travel with the job too: a request waiting on the
+        # vision backlog reads them from the job's status, not from this return value
+        _set_status(job_id, "failed", error=str(exc), completed_at=datetime.utcnow(),
+                    details={"error_code": exc.error_code, "http_status": exc.http_status})
         return {
             "ok": False,
             "job_id": job_id,
@@ -335,6 +414,19 @@ def _run_inner(
         _set_status(job_id, "failed", error=str(exc), completed_at=datetime.utcnow())
         raise
 
+    return complete_job(operation, job_id, image_path, result, info)
+
+
+def complete_job(operation: str, job_id: str, image_path: str, result: Dict[str, Any],
+                 info: Dict[str, Any]) -> dict:
+    """
+    Store a successful describe/ocr/analyze result and mark the job completed.
+
+    `result` is the describer's output and `info` its model description
+    (model_id, revision, device, dtype). The local task and worker-remote
+    (workers/engines/remote_vision.py, a remote Florence-2 run) both end here, so a
+    job reads the same whichever engine ran it.
+    """
     payload = {
         "ok": True,
         "job_id": job_id,
@@ -364,18 +456,22 @@ def _run_inner(
     return payload
 
 
-def _set_status(job_id: str, status: str, **kwargs) -> None:
+def _set_status(job_id: str, status: str, details: Optional[Dict[str, Any]] = None, **kwargs) -> None:
     """Record job state, tolerating a Redis that is not there.
 
     The inference result is the valuable thing; losing the status write must
     not lose it. Every other task in this codebase treats Redis the same way.
+    `details` are extra fields of the Redis status (a failure's error_code).
     """
     try:
         from shared.redis_client import get_redis_client
 
-        get_redis_client().set_job_status(
+        redis_client = get_redis_client()
+        redis_client.set_job_status(
             job_id=job_id, job_type="main", status=status, **kwargs
         )
+        if details:
+            redis_client.update_job_progress(job_id, kwargs.get("progress", 0), **details)
     except Exception as exc:
         logger.warning("vision: could not set status for job %s: %s", job_id, exc)
     from shared.models import Job, JobStatus
@@ -544,6 +640,68 @@ def _start_vision_heartbeat(**kwargs):
     # prefork child whose init handlers block past four seconds, so the initial
     # probe must run after the signal returns, just like subsequent heartbeats.
     threading.Thread(target=start, name="vision-heartbeat-init", daemon=True).start()
+
+
+# ---------------------------------------------------------------------------
+# Faces worker: its own queue and its own heartbeat (vision-remote F7)
+# ---------------------------------------------------------------------------
+
+def consumes_faces_queue() -> bool:
+    """Does THIS process serve ``settings.faces_queue``? Same source as the vision check."""
+    try:
+        consume_from = celery_app.amqp.queues.consume_from or {}
+        return settings.faces_queue in set(consume_from)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("faces: could not read the consumed queues: %s", exc)
+        return False
+
+
+def publish_faces_heartbeat() -> bool:
+    """Write this worker's facial capabilities under the faces key, with the vision TTL.
+
+    Standalone face analysis (``image-faces-v1``) runs only on the faces queue, so its
+    readiness must describe the process that serves that queue: the vision heartbeat
+    describes worker-vision, whose image may lack the facial runtimes.
+    """
+    try:
+        from shared.redis_client import get_redis_client
+        from workers.vision.faces import capabilities as facial_capabilities
+
+        payload = {"faces": facial_capabilities(), "queue": settings.faces_queue,
+                   "published_at": time.time()}
+        return get_redis_client().set_faces_heartbeat(payload, HEARTBEAT_TTL_SECONDS)
+    except Exception as exc:
+        logger.warning("faces: could not publish the capabilities heartbeat: %s", exc)
+        return False
+
+
+def start_faces_heartbeat(interval: float = HEARTBEAT_INTERVAL_SECONDS):
+    """Publish once, then keep publishing on a daemon thread (None off the faces queue)."""
+    if not consumes_faces_queue():
+        return None
+    publish_faces_heartbeat()
+    stop_event = threading.Event()
+
+    def loop():
+        while not stop_event.wait(interval):
+            publish_faces_heartbeat()
+
+    thread = threading.Thread(target=loop, name="faces-heartbeat", daemon=True)
+    thread.start()
+    return thread, stop_event
+
+
+@worker_process_init.connect
+def _start_faces_heartbeat(**kwargs):
+    """Start the faces heartbeat off the init signal, like the vision one; never aborts startup."""
+    if not consumes_faces_queue():
+        return
+    def start():
+        try:
+            start_faces_heartbeat()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("faces: could not start the capabilities heartbeat: %s", exc)
+    threading.Thread(target=start, name="faces-heartbeat-init", daemon=True).start()
 
 
 @worker_process_init.connect

@@ -29,15 +29,18 @@ Manage execution engines (spec 0003) from the server shell.
         [--max-attempts 3] [--fallback local_direct|hold] [--on-no-engine hold|fail --fail-after 3600]
         [--max-wait 21600]
     python scripts/engines.py routes set document_conversion --step local
-    python scripts/engines.py routes set vision --step local
+    python scripts/engines.py routes set vision --step local [--step "modal_1,modal_2,modal_3,modal_4 min_backlog=15"]
     python scripts/engines.py routes delete transcription
         Feature routes (spec 0003): with a route, the feature's items queue in the
         backlog and the dispatcher (worker-dispatch, compose profile `engines`)
         places them step by step - transcription per job, document_conversion per
-        PDF page; vision is placed inline by the API (no backlog). Deleting a route
-        drains its backlog back to the default path. A remote step needs its engines
-        active and deployed, and a running worker-remote; document_conversion and
-        vision take local steps only.
+        PDF page, vision per /images/describe|ocr request (/images/analyze is placed
+        inline by the API, on local engines only). Deleting a route drains its
+        backlog back to the default path. A remote step needs its engines active and
+        deployed, and a running worker-remote; document_conversion takes local steps
+        only. A vision route with a remote step needs a local step, cannot mix local
+        and remote engines in one step, and its remote steps overflow: without
+        min_wait/min_backlog they get min_backlog=15 (docs/runbooks/vision-remote.md).
 
     python scripts/engines.py budget modal_1 --limit-usd 30 [--min-remaining-usd 0.5] [--tz UTC] [--anchor-day 1]
     python scripts/engines.py activate modal_1 | pause modal_1
@@ -48,18 +51,21 @@ Manage execution engines (spec 0003) from the server shell.
   service holding the private keys:
     docker compose --profile engines run --rm worker-remote python scripts/engines.py ...
 
-    python scripts/engines.py modal-lock
-        Regenerate backend/workers/engines/modal_apps/requirements-whisper-modal.lock
-        (every pin with sha256 hashes) with `uv pip compile`. Talks to PyPI only.
+    python scripts/engines.py modal-lock [--feature vision]
+        Regenerate the feature's hashed lock (every pin with sha256 hashes) with
+        `uv pip compile`: requirements-whisper-modal.lock for transcription (the
+        default), requirements-vision-modal.lock for vision. Talks to the package
+        indexes only.
 
     python scripts/engines.py test --engine modal_1 [--spend]
         Open the engine's credentials and check them against Modal: auth,
         workspace, is the app deployed. Starts no container. --spend also reads the
         account's billing report for the current period (free).
 
-    python scripts/engines.py modal-deploy --engine modal_1 [--feature transcription] [--dry-run] [--allow-unhashed]
-        Build and deploy the Whisper app with the engine's binding, verify it with
-        the CPU-only meta() function, and record the fingerprint on the engine.
+    python scripts/engines.py modal-deploy --engine modal_1 [--feature transcription|vision] [--dry-run] [--allow-unhashed]
+        Build and deploy the feature's app (ingestify-whisper, or ingestify-vision
+        for vision) with the engine's binding, verify it with the CPU-only meta()
+        function, and record the fingerprint on the engine.
 
   Several accounts (slice 4c), each in turn - one failing never stops the next:
     python scripts/engines.py modal-deploy --all [--dry-run]
@@ -304,9 +310,15 @@ def _remote(args) -> int:
     if args.command == "modal-lock":
         import subprocess
 
-        from workers.engines.modal_apps.files import LOCK_FILE, REQUIREMENTS_IN
+        if args.feature == "vision":
+            from workers.engines.modal_apps.vision_files import LOCK_FILE, REQUIREMENTS_IN
+            # torch comes from the cu129 index named in the .in; the lock keeps the index lines
+            extra = ["--emit-index-url", "--index-strategy", "unsafe-best-match"]
+        else:
+            from workers.engines.modal_apps.files import LOCK_FILE, REQUIREMENTS_IN
+            extra = []
         command = ["uv", "pip", "compile", str(REQUIREMENTS_IN), "--generate-hashes", "--python-version", "3.13",
-                   "--python-platform", "x86_64-manylinux_2_28", "--no-header", "-o", str(LOCK_FILE)]
+                   "--python-platform", "x86_64-manylinux_2_28", "--no-header", *extra, "-o", str(LOCK_FILE)]
         print("Running: " + " ".join(command))
         try:
             return subprocess.run(command, env={"PATH": __import__("os").environ.get("PATH", "/usr/bin:/bin"),
@@ -490,12 +502,13 @@ def main(argv=None) -> int:
         life = sub.add_parser(name, help=f"{name} an engine")
         life.add_argument("engine")
 
-    sub.add_parser("modal-lock", help="regenerate the hashed requirements lock of the Modal image")
+    lock_p = sub.add_parser("modal-lock", help="regenerate the hashed requirements lock of a Modal image")
+    lock_p.add_argument("--feature", default="transcription", choices=("transcription", "vision"))
     test = sub.add_parser("test", help="check a remote engine's credentials and deployment (no GPU)")
     test.add_argument("--engine", help="slug, e.g. modal_1")
     test.add_argument("--all", action="store_true", help="every remote engine with credentials, in turn")
     test.add_argument("--spend", action="store_true", help="also read the account's billing report")
-    deploy_p = sub.add_parser("modal-deploy", help="deploy the Whisper app to an engine's Modal account")
+    deploy_p = sub.add_parser("modal-deploy", help="deploy a feature's Modal app to an engine's Modal account")
     deploy_p.add_argument("--engine", help="slug, e.g. modal_1")
     deploy_p.add_argument("--all", action="store_true",
                           help="every Modal engine with credentials and a binding, one after the other")

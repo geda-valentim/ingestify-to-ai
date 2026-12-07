@@ -26,6 +26,10 @@ sys.meta_path.insert(0, Block())
 import workers.celery_app
 import workers.engines.remote_tasks
 import workers.engines.remote
+import workers.engines.remote_vision
+# What a remote vision item loads lazily when it finishes (remote_vision.finish / release)
+import workers.vision_tasks, workers.vision.image_input, workers.vision.errors, shared.vision_results
+import shared.vision_capabilities
 import workers.engines.modal_deploy
 import workers.engines.pipeline
 import workers.engines.adapters.modal

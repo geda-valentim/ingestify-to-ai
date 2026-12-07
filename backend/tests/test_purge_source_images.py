@@ -171,7 +171,7 @@ def env(fake_redis, tmp_path, monkeypatch):
         monkeypatch.setattr(module, "SessionLocal", factory)
     monkeypatch.setattr(service, "enqueue_export", lambda *args, **kwargs: None)
     monkeypatch.setattr(image_full_tasks, "dispatch", lambda *args: None)
-    monkeypatch.setattr(face_routes, "require_faces", lambda mode: {"models": []})
+    monkeypatch.setattr(face_routes, "require_faces", lambda mode, lane="faces": {"models": []})
     monkeypatch.setattr(image_routes, "_place_vision", lambda *args: engine_dispatch.Placement("today"))
 
     describer = Describer()

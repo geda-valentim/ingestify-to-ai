@@ -250,6 +250,11 @@ class Settings(BaseSettings):
     # Dedicated Celery queue: on the shared queue a 60s request would sit behind
     # a 10-minute PDF merge and 504 for reasons unrelated to vision.
     vision_queue: str = "ingestify-vision"
+    # Standalone face analysis (POST /images/faces, profile image-faces-v1) runs on
+    # its own CPU worker so it never waits behind a Florence-2 inference on the one
+    # vision slot. Always local: faces are biometric data (LGPD) and never routed to a
+    # remote engine. Setting it to the vision queue is the rollback.
+    faces_queue: str = "ingestify-faces"
 
     # Storage Settings
     result_ttl_seconds: int = 3600
