@@ -2,6 +2,19 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: faces no Modal pode ser publicado (API 1.20.1)
+
+**Por que é patch:** correção de configuração, sem mudança na API.
+
+**Correção**
+- **#164:** o perfil `faces-modal` só fica aprovado com `FACE_ANALYSIS_ENABLED` ligado, mas
+  worker-remote, worker-control, o watchdog, worker-dispatch e beat não recebiam a variável. O
+  primeiro deploy do `ingestify-faces` falhou com `MODEL_METADATA_CHANGED` (sem custo). Agora todo
+  processo de engine recebe a variável.
+
+**Rollout**
+- Recriar os serviços de engine (mudança de ambiente no compose).
+
 ## 2026-12: faces pode transbordar para o Modal (API 1.20.0)
 
 **Por que é minor:** `faces` passa a ser uma funcionalidade roteável (o enum de funcionalidade das
