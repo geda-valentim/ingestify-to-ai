@@ -58,7 +58,9 @@ def check(browser,url,mobile=False,expect_insecure=False,api_url='http://localho
         assert page.evaluate('isSecureContext') is False
         assert page.evaluate('typeof crypto.randomUUID')=='undefined'
         assert page.evaluate('typeof crypto.getRandomValues')=='function'
-    expect(page.get_by_text(re.compile('docker compose')).first).to_be_visible()
+    # The CLI is secondary: behind a closed "Comando equivalente (CLI)" disclosure.
+    expect(page.get_by_text('Comando equivalente (CLI)').first).to_be_visible()
+    expect(page.get_by_text(re.compile('docker compose')).first).to_be_hidden()
     page.get_by_role('tab',name='Configuração',exact=True).click()
     page.get_by_label('Zona do provider').fill('us-test-1')
     page.get_by_label('Instâncias desejadas').fill('2')
@@ -71,6 +73,9 @@ def check(browser,url,mobile=False,expect_insecure=False,api_url='http://localho
     expect(page.get_by_role('button',name='Aquecer',exact=True)).to_be_disabled()
     page.get_by_role('button',name='Aplicar escala',exact=True).click()
     expect(page.get_by_role('region',name='Revisar operação')).to_be_visible()
+    # confirm_paid_operation is sent only after the explicit cost tick.
+    expect(page.get_by_role('button',name='Confirmar e executar')).to_be_disabled()
+    page.get_by_role('checkbox',name=re.compile('Confirmo o custo máximo de US\\$ 0.1')).check()
     page.get_by_role('button',name='Confirmar e executar').click()
     expect(page.get_by_role('alert').filter(has_text='Falha temporária')).to_be_visible()
     page.get_by_role('button',name='Confirmar e executar').click()

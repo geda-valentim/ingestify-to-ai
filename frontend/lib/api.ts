@@ -804,9 +804,10 @@ async function adminGet<T>(path: string): Promise<T> {
 }
 
 /**
- * Execution engines, capacity and routing (spec 0003). Read-only on purpose: the
- * v1 admin UI shows state and the CLI command that changes it (spec 0003, 4.6.8),
- * so the mutation endpoints under /admin/engines and /admin/routing are not here.
+ * Execution engines, capacity and routing (spec 0003): the reads. The engine
+ * writes (activate, pause, test, reset-health, reconcile, capacity, GPUs) are
+ * `computeAdminApi` in `lib/engine-control-api.ts`; the CLI stays as a secondary
+ * "Comando equivalente (CLI)" disclosure on the engine pages.
  */
 export const computeApi = {
   adapters: () => adminGet<AdapterDescriptor[]>("/admin/engine-adapters"),

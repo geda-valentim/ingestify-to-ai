@@ -37,6 +37,7 @@ import type {
 } from "@/types/compute";
 import { FEATURE_TITLES } from "@/types/compute";
 import { formatDistanceToNow } from "date-fns";
+import { ptBR } from "date-fns/locale";
 import { NEXT_STEP_LABELS, guidedError } from "@/lib/admin-errors";
 
 /** Where the engines CLI runs (backend/scripts/engines.py is baked into the api image). */
@@ -89,11 +90,11 @@ const HEALTH: Record<
     icon: React.ComponentType<{ className?: string }>;
   }
 > = {
-  healthy: { tone: "ok", label: "Healthy", icon: CheckCircle2 },
-  unknown: { tone: "muted", label: "Not checked yet", icon: HelpCircle },
-  degraded: { tone: "warn", label: "Degraded", icon: AlertTriangle },
-  unhealthy: { tone: "bad", label: "Unhealthy", icon: AlertCircle },
-  exhausted: { tone: "bad", label: "Budget reached", icon: CircleDollarSign },
+  healthy: { tone: "ok", label: "Saudável", icon: CheckCircle2 },
+  unknown: { tone: "muted", label: "Não verificada", icon: HelpCircle },
+  degraded: { tone: "warn", label: "Degradada", icon: AlertTriangle },
+  unhealthy: { tone: "bad", label: "Com falha", icon: AlertCircle },
+  exhausted: { tone: "bad", label: "Orçamento atingido", icon: CircleDollarSign },
 };
 
 export function HealthBadge({
@@ -106,7 +107,7 @@ export function HealthBadge({
   const h = HEALTH[health] ?? HEALTH.unknown;
   return (
     <Pill tone={h.tone} icon={h.icon} title={reason ?? undefined}>
-      <span className="sr-only">Health: </span>
+      <span className="sr-only">Saúde: </span>
       {h.label}
     </Pill>
   );
@@ -116,18 +117,18 @@ export function StatusBadge({ status }: { status: EngineStatus }) {
   if (status === "active")
     return (
       <Pill tone="info" icon={CheckCircle2}>
-        Active
+        Ativo
       </Pill>
     );
   if (status === "paused")
     return (
       <Pill tone="muted" icon={PauseCircle}>
-        Paused
+        Pausado
       </Pill>
     );
   return (
     <Pill tone="muted" icon={Ban}>
-      Disabled
+      Desativado
     </Pill>
   );
 }
@@ -137,18 +138,18 @@ export function DeployStateBadge({ state }: { state: DeployState }) {
   if (state === "deployed")
     return (
       <Pill tone="ok" icon={CheckCircle2}>
-        Deployed
+        Deploy verificado
       </Pill>
     );
   if (state === "needs_redeploy")
     return (
       <Pill tone="warn" icon={AlertTriangle}>
-        Needs redeploy
+        Precisa de redeploy
       </Pill>
     );
   return (
     <Pill tone="muted" icon={AlertCircle}>
-      Not deployed
+      Sem deploy
     </Pill>
   );
 }
@@ -173,6 +174,16 @@ export function formatAgo(iso: string | null | undefined): string {
   if (!iso) return "never";
   try {
     return formatDistanceToNow(parseApiDate(iso), { addSuffix: true });
+  } catch {
+    return iso;
+  }
+}
+
+/** `formatAgo` for the pt-BR engine pages ("há 3 dias"). */
+export function formatAgoPt(iso: string | null | undefined): string {
+  if (!iso) return "nunca";
+  try {
+    return formatDistanceToNow(parseApiDate(iso), { addSuffix: true, locale: ptBR });
   } catch {
     return iso;
   }

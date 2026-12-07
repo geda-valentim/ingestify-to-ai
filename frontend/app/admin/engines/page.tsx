@@ -25,6 +25,7 @@ import {
 } from "@/components/admin/engine-views";
 import type { Engine, Feature } from "@/types/compute";
 import { CreateEngine } from "@/components/admin/engine-control";
+import { TestAllEnginesButton } from "@/components/admin/engine-actions";
 
 export default function EnginesPage() {
   const token = useAuthStore((s) => s.token);
@@ -36,7 +37,7 @@ export default function EnginesPage() {
     retry: adminRetry,
   });
 
-  if (query.isLoading) return <LoadingCards count={2} label="Loading engines" />;
+  if (query.isLoading) return <LoadingCards count={2} label="Carregando os motores" />;
   if (query.error && !query.data) {
     return <QueryError error={query.error} what="engines" onRetry={() => query.refetch()} />;
   }
@@ -50,19 +51,22 @@ export default function EnginesPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm text-muted-foreground">
-          {engines.length} engine{engines.length === 1 ? "" : "s"} · routing decides which one each feature uses.
+          {engines.length} motor{engines.length === 1 ? "" : "es"} · o roteamento decide qual cada funcionalidade usa.
         </p>
         <Freshness updatedAt={query.dataUpdatedAt} fetching={query.isFetching} />
       </div>
 
-      <CreateEngine />
+      <div className="flex flex-wrap items-start gap-2">
+        <CreateEngine />
+        <TestAllEnginesButton engines={engines} />
+      </div>
 
       {query.error ? <QueryError error={query.error} what="the latest engine state (showing the last one)" /> : null}
 
       {engines.length === 0 && (
         <Card>
           <CardContent className="pt-6 text-sm text-muted-foreground">
-            No engines yet. The built-in <code className="font-mono">local</code> engine is created when the API starts.
+            Nenhum motor ainda. O motor embutido <code className="font-mono">local</code> é criado quando a API inicia.
           </CardContent>
         </Card>
       )}
@@ -102,12 +106,6 @@ function EngineCard({ engine }: { engine: Engine }) {
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        {engine.health_reason && (
-          <p className="text-sm text-muted-foreground">
-            <span className="font-medium text-foreground">Why: </span>
-            {engine.health_reason}
-          </p>
-        )}
         {engine.config_error && (
           <p className="flex items-start gap-1.5 text-sm text-red-700 dark:text-red-400">
             <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" aria-hidden />
@@ -123,8 +121,8 @@ function EngineCard({ engine }: { engine: Engine }) {
         ) : (
           <p className="text-sm text-muted-foreground">
             {isLocal(engine)
-              ? "No capacity declared. Work still runs on this server's workers as before; capacity matters once a feature has a route."
-              : "No feature bound yet."}
+              ? "Nenhuma capacidade declarada. O trabalho continua nos workers deste servidor; a capacidade passa a valer quando uma funcionalidade tem rota."
+              : "Nenhuma funcionalidade ligada ainda."}
           </p>
         )}
         <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
@@ -136,7 +134,7 @@ function EngineCard({ engine }: { engine: Engine }) {
             href={`/admin/engines/${encodeURIComponent(engine.slug)}`}
             className="inline-flex items-center text-sm font-medium text-primary hover:underline"
           >
-            Details and commands
+            Detalhes e ações
             <ChevronRight className="h-4 w-4" aria-hidden />
           </Link>
         </div>
@@ -145,29 +143,29 @@ function EngineCard({ engine }: { engine: Engine }) {
   );
 }
 
-/** Only the local engine: say that this is complete, and how cloud capacity would be added. */
+/** Only the local engine: say that this is complete, and how cloud capacity would be added (setup guide, CLI). */
 function FreshInstallCard({ unconfigured }: { unconfigured: boolean }) {
   return (
     <Card className="border-dashed">
       <CardHeader className="pb-3">
         <CardTitle className="text-base flex items-center gap-2">
           <Info className="h-4 w-4 text-muted-foreground" aria-hidden />
-          Everything runs on this server
+          Tudo roda neste servidor
         </CardTitle>
         <CardDescription>
-          That is all Ingestify needs. If jobs sometimes pile up, a cloud engine (a Modal account) can take the
-          overflow, with a spending limit per period that it never goes past.
+          É tudo o que o Ingestify precisa. Se os jobs às vezes acumulam, um motor na nuvem (uma conta Modal) pode
+          absorver o excesso, com um limite de gasto por período que nunca é ultrapassado.
         </CardDescription>
       </CardHeader>
       <CardContent>
         <details className="group">
           <summary className="cursor-pointer text-sm font-medium text-primary hover:underline">
-            How to set it up
+            Como configurar
           </summary>
           <div className="mt-3 space-y-3">
             {unconfigured && (
               <CommandHint
-                title="1. Declare this server's GPU and how many replicas each feature runs"
+                title="1. Declare a GPU deste servidor e quantas réplicas cada funcionalidade roda"
                 commands={[
                   `${ENGINES_CLI} set-gpus gpu0:16:MyGPU`,
                   `${ENGINES_CLI} set-capacity local transcription --workers 1 --gpu-ref gpu0`,
@@ -175,9 +173,9 @@ function FreshInstallCard({ unconfigured }: { unconfigured: boolean }) {
               />
             )}
             <CommandHint
-              title={`${unconfigured ? "2" : "1"}. Import a Modal account (created paused; dry run without --apply)`}
+              title={`${unconfigured ? "2" : "1"}. Importe uma conta Modal (criada pausada; simulação sem --apply)`}
               commands={[`${ENGINES_CLI} import-modal-toml --limit-usd 30 --apply`]}
-              note="Then bind, deploy, test and activate it, and add it to a route: see each engine's page and the Routing tab."
+              note="Depois ligue funcionalidades, faça o deploy, teste, ative e inclua o motor numa rota: veja a página de cada motor e a aba Roteamento."
             />
           </div>
         </details>
