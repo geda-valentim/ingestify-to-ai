@@ -2,6 +2,58 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: onde cada job rodou, jobs presos, Modal sem pausa silenciosa e Docling 2.156.0 (API 1.17.0)
+
+**Por que é minor:** há endpoints novos, parâmetros e campos opcionais novos e códigos de erro
+novos. Nenhum campo ou endpoint existente é removido.
+
+**Novo**
+- **Onde cada job rodou (#147, #150):**
+  - cada tentativa local grava o worker Celery que a executou (`engine_usage.container_id`);
+  - `GET /admin/engines/usage-stats?feature=&period=24h|7d|30d&group_by=engine|worker`
+    (`platform.routing.read`): tentativas, sucessos, falhas por código, tempos p50/p95, custo;
+  - `GET /admin/engines/usage?job_id=`: as tentativas de um job e das páginas dele;
+  - `GET /admin/engines/workers`: engines e workers com contagens, para o filtro da lista;
+  - `GET /jobs` ganha, só para quem tem `platform.routing.read`: `engine`, `worker` e
+    `owner=all` (jobs de todos os usuários, com `owner: {id, email}`), e o campo `ran_on`
+    (engine e worker da última tentativa). Sem a permissão: 403 `JOB_FILTER_FORBIDDEN`.
+    Valor inválido de `owner`: 422 `JOB_OWNER_INVALID`. O padrão (`owner=me`) não muda.
+  - O detalhe, o resultado e o download de um job continuam só para o dono.
+  - Front: aba **Execuções** no admin; na lista de jobs, filtro "Worker", filtro "Usuários"
+    e selo "onde rodou" (só admin).
+- **Jobs presos (#146):**
+  - campo opcional `max_wait_seconds` nas rotas (300 s a 30 d; vazio = 6 h); um item que
+    espera mais que isso no backlog falha com `QUEUE_WAIT_EXCEEDED`;
+  - um job principal `pending` há mais de 120 min sem nada que o segure falha com
+    `JOB_PENDING_ORPHANED`;
+  - alerta `backlog_stalled` pelo webhook de engines quando o item mais velho de uma rota
+    espera mais de 30 min.
+
+**Correções**
+- **Números de tentativa (#146):** depois de recriar o backlog de uma rota, o despacho repetia
+  o número de tentativa e o job ficava preso para sempre. Agora a tentativa é a maior do job + 1.
+- **Modal sem pausa silenciosa (#148):** um deploy pago deixava uma "manutenção" que o watchdog
+  expirava na hora, mandando `max=0` e pausando a engine sem auditoria. Agora só um aquecimento
+  pago cria manutenção; ao expirar, o watchdog restaura a política do perfil e grava auditoria.
+  As reservas das operações são liberadas ao terminar.
+- **Ações de engine no admin (#149):** ativar, pausar, zerar saúde, testar, conciliar e editar
+  capacidade e GPUs agora são botões; cada confirmação diz onde a ação roda.
+
+**Dependências (#151)**
+- Docling 2.87.0 → 2.156.0 (docling-parse 7.28.0, docling-ibm-models 4.0.5, docling-core
+  2.109.0); httpx 0.28. O texto convertido muda um pouco: espaçamento corrigido em PDF, listas
+  de DOCX viram listas em Markdown, cabeçalhos e rodapés repetidos somem.
+
+**Rollout**
+- Colunas novas `job_dispatches.blocked_at` e `feature_routes.max_wait_seconds` e índice
+  `ix_usage_created_feature`: criados no boot da API. Nunca rodar `alembic upgrade` em produção.
+  Alembic: `a8e20028c9f5` → `a1e20028c9f5`.
+- Rebuild limpo de todas as imagens (o Docling novo não pode ser atualizado dentro de uma
+  imagem existente). A API sobe antes dos workers.
+- Depois do deploy: `python -m shared.engine_control.repair --dry-run`, conferir, rodar sem
+  `--dry-run`; depois `apply_profile` em modal_1..4 para restaurar o autoscaler.
+- Sem redeploy do Modal.
+
 ## 2026-12: diretório de usuários, teto de gasto remoto por usuário e vídeo sem áudio (API 1.16.0)
 
 **Por que é minor:** há endpoints novos, campos opcionais novos, duas permissões novas e
