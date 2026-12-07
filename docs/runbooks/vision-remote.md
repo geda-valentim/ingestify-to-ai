@@ -110,24 +110,26 @@ Para uma conta só: `$R modal-deploy --engine modal_2 --feature vision`.
 ## 3. Capacidade local (obrigatório antes da rota)
 
 Em produção, o binding local de `vision` está com `workers: 1`. Com a rota ativa, cada item precisa
-de um placement do despachante, e o kick do despachante é deduplicado a um por 500 ms. Com
-capacidade 1, cerca de 1,7 requisições por segundo e 0,3 a 0,4 s por tarefa, a vaga fica parada
-entre um placement e o próximo, a vazão local fica abaixo da taxa de chegada e o backlog cresce.
-Então os pedidos `wait=true` de quem não é admin terminam em 504 depois de 60 s. Por isso declare
-**pelo menos 2** antes do passo 4. Com 2, um item roda e o próximo já está publicado na fila. Cada
-processo do Florence usa cerca de 1,2 GB de VRAM, e o comando valida a VRAM:
+de um placement do despachante. Sem folga na fila, a vaga fica parada entre o fim de um item e o
+placement do próximo, a vazão local fica abaixo da taxa de chegada e o backlog cresce.
+
+Por isso o despachante usa **queue-ahead** no motor local: além das vagas em execução
+(`workers × executions_per_worker`), ele pode deixar `ENGINES_LOCAL_QUEUE_AHEAD_PER_WORKER × workers`
+itens publicados na fila `ingestify-vision`. O padrão é `{"vision": 1}`: com `workers: 1`, um item
+roda e o próximo já espera na fila. Esses itens não executam, então a conta de VRAM continua com
+`workers × executions_per_worker`. O transbordo para o Modal só é tentado além de "rodando + na fila".
+Transcrição e conversão de documentos ficam em 0. Um item na fila que nenhum worker pega em 120 s
+volta para o backlog pelo sweeper.
+
+Declare `workers` igual ao número real de réplicas do `worker-vision` (hoje 1). Não declare 2 para
+ganhar folga: isso agora soma 2 vagas e mais 2 itens de queue-ahead para uma réplica só.
 
 ```bash
-$E set-capacity local vision --workers 2 --gpu-ref gpu0
-$E list        # confira: local vision workers=2
+$E list        # confira: local vision workers=1
 ```
 
-O comando muda só a capacidade declarada. O `worker-vision` continua com 1 réplica. Com 1 réplica
-viva e 2 declaradas, o despachante registra um aviso
-(`vision: 1 local workers alive of 2 configured`) a cada tick, depois de 5 min. A saúde do motor
-não muda. Uma operação de controle de engines aplicada à visão local (deploy, cooldown, drain)
-regrava o binding com o `binding.workers` do perfil. Depois de qualquer operação desse tipo, confira
-`$E list` e declare 2 de novo, se for preciso.
+Para desligar o queue-ahead: `ENGINES_LOCAL_QUEUE_AHEAD_PER_WORKER='{}'` no `worker-dispatch` e na API
+(o watchdog da API também posiciona), e recrie os dois serviços.
 
 Antes do passo 4, meça a fila sem a rota: `docker compose exec -T redis redis-cli llen ingestify-vision`
 algumas vezes num horário de pico. Se a fila já acumula com o tráfego direto, não ligue a rota.

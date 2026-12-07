@@ -91,6 +91,25 @@ def bindings(config: dict) -> Dict[str, Binding]:
     return {feature: Binding(**raw) for feature, raw in (config.get("features") or {}).items()}
 
 
+def queue_ahead(adapter_type: str, feature: str, binding: Binding) -> int:
+    """
+    Items the dispatcher may place on a LOCAL engine beyond its running slots: they
+    wait on the feature's Celery queue so a worker never idles between items while
+    the backlog has work (settings.engines_local_queue_ahead_per_worker x workers).
+    Never part of `capacity`: they do not execute, so the VRAM budget ignores them.
+    """
+    if adapter_type != "local":
+        return 0
+    from shared.config import get_settings
+    per_worker = (get_settings().engines_local_queue_ahead_per_worker or {}).get(feature, 0)
+    return max(int(per_worker or 0), 0) * binding.workers
+
+
+def placement_limit(adapter_type: str, feature: str, binding: Binding) -> int:
+    """In-flight rows (reserved/spawning/running) at which the engine counts as full for placement"""
+    return binding.capacity + queue_ahead(adapter_type, feature, binding)
+
+
 def footprint_gb(feature: str, binding: Binding, vision_model_id: Optional[str] = None) -> float:
     return binding.vram_override_gb or default_vram_gb(feature, vision_model_id)
 

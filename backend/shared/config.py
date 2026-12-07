@@ -1,7 +1,7 @@
 import logging
 import re
 from functools import lru_cache
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 from urllib.parse import quote
 
 from pydantic import Field, ValidationError, ValidationInfo, field_validator, model_validator
@@ -411,6 +411,17 @@ class Settings(BaseSettings):
     # The media probe reads at most this many bytes of an upload, for at most this long
     probe_max_bytes: int = 8 * 1024 * 1024
     probe_timeout_seconds: int = 10
+    # Queue-ahead of a routed feature on the LOCAL engine, per configured worker: the
+    # dispatcher may have this many items per worker waiting on the feature's Celery
+    # queue on top of the running slots (workers x executions_per_worker), so a worker
+    # that finishes takes the next item at once instead of waiting for a tick. These
+    # items are not executing: the VRAM budget (capacity) is untouched, worker
+    # concurrency still bounds what runs. Remote steps (overflow) are tried only
+    # beyond running + queued. Only for fast features: a queued item that no worker
+    # claims within the sweeper's claim timeout (120 s) is released back to the
+    # backlog, so transcription and document conversion stay at 0.
+    # Env: ENGINES_LOCAL_QUEUE_AHEAD_PER_WORKER='{"vision": 1}'
+    engines_local_queue_ahead_per_worker: Dict[str, int] = {"vision": 1}
 
     # Remote engines (spec 0003, slice 4a): the optional worker-remote service
     # (compose profile `engines`, thread pool) consumes both queues; it alone holds

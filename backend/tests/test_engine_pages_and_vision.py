@@ -567,15 +567,29 @@ def test_with_a_vision_route_describe_and_ocr_join_the_backlog(world, vision_api
     assert world.job(response["job_id"]).status == JobStatus.PENDING
 
 
-def test_the_dispatcher_places_vision_items_up_to_the_local_capacity(world, vision_api):
+def test_the_dispatcher_places_vision_items_up_to_the_local_capacity_plus_its_queue_ahead(world, vision_api):
     route(world, "vision", [LOCAL])
     queue(world, "describe")
     queue(world, "ocr")
+    queue(world, "describe")
     result = world.tick()
-    assert len(result.placed) == 1  # vision workers=1: one Florence at a time
-    [run] = vision_runs(world)
-    assert run.name == DESCRIBE_TASK and run.queue == image_routes.settings.vision_queue
-    assert world.usage(run.kwargs["usage_id"]).subject_type == "job"
+    # vision workers=1: one Florence at a time, plus one item waiting on the vision queue
+    # (queue-ahead 1 per worker) so the worker takes it the moment it finishes
+    assert len(result.placed) == 2
+    runs = vision_runs(world)
+    assert [r.name for r in runs] == [DESCRIBE_TASK, OCR_TASK]
+    assert all(r.queue == image_routes.settings.vision_queue for r in runs)
+    assert world.usage(runs[0].kwargs["usage_id"]).subject_type == "job"
+    assert world.count(JobDispatch, feature="vision", state="waiting") == 1
+
+
+def test_without_queue_ahead_vision_is_placed_up_to_the_running_slots_only(world, vision_api, monkeypatch):
+    from shared.config import get_settings
+    monkeypatch.setattr(get_settings(), "engines_local_queue_ahead_per_worker", {})
+    route(world, "vision", [LOCAL])
+    queue(world, "describe")
+    queue(world, "ocr")
+    assert len(world.tick().placed) == 1
     assert world.count(JobDispatch, feature="vision", state="waiting") == 1
 
 
@@ -583,8 +597,9 @@ def test_a_placed_vision_item_runs_settles_and_frees_its_slot(world, vision_api,
     route(world, "vision", [LOCAL])
     response, item = queue(world, "describe")
     queue(world, "ocr")
+    queue(world, "ocr")
     world.tick()
-    [run] = vision_runs(world)
+    [run, _queued] = vision_runs(world)  # the second one waits on the vision queue (queue-ahead)
     world.redis.client.delete(dispatch.KICK_KEY)  # the kick dedup window of the submits
     kicks = len(world.celery.named(dispatch.TICK_TASK))
 
@@ -597,7 +612,7 @@ def test_a_placed_vision_item_runs_settles_and_frees_its_slot(world, vision_api,
     assert not (world.tmp / "images" / response["job_id"]).exists()  # the handoff is gone
 
     world.tick()
-    assert [r.name for r in vision_runs(world)] == [DESCRIBE_TASK, OCR_TASK]
+    assert [r.name for r in vision_runs(world)] == [DESCRIBE_TASK, OCR_TASK, OCR_TASK]
 
 
 def test_a_redelivered_vision_message_does_not_run_twice_nor_lose_the_image(world, vision_api, vision_worker,

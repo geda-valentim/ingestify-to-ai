@@ -11,6 +11,9 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 KEY = "engines:local:{feature}:{hostname}"
 TTL_SECONDS = 30
+# The heartbeats share db 0 with ~10^5 job keys: SCAN's default COUNT (10) walks them
+# in ~3*10^4 round trips (~2 s per feature in production, every dispatcher tick).
+SCAN_COUNT = 1000
 
 
 def _text(value):
@@ -20,7 +23,7 @@ def _text(value):
 def alive(feature: str, client) -> List[Dict[str, str]]:
     """Heartbeats currently alive for a feature, one per worker hostname"""
     workers = []
-    for key in client.scan_iter(match=KEY.format(feature=feature, hostname="*")):
+    for key in client.scan_iter(match=KEY.format(feature=feature, hostname="*"), count=SCAN_COUNT):
         data = client.hgetall(key)
         if data:
             entry = {_text(k): _text(v) for k, v in data.items()}

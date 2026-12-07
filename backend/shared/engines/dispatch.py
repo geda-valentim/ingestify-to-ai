@@ -43,7 +43,11 @@ PROBE_TASK = "workers.engines.tasks.probe_media"
 TICK_TASK = "workers.engines.tasks.dispatch_tick"
 SWEEP_TASK = "workers.engines.tasks.sweep_usage"
 KICK_KEY = "engines:kick"
-KICK_DEDUP_MS = 500
+# 100 ms (was 500): a worker that frees its slot right after another kick is refilled
+# within ~100 ms, well inside one vision item (~0.3 s). Ticks that overlap are
+# coalesced by worker-dispatch (dispatcher.run_serialized), so a short window cannot
+# pile ticks up.
+KICK_DEDUP_MS = 100
 # One trailing tick per dedup window: a kick that lands inside the window (a worker
 # that just freed its slot) is deferred by KICK_DEDUP_MS, never dropped
 KICK_PENDING_KEY = "engines:kick:pending"
@@ -431,10 +435,10 @@ def mark_published(session_factory, usage_id: int, now: Optional[datetime] = Non
 
 def kick(celery, redis_client=None) -> bool:
     """
-    Ask for a dispatcher tick now; deduplicated to one per 500 ms. A kick inside the
-    window is not lost: it schedules one trailing tick 500 ms later (at most one
-    pending at a time), so a slot freed just after a tick that found it busy is
-    placed within about 500 ms instead of waiting for the 5 s beat.
+    Ask for a dispatcher tick now; deduplicated to one per KICK_DEDUP_MS (100 ms). A
+    kick inside the window is not lost: it schedules one trailing tick a window later
+    (at most one pending at a time), so a slot freed just after a tick that found it
+    busy is placed within about 100 ms instead of waiting for the 5 s beat.
     """
     countdown = None
     try:
