@@ -25,12 +25,21 @@ One tick, as the leader of the epoch-fenced lease:
     routes being removed (`draining`) hand their backlog back to today's path
 
 Capacity is configured slots minus in-flight ledger rows (reserved/spawning/running,
-fallback rows included) - never heartbeats. Heartbeats only decide health.
+fallback rows included) - never heartbeats. Heartbeats only decide health. A local
+engine also takes its queue-ahead (capacity.queue_ahead): items published to the
+feature's Celery queue beyond the running slots, so its workers never idle between
+items while the backlog has work.
+
+Ticks of one worker-dispatch container are serialized (run_serialized): the lease
+holder is the container, so whichever prefork child receives a tick can lead, and a
+tick that finds another running asks it for one more round instead of being lost.
 """
 
 import logging
+import socket
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -41,7 +50,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from shared.engines import budget, dispatch, feature_health, ledger, pricing, routing, user_limits
-from shared.engines.capacity import bindings, deploy_state
+from shared.engines.capacity import bindings, deploy_state, placement_limit
 from shared.engines.store import in_flight
 from shared.models import AdminAudit, Engine, EngineFeatureState, EngineUsage, FeatureRoute, JobDispatch
 from workers.engines import executors, lease
@@ -155,9 +164,22 @@ def _lead(db: Session, holder: str, kind: str, now: datetime) -> Optional[int]:
         logger.warning(f"[ENGINES] {holder} lost the dispatcher lease (epoch {epoch})")
         _leadership.pop(holder, None)
     epoch = lease.acquire(db, holder, kind, now)
+    if epoch is None and kind == "dispatcher":
+        # Another prefork child of this container leads: same holder, same epoch. Safe
+        # only because the container's ticks never overlap (run_serialized)
+        epoch = lease.adopt(db, holder, now)
     if epoch is not None:
         _leadership[holder] = epoch
     return epoch
+
+
+def dispatcher_holder() -> str:
+    """
+    The lease holder of worker-dispatch: the container (its hostname), not the
+    process. With --concurrency=2 a tick lands on either prefork child; a holder per
+    process left every tick of the non-leader child doing nothing.
+    """
+    return f"dispatcher:{socket.gethostname()}"
 
 
 def run_tick(*, celery, session_factory=None, holder: Optional[str] = None, kind: str = "dispatcher",
@@ -170,7 +192,7 @@ def run_tick(*, celery, session_factory=None, holder: Optional[str] = None, kind
     stays in the backlog.
     """
     now = now or datetime.utcnow()
-    holder = holder or f"{kind}:{ledger.holder_id()}"
+    holder = holder or (dispatcher_holder() if kind == "dispatcher" else f"{kind}:{ledger.holder_id()}")
     result = TickResult()
     db = _session(session_factory)
     try:
@@ -198,6 +220,88 @@ def run_tick(*, celery, session_factory=None, holder: Optional[str] = None, kind
         db.close()
     _mirror(result.job_changes, redis_client)
     return result
+
+
+# --- one tick at a time per container ------------------------------------------------
+
+TICK_LOCK_KEY = "engines:tick:lock"
+TICK_AGAIN_KEY = "engines:tick:again"
+# Longer than dispatch_tick's time_limit (60 s): a running tick never loses the lock.
+# A child killed mid-tick (OOM) holds it until it expires; ticks resume after that.
+TICK_LOCK_MS = 65_000
+# Rounds one task may run for ticks requested while it ticked; then it hands over
+TICK_MAX_ROUNDS = 20
+TICK_MAX_SECONDS = 30.0
+
+
+def _release_tick_lock(redis, token: str) -> None:
+    held = redis.get(TICK_LOCK_KEY)
+    if held is not None and (held.decode() if isinstance(held, bytes) else held) == token:
+        redis.delete(TICK_LOCK_KEY)
+
+
+@dataclass
+class SerializedTicks:
+    rounds: int = 0
+    deferred: bool = False  # another tick was running: it was asked for one more round
+    placed: int = 0
+    failed: int = 0
+    drained: int = 0
+    led: bool = False
+    epoch: Optional[int] = None
+
+
+def run_serialized(*, celery, redis=None, tick: Optional[Callable[[], TickResult]] = None,
+                   clock=time.monotonic) -> SerializedTicks:
+    """
+    worker-dispatch's tick: at most one at a time across the container's processes,
+    and never lost. A tick that finds another running sets TICK_AGAIN_KEY and returns;
+    the running one does one more round for it (rounds coalesce). The lock fails
+    closed: without Redis there is no tick (and no broker to deliver one either).
+    """
+    tick = tick or (lambda: run_tick(celery=celery))
+    out = SerializedTicks()
+    try:
+        if redis is None:
+            from shared.redis_client import get_redis_client
+            redis = get_redis_client().client
+        token = uuid.uuid4().hex
+        if not redis.set(TICK_LOCK_KEY, token, nx=True, px=TICK_LOCK_MS):
+            redis.set(TICK_AGAIN_KEY, "1", px=TICK_LOCK_MS)
+            # The holder may have checked TICK_AGAIN_KEY and released just before the
+            # set above: try once more, so the request is never left without a ticker
+            if not redis.set(TICK_LOCK_KEY, token, nx=True, px=TICK_LOCK_MS):
+                out.deferred = True
+                return out
+    except Exception as e:
+        logger.warning(f"[ENGINES] Tick skipped: the tick lock could not be read ({type(e).__name__})")
+        return out
+    started = clock()
+    try:
+        while True:
+            redis.delete(TICK_AGAIN_KEY)  # this round serves every request made so far
+            result = tick()
+            out.rounds += 1
+            out.placed += len(result.placed)
+            out.failed += len(result.failed)
+            out.drained += len(result.drained)
+            out.led, out.epoch = result.led, result.epoch
+            if not redis.get(TICK_AGAIN_KEY):
+                _release_tick_lock(redis, token)
+                # A request may land between the check and the release: take it back
+                if not redis.get(TICK_AGAIN_KEY) or not redis.set(TICK_LOCK_KEY, token, nx=True, px=TICK_LOCK_MS):
+                    return out
+            if out.rounds >= TICK_MAX_ROUNDS or clock() - started >= TICK_MAX_SECONDS:
+                _release_tick_lock(redis, token)
+                dispatch.kick(celery)  # the pending request goes on in a fresh task
+                return out
+            redis.pexpire(TICK_LOCK_KEY, TICK_LOCK_MS)
+    except BaseException:
+        try:
+            _release_tick_lock(redis, token)
+        except Exception:
+            pass
+        raise
 
 
 def _mirror(changes, redis_client) -> None:
@@ -495,7 +599,9 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
         if placement_blocked(db, locked, route.feature):
             db.rollback()
             return "maintenance"
-        if in_flight(db, locked.id, feature) >= binding.capacity:
+        # Local engines also hold their queue-ahead (items waiting on the Celery queue):
+        # a step after this one (overflow) is tried only beyond running + queued
+        if in_flight(db, locked.id, feature) >= placement_limit(locked.adapter_type, feature, binding):
             db.rollback()
             _set_full(db, locked.id, feature, now)
             return "full"

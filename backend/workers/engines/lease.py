@@ -73,6 +73,20 @@ def renew(db: Session, epoch: int, holder: str, kind: str, now: Optional[datetim
     return n == 1
 
 
+def adopt(db: Session, holder: str, now: Optional[datetime] = None) -> Optional[int]:
+    """
+    The current epoch, renewed, when `holder` (a worker-dispatch container) already
+    leads through another of its processes; None otherwise. The caller guarantees
+    that the holder's ticks never overlap.
+    """
+    row = (db.query(DispatcherLease.epoch, DispatcherLease.holder, DispatcherLease.holder_kind)
+           .filter(DispatcherLease.id == 1).one_or_none())
+    db.commit()
+    if row is None or row.holder != holder or row.holder_kind != "dispatcher":
+        return None
+    return row.epoch if renew(db, row.epoch, holder, "dispatcher", now) else None
+
+
 def release(db: Session, epoch: int) -> None:
     db.execute(update(DispatcherLease).where(DispatcherLease.id == 1, DispatcherLease.epoch == epoch)
                .values(holder=None).execution_options(synchronize_session=False))
