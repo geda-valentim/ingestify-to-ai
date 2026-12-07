@@ -226,6 +226,47 @@ def test_a_page_whose_job_wants_image_assets_never_overflows(world):  # noqa: F8
     assert len(tick(world).placed) == 1 and on_modal(world) == 0
 
 
+def test_local_only_pages_never_hide_an_eligible_page_from_the_overflow(world):  # noqa: F811
+    """
+    A long document with image assets is split first, then one without: the backlog
+    is past the threshold and the local worker is busy. The assets pages are refused
+    on Modal for good, so they are submitted without remote_allowed and stay out of
+    the dispatcher's remote window (its head rows); the eligible page overflows.
+    """
+    from workers.engines import dispatcher
+
+    add_modal(world)
+    save_route(world, "local", "modal_1")
+    first, first_numbers = _document(world)
+    with world.Session() as db:
+        db.add(JobConfiguration(job_id=first, operation="conversion", options={"image_mode": "referenced"},
+                                fingerprint="f" * 64))
+        db.commit()
+    submit(world, first, first_numbers, [1])
+    assert len(tick(world).placed) == 1  # the local worker is busy
+    submit(world, first, first_numbers, range(2, THRESHOLD + 3))
+    assert THRESHOLD + 1 > dispatcher.HEAD
+    assert item_of(world, first_numbers[2]).remote_allowed is False
+    second, second_numbers = add_document(world, pages=1, minio=False)
+    submit(world, second, second_numbers, [1])
+    eligible = item_of(world, second_numbers[1])
+    assert eligible.remote_allowed is True
+    assert tick(world).placed == [(eligible.id, "modal_1", 2)]
+
+
+def test_a_page_retry_is_queued_without_remote_allowed(world):  # noqa: F811
+    """page_retry submits the whole PDF (needs_page_file): never remote, so never in the remote window"""
+    add_modal(world)
+    save_route(world, "local", "modal_1")
+    job_id, numbers = add_document(world, pages=1, minio=False)
+    payload = dispatch.page_payload(page_job_id=numbers[1], parent_job_id=job_id, page_number=1, options={},
+                                    source_pdf_path=str(world.tmp / job_id / "doc.pdf"), today_queue="ingestify")
+    assert dispatch.submit(feature=FEATURE, job_id=job_id, subject_type="page", subject_id=numbers[1], user_id=ROOT,
+                           remote_use=True, payload=payload, today=None, celery=world.celery,
+                           session_factory=world.Session) == "queued"
+    assert item_of(world, numbers[1]).remote_allowed is False
+
+
 def test_the_users_us5_limit_counts_what_every_feature_already_spent(world):  # noqa: F811
     add_modal(world)
     save_route(world, "local", "modal_1")

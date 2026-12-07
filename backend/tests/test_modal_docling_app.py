@@ -222,8 +222,11 @@ def test_the_bake_downloads_the_pinned_commits_points_the_refs_and_writes_a_mani
         return str(snapshot)
 
     cache, manifest_path = str(tmp_path / "hf"), tmp_path / "manifest.json"
+    checked = []
     manifest = docling_weights.bake(cache, str(manifest_path), download=download, rapidocr_dir=ocr_dir,
-                                    versions=lambda: dict(dp.DOCLING_VERSIONS, torch="2.13.0+cu129"))
+                                    versions=lambda: dict(dp.DOCLING_VERSIONS, torch="2.13.0+cu129"),
+                                    ocr_check=lambda d: checked.append(d) or {"det.onnx": str(d / "det.onnx")})
+    assert checked == [ocr_dir] and manifest["ocr_loaded"] == ["det.onnx"]
     assert calls == [(m["repo"], m["revision"], str(Path(cache) / "hub")) for m in models]
     for model in models:
         ref = docling_weights.repo_dir(Path(cache) / "hub", model["repo"]) / "refs" / model["ref"]
@@ -258,10 +261,42 @@ def test_the_bake_fails_on_another_commit_another_blob_or_another_docling(tmp_pa
     with pytest.raises(docling_weights.WeightsError, match="docling 2.87.0 is installed"):
         docling_weights.bake(str(tmp_path / "c"), str(tmp_path / "c.json"), download=download, rapidocr_dir=ocr_dir,
                              versions=lambda: dict(dp.DOCLING_VERSIONS, docling="2.87.0"))
+    def ocr_elsewhere(models_dir):
+        raise docling_weights.WeightsError("docling's OCR loaded ['/root/.cache/rec.onnx']")
+
+    with pytest.raises(docling_weights.WeightsError, match="OCR loaded"):
+        docling_weights.bake(str(tmp_path / "e"), str(tmp_path / "e.json"), download=download,
+                             ocr_check=ocr_elsewhere, **kwargs)
+    assert not (tmp_path / "e.json").exists()
     (ocr_dir / "det.onnx").write_bytes(b"other")
     with pytest.raises(docling_weights.WeightsError, match="rapidocr: det.onnx has sha256"):
         docling_weights.bake(str(tmp_path / "d"), str(tmp_path / "d.json"), download=download, **kwargs)
     assert not (tmp_path / "d.json").exists()
+
+
+def _needs_docling_ocr():
+    if core.docling_version() is None or importlib_util.find_spec("rapidocr") is None \
+            or importlib_util.find_spec("onnxruntime") is None:
+        pytest.skip("docling, rapidocr or onnxruntime is not installed in this image")
+
+
+def test_docling_ocr_loads_exactly_the_bundled_rapidocr_models_offline():
+    """
+    The real check the image build runs: docling 2.156's default OCR (the `quality`
+    preset's) on a bitmap, every connection refused, loads the three pinned ONNX
+    files of the rapidocr wheel and nothing else (no download of its own)
+    """
+    _needs_docling_ocr()
+    models_dir = docling_weights.rapidocr_models_dir()
+    loaded = docling_weights.check_ocr_offline()
+    assert loaded == {name: str(models_dir / name) for name in dp.RAPIDOCR_MODELS}
+
+
+def test_the_ocr_check_fails_when_docling_loads_other_models(monkeypatch):
+    _needs_docling_ocr()
+    monkeypatch.setattr(dp, "RAPIDOCR_MODELS", {"PP-OCRv6_det_small.onnx": "0" * 64, "other_rec.onnx": "0" * 64})
+    with pytest.raises(docling_weights.WeightsError, match="OCR loaded"):
+        docling_weights.check_ocr_offline()
 
 
 # --- a third app: nothing of Whisper or vision moves ----------------------------------------------
@@ -562,6 +597,42 @@ def test_a_pdf_docling_cannot_convert_fails_the_page_not_the_engine():
     result, usage = dp.parse_response(_handle(_request(), convert=broken)[0])
     assert result["ok"] is False and result["error"]["code"] == "CONVERSION_FAILED"
     assert "not valid" in result["error"]["message"] and usage["pages"] == 0
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("The following RapidOCR paths do not exist"),
+                                   ImportError("onnxruntime"), RuntimeError("LocalEntryNotFoundError: offline")])
+def test_a_converter_the_container_cannot_build_fails_the_call_not_the_page(error):
+    """
+    Not ok=False CONVERSION_FAILED: the page is not at fault, the call fails (the
+    worker counts it against the engine and requeues the page)
+    """
+    def cannot_build(options):
+        raise error
+
+    converted = []
+    with pytest.raises(type(error)):
+        _handle(_request(ocr=True), converters=docling_runner.ConverterCache(cannot_build),
+                convert=lambda converter, path: converted.append(path))
+    assert converted == []
+
+
+def test_building_a_converter_loads_its_pipeline(monkeypatch):
+    """docling loads its models on the first convert: the build does it, so a model that cannot load fails it"""
+    if core.docling_version() is None:
+        pytest.skip("docling is not installed in this image")
+    calls = []
+    converter = SimpleNamespace(initialize_pipeline=lambda fmt: calls.append(fmt))
+    monkeypatch.setattr(core, "build_converter", lambda **kwargs: (converter, "pdf", "dlparse_v4", "cuda/4"))
+    options = dp.clean_options(dict(dp.WARM_FLAGS, ocr=True, num_threads=4, filename="page_0001.pdf"))
+    assert docling_runner.build_converter(options) is converter
+    assert [getattr(fmt, "value", fmt) for fmt in calls] == ["pdf"]
+
+    def missing(fmt):
+        raise FileNotFoundError("model.safetensors")
+
+    converter.initialize_pipeline = missing
+    with pytest.raises(FileNotFoundError):
+        docling_runner.build_converter(options)
 
 
 @pytest.mark.parametrize("error", [MemoryError("oom"), RuntimeError("CUDA out of memory. Tried to allocate"),

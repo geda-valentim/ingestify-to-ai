@@ -27,7 +27,9 @@ this module keeps the page:
     finish       a converted page is published exactly like a local one
                  (page_pipeline.publish_page: Redis, Elasticsearch, MinIO, MySQL,
                  recount, merge trigger by task name); a page the container could not
-                 convert (ok=False) fails with a catalog code, without blaming the engine
+                 convert (ok=False) gets a catalog code without blaming the engine:
+                 PAGE_CONVERSION_FAILED is counted and goes back to the local step
+                 (RETRIED_LOCALLY), PAGE_PDF_INVALID fails the page
 
 Imports nothing heavy: no docling, pypdf, workers.tasks or workers.converter.
 """
@@ -56,6 +58,12 @@ ITEM_ERROR_CODES = {
     "INVALID_PDF": "PAGE_PDF_INVALID",
 }
 DEFAULT_ITEM_ERROR = "PAGE_CONVERSION_FAILED"
+# docling failed on the page inside the container: as a local conversion failure, the
+# attempt counts toward max_attempts and the page goes back to the backlog for the
+# local step only (the container's converter may be what failed, not the PDF).
+# PAGE_PDF_INVALID stays terminal.
+RETRIED_LOCALLY = frozenset({"PAGE_CONVERSION_FAILED"})
+FAILED_PAGE_EXCLUDE_MINUTES = 24 * 60
 PAGE_FILE_MISSING = "PAGE_FILE_MISSING"
 # Catalog codes a remote page can end with (tests check each is bilingual)
 CATALOG_CODES = tuple(sorted(set(ITEM_ERROR_CODES.values()) | {DEFAULT_ITEM_ERROR, PAGE_FILE_MISSING}))
@@ -254,7 +262,8 @@ def finish(page: PageItem, output: Dict[str, Any], page_stores: page_pipeline.Pa
     """
     Publish the converted page like the local task. None when it completed;
     (code, message) when the container reported the page as not convertible (the
-    caller fails the page through the backlog). Raises Superseded when a page retry
+    caller settles it through the backlog: RETRIED_LOCALLY codes go back to the
+    local step, the others fail the page). Raises Superseded when a page retry
     replaced this attempt while it ran: nothing was published.
     """
     if not output.get("ok"):

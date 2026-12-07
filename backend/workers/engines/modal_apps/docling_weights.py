@@ -7,8 +7,11 @@ The Docling models baked into the ingestify-docling image (docling-remote, D3).
 The bake downloads each pinned repository at its commit into the Hugging Face cache
 (MODEL_CACHE_DIR/hub), points the ref docling asks for (`main`, `v2.3.0`) at that
 commit, checks the sha256 of every weight file against docling_protocol.MODELS,
-checks RapidOCR's bundled ONNX models against RAPIDOCR_MODELS, and writes a manifest
-(MANIFEST_PATH) of what is there. Any mismatch fails the image build.
+checks RapidOCR's bundled ONNX models against RAPIDOCR_MODELS, runs docling's own
+OCR model once with the network refused and checks it loaded exactly those files
+(check_ocr_offline: a docling that resolved other OCR models would download them in
+every container), and writes a manifest (MANIFEST_PATH) of what is there. Any
+mismatch fails the image build.
 
 At start the container runs verify(): each ref still names the pinned commit and
 each weight file is the pinned blob (the cache names LFS blobs by their sha256, so
@@ -106,6 +109,70 @@ def _check_rapidocr(models_dir: Optional[Path]) -> Dict[str, str]:
     return seen
 
 
+def _ocr_sample():
+    """A small bitmap with a line of text (numpy RGB), so RapidOCR runs detection, cls and recognition"""
+    import numpy
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (480, 96), "white")
+    ImageDraw.Draw(image).text((12, 36), "INGESTIFY OCR 2026", fill="black")
+    return numpy.array(image)
+
+
+def check_ocr_offline(models_dir: Optional[Path] = None) -> Dict[str, str]:
+    """
+    Run docling's own OCR model once, as docling_pipeline_core leaves it (the default
+    OcrAutoOptions of PdfPipelineOptions: the `quality` preset's OCR), on a bitmap,
+    with every outgoing connection refused. It must load exactly the RapidOCR models
+    of RAPIDOCR_MODELS, from the rapidocr wheel: a docling or rapidocr that resolves
+    other models (and would download them in a container) fails the image build.
+    -> {file name: path loaded}. Needs docling, rapidocr and onnxruntime (the image).
+    """
+    import socket
+
+    import onnxruntime
+    from docling.datamodel.accelerator_options import AcceleratorOptions
+    from docling.datamodel.pipeline_options import OcrAutoOptions, PdfPipelineOptions
+    from docling.models.stages.ocr.auto_ocr_model import OcrAutoModel
+    from docling.models.stages.ocr.rapid_ocr_model import RapidOcrModel
+
+    models_dir = Path(models_dir or rapidocr_models_dir() or "")
+    options = PdfPipelineOptions().ocr_options
+    if not isinstance(options, OcrAutoOptions):
+        raise WeightsError(f"docling's default OCR options are {type(options).__name__}, not OcrAutoOptions: "
+                           "update check_ocr_offline")
+    loaded: List[str] = []
+    attempts: List[str] = []
+    session_class, connect = onnxruntime.InferenceSession, socket.socket.connect
+
+    class RecordingSession(session_class):
+        def __init__(self, path_or_bytes, *args, **kwargs):
+            loaded.append(path_or_bytes if isinstance(path_or_bytes, str) else repr(type(path_or_bytes)))
+            super().__init__(path_or_bytes, *args, **kwargs)
+
+    def refuse(sock, address):
+        attempts.append(str(address))
+        raise OSError(f"check_ocr_offline: no network ({address})")
+
+    onnxruntime.InferenceSession, socket.socket.connect = RecordingSession, refuse
+    try:
+        model = OcrAutoModel(enabled=True, artifacts_path=None, options=options,
+                             accelerator_options=AcceleratorOptions(device="cpu", num_threads=1))
+        engine = getattr(model, "_engine", None)
+        if not isinstance(engine, RapidOcrModel):
+            raise WeightsError(f"docling's auto OCR picked {type(engine).__name__}, not RapidOCR")
+        engine.reader(_ocr_sample())  # RapidOCR opens its ONNX sessions on first use
+    finally:
+        onnxruntime.InferenceSession, socket.socket.connect = session_class, connect
+    if attempts:
+        raise WeightsError(f"docling's OCR tried to reach the network: {attempts[:3]}")
+    found = {Path(path).name: path for path in loaded}
+    expected = {name: str(models_dir / name) for name in protocol.RAPIDOCR_MODELS}
+    if len(loaded) != len(found) or found != expected:
+        raise WeightsError(f"docling's OCR loaded {sorted(loaded)}, pinned {sorted(expected.values())}")
+    return found
+
+
 def verify(cache_dir: str = protocol.MODEL_CACHE_DIR, *, hash_files: bool = False,
            rapidocr_dir: Optional[Path] = None, check_rapidocr: bool = True) -> Dict[str, Any]:
     """The pinned models as found in the cache; WeightsError when one differs"""
@@ -118,8 +185,12 @@ def verify(cache_dir: str = protocol.MODEL_CACHE_DIR, *, hash_files: bool = Fals
 
 def bake(cache_dir: str = protocol.MODEL_CACHE_DIR, manifest_path: str = protocol.MANIFEST_PATH,
          download: Optional[Callable[..., str]] = None, versions: Optional[Callable[[], Dict]] = None,
-         rapidocr_dir: Optional[Path] = None) -> Dict[str, Any]:
-    """Download the pinned snapshots, point docling's refs at them, verify, write the manifest"""
+         rapidocr_dir: Optional[Path] = None,
+         ocr_check: Optional[Callable[[Optional[Path]], Dict[str, str]]] = None) -> Dict[str, Any]:
+    """
+    Download the pinned snapshots, point docling's refs at them, verify, run docling's
+    OCR offline on the bundled RapidOCR models (check_ocr_offline), write the manifest
+    """
     if download is None:
         from huggingface_hub import snapshot_download as download
     hub = hub_dir_of(cache_dir)
@@ -137,7 +208,8 @@ def bake(cache_dir: str = protocol.MODEL_CACHE_DIR, manifest_path: str = protoco
     for name, pinned in protocol.DOCLING_VERSIONS.items():
         if installed.get(name) != pinned:
             raise WeightsError(f"{name} {installed.get(name)} is installed, pinned {pinned}")
-    manifest = {**found, "versions": installed, "docling_version": installed.get("docling"),
+    ocr_loaded = (ocr_check or check_ocr_offline)(rapidocr_dir)
+    manifest = {**found, "ocr_loaded": sorted(ocr_loaded), "versions": installed, "docling_version": installed.get("docling"),
                 "protocol": protocol.PROTOCOL_VERSION}
     Path(manifest_path).parent.mkdir(parents=True, exist_ok=True)
     Path(manifest_path).write_text(json.dumps(manifest, sort_keys=True))

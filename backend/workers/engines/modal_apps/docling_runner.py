@@ -13,7 +13,8 @@ account's state Dict and its own container id. It mirrors vision_runner.py:
        and convert it with docling_pipeline_core - the local worker's own code path,
        so markdown and metadata match a local conversion of the same page
     4. a PDF docling cannot convert answers ok=False (CONVERSION_FAILED); CUDA and
-       memory failures fail the call (they are the engine's)
+       memory failures fail the call (they are the engine's), and so does a converter
+       the container cannot build (its models are loaded when it is built)
     5. answer the result plus usage: exec interval, cold start (first input of the
        container only), container id, GPU, model, fingerprint, pages, docling version
 """
@@ -109,6 +110,14 @@ def build_converter(options: Dict[str, Any], *, device: str = "cuda"):
     if accelerator == "default":
         # docling could not take the device: it would pick its own (maybe the CPU)
         raise DeviceUnavailable(f"docling did not accept device={device}")
+    # docling builds its pipeline (and loads the layout, table and OCR models) on the
+    # first convert: load them here, so a model that cannot load fails the build (the
+    # engine's failure) and not the conversion of a page (RapidOCR still opens its
+    # ONNX sessions on first use; the image build checks those, docling_weights)
+    initialize = getattr(converter, "initialize_pipeline", None)
+    if initialize is not None:
+        from docling.datamodel.base_models import InputFormat
+        initialize(InputFormat.PDF)
     return converter
 
 
@@ -175,8 +184,12 @@ def handle(request_raw: Any, *, converters: ConverterCache, state, container_id:
     with tempfile.TemporaryDirectory(dir=tmp_dir) as work:
         path = Path(work) / options["filename"]
         path.write_bytes(request.pop("pdf"))
+        # Outside the try: a converter this container cannot build (a model it cannot
+        # load, an OCR runtime that fails to start) is the engine's failure, never the
+        # page's - the call fails, the worker counts it against the engine and requeues
+        # the page
+        converter = converters.get(options)
         try:
-            converter = converters.get(options)
             converted = convert(converter, path)
             result = {"ok": True, "markdown": converted["markdown"], "metadata": converted["metadata"],
                       "page_count": int(converted.get("page_count") or 0)}

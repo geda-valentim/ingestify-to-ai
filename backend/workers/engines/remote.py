@@ -44,6 +44,7 @@ import functools
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -246,6 +247,22 @@ class RemoteFeature:
         """Can an item error with this code be the container's fault (then it never clears the failure count)?"""
         return False
 
+    def item_error_policy(self, code: str) -> "ItemErrorPolicy":
+        """What an item error with this code does to the backlog row (default: the item fails for good)"""
+        return ITEM_ERROR_TERMINAL
+
+
+@dataclass(frozen=True)
+class ItemErrorPolicy:
+    """settle_failed's arguments for an item the container reported with an error code"""
+    counts: bool = False  # toward the route's max_attempts
+    terminal: bool = True  # the item fails now
+    exclude_minutes: Optional[int] = None  # keep it off this engine (when requeued)
+    remote_allowed: Optional[bool] = None  # False: requeued for the local step only
+
+
+ITEM_ERROR_TERMINAL = ItemErrorPolicy()
+
 
 class TranscriptionRemote(RemoteFeature):
     """Whisper on the ingestify-whisper app: the media, live captions, finish_transcription"""
@@ -374,6 +391,19 @@ class DocumentConversionRemote(RemoteFeature):
 
     def spawn_extra(self, a: Attempt) -> Dict[str, Any]:
         return remote_docling.spawn_extra(a.engine)
+
+    def blames_engine(self, code: str) -> bool:
+        # docling failed inside the container: the page may be fine (the local worker
+        # retries it), so it never clears the feature's failure count
+        return code in remote_docling.RETRIED_LOCALLY
+
+    def item_error_policy(self, code: str) -> ItemErrorPolicy:
+        if code in remote_docling.RETRIED_LOCALLY:
+            # As a local conversion failure: counted, not terminal, and back to the local
+            # step only (every remote engine runs the same image)
+            return ItemErrorPolicy(counts=True, terminal=False,
+                                   exclude_minutes=remote_docling.FAILED_PAGE_EXCLUDE_MINUTES, remote_allowed=False)
+        return ITEM_ERROR_TERMINAL
 
     def finish(self, a: Attempt, path: Path, result) -> Optional[Tuple[str, str]]:
         stores = remote_docling.stores(celery=a.celery, session_factory=a.session_factory,
@@ -780,12 +810,17 @@ def _settle_item_error(usage_id: int, engine: Engine, holder: str, item_error, a
     """
     The call worked but the container reported the item itself with an error code
     (a vision image with a Florence code; strategy.finish already failed the job with
-    it, as the local worker does; a document page docling could not convert):
-    terminal for the item, not counted, charged what ran, and not the engine's fault.
+    it, as the local worker does; a document page docling could not convert).
+    strategy.item_error_policy decides: by default terminal for the item, not
+    counted; a page docling failed on goes back to the local step, counted. Charged
+    what ran either way, and not the engine's fault.
     """
     code, message = item_error
-    _, change = ledger.settle_failed(usage_id, holder, error_code=code[:32], detail=message, counts=False,
-                                     terminal=True, session_factory=session_factory, actual_usd=actual,
+    policy = strategy.item_error_policy(code)
+    _, change = ledger.settle_failed(usage_id, holder, error_code=code[:32], detail=message, counts=policy.counts,
+                                     terminal=policy.terminal, exclude_minutes=policy.exclude_minutes,
+                                     remote_allowed=policy.remote_allowed,
+                                     session_factory=session_factory, actual_usd=actual,
                                      measured_seconds=round(usage.measured_seconds, 3),
                                      reported_seconds=round(usage.reported_seconds or 0, 3),
                                      container_id=usage.container_id, cold_start_seconds=usage.cold_start_seconds,
@@ -798,7 +833,8 @@ def _settle_item_error(usage_id: int, engine: Engine, holder: str, item_error, a
     # may be the container's (strategy.blames_engine) never clears the engine's failure count
     if not strategy.blames_engine(code):
         _mark_engine(session_factory, engine.id, None, "", clock(), feature=strategy.feature)
-    logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: the item failed with {code}, US$ {actual}")
+    logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: the item failed with {code}, US$ {actual}"
+                + ("" if policy.terminal else " (back in the backlog)"))
     return f"failed:{code}"
 
 

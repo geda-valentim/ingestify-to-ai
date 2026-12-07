@@ -296,6 +296,11 @@ def submit(*, feature: str, job_id: str, user_id: Optional[str], payload: Dict[s
 
     subject = (subject_type, str(subject_id or job_id))
     now = now or datetime.utcnow()
+    if allow_remote and remote_refusal(feature, payload, media_bytes):
+        # Never runnable remotely (a page with assets, a page retry...): the refusal is
+        # static, so the row stays out of the dispatcher's remote window, where it would
+        # hide the items a remote engine could take
+        allow_remote = False
     remote_allowed = _remote_allowed(route, allow_remote, remote_use, is_admin)
     down = dispatcher_down(route, dispatcher_seen_at(session_factory), now)
 

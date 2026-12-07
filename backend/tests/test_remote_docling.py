@@ -8,8 +8,9 @@ must be the local workers'. The page is published exactly like a local one
 (page_pipeline: Redis, Elasticsearch, MinIO, MySQL, recount, merge by task name),
 the MAIN job's own status is never written as if it were the subject, a page
 retry that replaces the attempt discards its result (charged all the same), a
-page the container cannot convert fails with a catalog code without blaming the
-engine, and the deadline never passes the local soft time limit.
+page the container cannot convert gets a catalog code without blaming the engine
+(an invalid PDF fails, a docling failure goes back to the local step, counted),
+and the deadline never passes the local soft time limit.
 """
 
 import subprocess
@@ -390,12 +391,10 @@ def test_a_page_outside_its_job_directory_is_refused(world):
     assert world.fake.account(TOKEN_ID).spawned == []
 
 
-@pytest.mark.parametrize("container_code, code", [("CONVERSION_FAILED", "PAGE_CONVERSION_FAILED"),
-                                                  ("INVALID_PDF", "PAGE_PDF_INVALID")])
-def test_a_page_docling_cannot_convert_fails_with_a_catalog_code_and_never_blames_the_engine(world, container_code,
-                                                                                             code):
+def test_an_invalid_pdf_fails_the_page_with_its_catalog_code_and_never_blames_the_engine(world):
+    code = "PAGE_PDF_INVALID"
     world.fake.account(TOKEN_ID).behaviour = lambda request: (1, docling_response_for(
-        request, error=(container_code, "broken xref table")))
+        request, error=("INVALID_PDF", "broken xref table")))
     item, job_id, numbers, usage_id = place_remote(world, pages=1, number=1)
     assert run(world, usage_id) == f"failed:{code}"
 
@@ -412,6 +411,74 @@ def test_a_page_docling_cannot_convert_fails_with_a_catalog_code_and_never_blame
     assert feature_state(world) is None or feature_state(world).consecutive_failures == 0
     with world.Session() as db:
         assert db.get(Engine, MODAL).consecutive_failures in (None, 0)
+
+
+def _feature_failures(world, n):
+    with world.Session() as db:
+        db.merge(EngineFeatureState(engine_id=MODAL, feature=FEATURE, consecutive_failures=n))
+        db.commit()
+
+
+def test_a_page_docling_failed_on_in_the_container_goes_back_to_the_local_step_counted(world):
+    """
+    CONVERSION_FAILED may be the container's converter, not the PDF: as a local
+    conversion failure the attempt counts, the page is not failed, and it is
+    requeued for the local step only (every Modal account runs the same image).
+    It neither blames the engine nor clears the feature's failure count.
+    """
+    code = "PAGE_CONVERSION_FAILED"
+    world.fake.account(TOKEN_ID).behaviour = lambda request: (1, docling_response_for(
+        request, error=("CONVERSION_FAILED", "RapidOCR could not start")))
+    item, job_id, numbers, usage_id = place_remote(world, pages=1, number=1)
+    _feature_failures(world, 2)
+    assert run(world, usage_id) == f"failed:{code}"
+
+    d = world.item(item)
+    assert d.state == "waiting" and d.remote_allowed is False and d.job_failures == 1
+    assert [e["engine_id"] for e in d.exclude_engines] == [MODAL]
+    assert page_row(world, job_id, 1).status == JobStatus.PENDING
+    assert world.redis.get_job_status(numbers[1])["status"] != "failed"
+    assert world.job(job_id).status == JobStatus.PROCESSING
+    usage = world.usage(usage_id)
+    assert usage.error_code == code and usage.actual_usd > 0 and usage.counts_toward_attempts is True
+    assert feature_state(world).consecutive_failures == 2  # neither cleared nor raised by a page
+    with world.Session() as db:
+        engine = db.get(Engine, MODAL)
+        assert engine.health == "healthy" and engine.consecutive_failures in (None, 0)
+    # The next placement (after the backoff) is the local step's, never Modal's
+    later = world.now + timedelta(minutes=5)
+    assert world.tick(at=later).placed == [(item, "local", 2)]
+    assert len(world.fake.account(TOKEN_ID).spawned) == 1
+
+
+def test_a_page_that_fails_on_its_last_attempt_ends_with_its_catalog_code(world):
+    code = "PAGE_CONVERSION_FAILED"
+    world.fake.account(TOKEN_ID).behaviour = lambda request: (1, docling_response_for(
+        request, error=("CONVERSION_FAILED", "broken xref table")))
+    item, job_id, numbers, usage_id = place_remote(world, pages=1, number=1)
+    with world.Session() as db:
+        db.get(JobDispatch, item).job_failures = ledger.max_attempts_for(db, FEATURE) - 1
+        db.commit()
+    assert run(world, usage_id) == f"failed:{code}"
+
+    assert world.item(item).state == "failed"
+    page = page_row(world, job_id, 1)
+    expected = error_catalog.describe(code, page=1)[0]
+    assert page.status == JobStatus.FAILED and page.error_message == f"{code}: {expected} (broken xref table)"
+    assert world.redis.get_job_status(numbers[1])["status"] == "failed"
+    assert world.job(job_id).status == JobStatus.PARTIAL
+
+
+def test_vision_item_errors_keep_their_terminal_policy():
+    for code in ("PAGE_CONVERSION_FAILED", "INFERENCE_FAILED", "IMAGE_INVALID"):
+        assert remote.strategy_for("vision").item_error_policy(code) == remote.ITEM_ERROR_TERMINAL
+        assert remote.strategy_for("transcription").item_error_policy(code) == remote.ITEM_ERROR_TERMINAL
+    assert remote.ITEM_ERROR_TERMINAL == remote.ItemErrorPolicy(counts=False, terminal=True, exclude_minutes=None,
+                                                                remote_allowed=None)
+    docling = remote.strategy_for(FEATURE)
+    assert docling.item_error_policy("PAGE_PDF_INVALID") == remote.ITEM_ERROR_TERMINAL
+    assert docling.item_error_policy("PAGE_CONVERSION_FAILED").remote_allowed is False
+    assert docling.blames_engine("PAGE_CONVERSION_FAILED") and not docling.blames_engine("PAGE_PDF_INVALID")
 
 
 def test_a_container_failure_counts_on_the_features_own_health_not_the_account(world):
