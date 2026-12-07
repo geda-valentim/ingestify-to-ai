@@ -212,3 +212,23 @@ With these defaults:
 
 `validate_engine_config` refuses unknown sections, unknown keys and values
 outside their bounds.
+
+## F2: one Florence-2 pass for local and remote
+
+- **Shared core.** `workers/engines/florence_core.py` holds the load, the image
+  guard, the generation pass and the caption/OCR parsing. It imports nothing
+  from `shared`, `api` or `workers.vision`, and imports torch, transformers and
+  PIL only inside its functions, like `whisper_core.py`. The local
+  `Florence2Describer` runs through it and maps its coded failures to the same
+  `VisionError` classes and messages. `tests/test_florence_core.py` pins the
+  local outputs and checks that `florence_core.describe`/`ocr` give the same dicts.
+- **Model (owner decision).** Remote vision loads exactly the local model:
+  `florence_core.MODEL_ID` = `florence-community/Florence-2-base-ft` at
+  `MODEL_REVISION` = `0b03b6f15a4a211370fb204aee4e7dd48887ea37`, the defaults of
+  `shared/config.py`, which production uses. Never `microsoft/Florence-2-*` or
+  another variant. The test fails if the two pins diverge. The vision app slice
+  must load these constants, not a value of its own.
+- **Same output needs the same settings.** Locally `VISION_TORCH_DTYPE=auto`
+  resolves to float16 on CUDA, with 1024 new tokens, 3 beams and
+  `<MORE_DETAILED_CAPTION>` as the default caption task. The remote call must
+  send the same values.
