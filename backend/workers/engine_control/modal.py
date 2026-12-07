@@ -9,7 +9,7 @@ from shared.engine_control.models import ControlResource
 from shared.engine_control.contracts import utc_deadline
 from shared.engines.capacity import Binding
 from workers.engine_control import common
-from workers.engines.modal_apps.apps import app_for
+from workers.engines.modal_apps.apps import APPS, app_for
 
 
 def pool_count(stats):
@@ -30,7 +30,9 @@ class ModalControlAdapter:
         identity = (engine.config or {}).get("control_identity")
         environment = (engine.config or {}).get("modal_environment") or "main"
         # test/reconcile before identity qualification have no deployment side effect.
-        return [f"modal:{identity or engine.id}:{environment}:{app_for(feature).app_name}"]
+        # A feature with no Modal app (refused later by validate) keeps the Whisper key it always had
+        app = APPS.get(feature, APPS["transcription"])
+        return [f"modal:{identity or engine.id}:{environment}:{app.app_name}"]
 
     def validate(self, engine, feature, p, db):
         p = common.validate(engine, feature, p, db)

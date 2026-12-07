@@ -234,6 +234,7 @@ def test_a_provider_without_feature_views_is_used_as_is():
 
 def test_vision_is_priced_per_image_with_its_own_cold_start_memory_and_timeout():
     rate = pricing.rate_usd_per_s({}, T4, "vision")
+    assert Decimal("0.00019") < rate < Decimal("0.00021")  # about US$ 0.72/h (F0)
     # T4 + 2 cores + 4 GiB: the audio formula's 6.3 GiB floor does not apply
     assert pricing.memory_gib({}, T4, "vision") == 4.0
     assert rate < pricing.rate_usd_per_s({}, T4)
@@ -328,3 +329,14 @@ def test_the_vision_profile_reserves_the_models_vram(monkeypatch, model_id, foot
     monkeypatch.setattr(get_settings(), "vision_model_id", model_id)
     profile = next(p for p in catalog.profiles() if p["id"] == "vision-local")
     assert profile["footprint_gb"] == footprint
+
+
+def test_control_resource_keys_name_the_features_app_and_keep_whisper_otherwise(monkeypatch):
+    from workers.engine_control.modal import ModalControlAdapter
+
+    engine = SimpleNamespace(id="e1", config={"control_identity": "ws-1"})
+    keys = ModalControlAdapter().resource_keys
+    assert keys(engine, "transcription", {}) == ["modal:ws-1:main:ingestify-whisper"]
+    assert keys(engine, "live-transcription", {}) == ["modal:ws-1:main:ingestify-whisper"]
+    monkeypatch.setitem(apps.APPS, "vision", _fake_vision_app())
+    assert keys(engine, "vision", {}) == ["modal:ws-1:main:ingestify-vision"]
