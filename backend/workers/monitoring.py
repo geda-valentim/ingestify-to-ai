@@ -139,7 +139,7 @@ def _fail_orphaned_pending_job(job_id: str, redis_client, threshold_minutes: int
     db = SessionLocal()
     try:
         job = lock_job(db, job_id)
-        if job is None or not db.query(Job.id).filter(Job.id == job_id, orphaned_pending_filter(cutoff)).first():
+        if job is None or not db.query(Job.id).filter(Job.id == job_id, orphaned_pending_filter(db, cutoff)).first():
             db.rollback()
             return False
         try:

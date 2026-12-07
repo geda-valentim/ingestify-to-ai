@@ -458,6 +458,21 @@ def test_a_job_pending_for_two_hours_with_nothing_to_run_it_fails(world, monitor
     assert monitor.purged == [job_id]
 
 
+def test_orphans_are_still_found_on_a_database_without_the_live_sessions_table(world, monitor):
+    """An existing deployment that never enabled live transcription has no live_sessions table (init_db)"""
+    from shared.queries import get_orphaned_pending_jobs
+
+    with world.Session() as db:
+        LiveSession.__table__.drop(db.get_bind())
+    job_id = world.add_job()
+    _pending_since(world, job_id, 180)
+
+    assert [j for j, _ in get_orphaned_pending_jobs(threshold_minutes=120)] == [job_id]
+    _seen_before(world, job_id)
+    assert monitor.m.detect_stuck_jobs()["orphaned_pending_detected"] == 1
+    assert world.job(job_id).status == JobStatus.FAILED
+
+
 @pytest.mark.parametrize("case", ["young", "backlog_row", "attempt_in_flight", "live_session", "queued_in_broker",
                                   "delivered_unacked", "requeued_since"])
 def test_a_pending_job_that_something_still_holds_is_left_alone(world, monitor, case):

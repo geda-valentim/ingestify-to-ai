@@ -103,16 +103,21 @@ def _has_engine_attempt_in_flight():
     )
 
 
-def orphaned_pending_filter(cutoff: datetime):
+def orphaned_pending_filter(db: Session, cutoff: datetime):
     """
     A MAIN job `pending` since before `cutoff` that nothing will ever run: no open
     backlog row, no routed attempt in flight, not a live session (its own lifecycle
     keeps it pending until the client connects) and not a scheduled crawler.
     Whether a broker message still carries it is checked by the caller.
+
+    An existing database that never enabled live transcription has no
+    `live_sessions` table (init_db does not create it there): no job can be a live
+    session then, and referencing the table would fail every run of the monitor.
     """
+    from shared.live.lifecycle import available
     from shared.models import LiveSession
 
-    return and_(
+    conditions = [
         Job.status == JobStatus.PENDING,
         Job.job_type == "MAIN",
         Job.parent_job_id.is_(None),
@@ -121,8 +126,10 @@ def orphaned_pending_filter(cutoff: datetime):
         Job.crawler_schedule.is_(None),
         ~_has_open_backlog_items(),
         ~_has_engine_attempt_in_flight(),
-        ~exists().where(LiveSession.job_id == Job.id),
-    )
+    ]
+    if available(db):
+        conditions.append(~exists().where(LiveSession.job_id == Job.id))
+    return and_(*conditions)
 
 
 def get_orphaned_pending_jobs(threshold_minutes: int = 120, batch_size: int = 100,
@@ -138,7 +145,7 @@ def get_orphaned_pending_jobs(threshold_minutes: int = 120, batch_size: int = 10
     db = SessionLocal()
     try:
         cutoff = datetime.utcnow() - timedelta(minutes=threshold_minutes)
-        query = db.query(Job.id, Job.created_at).filter(orphaned_pending_filter(cutoff))
+        query = db.query(Job.id, Job.created_at).filter(orphaned_pending_filter(db, cutoff))
         if after is not None:
             created_at, job_id = after
             query = query.filter(or_(Job.created_at > created_at,
