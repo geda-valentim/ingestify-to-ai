@@ -380,3 +380,17 @@ def test_an_odd_file_suffix_is_not_sent(tmp_path):
     path = tmp_path / "x.p-n-g"
     path.write_bytes(PNG)
     assert remote_vision.media("j", "ocr", path)()[0]["suffix"] == ""
+
+
+def test_a_generation_failure_fails_the_job_but_never_clears_the_engines_failure_count(world):
+    item, job_id, usage_id = place_remote(world)
+    with world.Session() as db:
+        db.get(Engine, MODAL).consecutive_failures = 2
+        db.commit()
+    world.fake.account(TOKEN_ID).behaviour = lambda request: (
+        0, vision_response_for(request, error=("VISION_INFERENCE_FAILED", "CUDA out of memory")))
+    assert run(world, usage_id) == "failed:VISION_INFERENCE_FAILED"
+    status = world.redis.get_job_status(job_id)
+    assert (status["error_code"], status["http_status"]) == ("VISION_INFERENCE_FAILED", 500)
+    with world.Session() as db:
+        assert db.get(Engine, MODAL).consecutive_failures == 2

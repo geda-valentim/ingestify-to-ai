@@ -28,6 +28,7 @@ from workers.engines.base import EngineError, ErrorCode
 from workers.engines.modal_apps import vision_protocol
 
 _SUFFIX = re.compile(r"^\.[A-Za-z0-9]{1,9}$")
+INFERENCE_FAILED = "VISION_INFERENCE_FAILED"  # florence_core.InferenceFailed.code
 
 
 def operation_of(payload: Optional[Dict[str, Any]]) -> str:

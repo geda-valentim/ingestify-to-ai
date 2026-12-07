@@ -348,7 +348,8 @@ creates one.
   Give the local vision binding a capacity of at least 2 (one item running, one
   already published), and measure the queue before the route is made active.
 - **Not in this slice.** The remote gate stays closed: the dispatcher refuses a
-  remote engine for an item without `media_seconds` (`not_probed`), and
+  remote engine for an item without `media_seconds` (`not_probed`; F5 sizes
+  vision items by `units.images` instead), and
   `routing.REMOTE_ROUTABLE_FEATURES` is transcription only. The executor path
   that sends vision items to the Modal app, and the faces queue, come in later
   slices.
@@ -386,7 +387,14 @@ creates one.
   exactly as the local worker reports it, and a waiting request answers with
   the same code. The usage is settled as failed with that code. It is
   terminal and not counted, the seconds that ran are charged, and the engine
-  is not blamed.
+  is not blamed. `VISION_INFERENCE_FAILED` may be the container's fault (GPU
+  memory), so it does not clear the engine's failure count either.
+- **worker-remote settings.** The compose file passes `VISION_MAX_IMAGE_PIXELS`,
+  `VISION_MAX_NEW_TOKENS`, `VISION_NUM_BEAMS`, `VISION_CAPTION_TASK` and
+  `MINIO_BUCKET_RESULTS` to worker-remote, with the same defaults as
+  worker-vision. Overrides in `.env` then apply to both. worker-remote needs
+  to be recreated for this, but that is not urgent, because the defaults are
+  the same.
 - **Engine errors.** These are unchanged (Appendix J). A `TIMEOUT` is
   cancelled at the deadline, counted and requeued. `AUTH`, `QUOTA` and
   `CAPACITY` keep the item off the engine without counting it.

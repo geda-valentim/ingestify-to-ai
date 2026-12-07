@@ -537,8 +537,10 @@ def _settle_image_error(usage_id: int, engine: Engine, holder: str, image_error,
                          reported_seconds=round(usage.reported_seconds or 0, 3), container_id=usage.container_id,
                          cold_start_seconds=usage.cold_start_seconds, units=usage.units)
     # The job's typed failure (code, HTTP status, bare message) is already in Redis: the
-    # ledger's change ("CODE: message", no code) is not mirrored over it
-    _mark_engine(session_factory, engine.id, None, "", clock())
+    # ledger's change ("CODE: message", no code) is not mirrored over it. A generation
+    # failure may be the container's (GPU memory): it never clears the engine's failure count
+    if code != remote_vision.INFERENCE_FAILED:
+        _mark_engine(session_factory, engine.id, None, "", clock())
     logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: the image failed with {code}, US$ {actual}")
     return f"failed:{code}"
 
