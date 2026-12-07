@@ -220,11 +220,28 @@ def _run(
         # hard-kill case, and periodic cannot bound a tight upload loop.
         # A backlog item's every failure is terminal (see _run_accounted), so this
         # never removes the image of an item that will run again.
-        discard_image_handoff(settings.temp_storage_path, job_id)
-        # Settled for good (max_retries=0): purge_source applies now, after the
-        # handoff is gone, so `source_deleted_at` is only recorded once nothing of
-        # the original remains. Never raises.
-        _purge_source_if_requested(job_id)
+        release_job(job_id)
+
+
+def release_job(job_id: str) -> None:
+    """
+    The end of a job's image once the job is settled for good: the handoff goes,
+    then purge_source applies, so `source_deleted_at` is only recorded once nothing
+    of the original remains. Never raises. Also run by worker-remote when a remote
+    vision item settles for good (never when it goes back to the backlog).
+    """
+    discard_image_handoff(settings.temp_storage_path, job_id)
+    _purge_source_if_requested(job_id)
+
+
+def fail_job(job_id: str, error_code: str, http_status: int, message: str) -> None:
+    """
+    A typed failure, recorded exactly as the local task records a VisionError: the
+    bare message as the job's error, the code and HTTP status in its Redis status
+    (what a request waiting on the backlog answers with).
+    """
+    _set_status(job_id, "failed", error=message, completed_at=datetime.utcnow(),
+                details={"error_code": error_code, "http_status": http_status})
 
 
 def _usage_subject(usage_id: int) -> Optional[str]:
@@ -396,6 +413,19 @@ def _run_inner(
         _set_status(job_id, "failed", error=str(exc), completed_at=datetime.utcnow())
         raise
 
+    return complete_job(operation, job_id, image_path, result, info)
+
+
+def complete_job(operation: str, job_id: str, image_path: str, result: Dict[str, Any],
+                 info: Dict[str, Any]) -> dict:
+    """
+    Store a successful describe/ocr/analyze result and mark the job completed.
+
+    `result` is the describer's output and `info` its model description
+    (model_id, revision, device, dtype). The local task and worker-remote
+    (workers/engines/remote_vision.py, a remote Florence-2 run) both end here, so a
+    job reads the same whichever engine ran it.
+    """
     payload = {
         "ok": True,
         "job_id": job_id,

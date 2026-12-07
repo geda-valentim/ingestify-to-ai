@@ -352,3 +352,58 @@ creates one.
   `routing.REMOTE_ROUTABLE_FEATURES` is transcription only. The executor path
   that sends vision items to the Modal app, and the faces queue, come in later
   slices.
+
+## F5: worker-remote runs vision items on `ingestify-vision`
+
+- **Where.** `workers/engines/remote.py` keeps one executor for every feature:
+  claim (CHECK 2), credentials, spawn, deadline, settle, ledger, engine health.
+  What is specific to an image lives in `workers/engines/remote_vision.py`.
+- **Request.** The image is read from its job's handoff directory
+  (`<temp>/images/<job_id>/`; any other path is refused). It is sent as a
+  batch in the vision wire format: `{id: job_id, operation, suffix, data}`.
+  The options are the local worker's settings: `VISION_CAPTION_TASK` (or the
+  request's task), `VISION_MAX_NEW_TOKENS`, `VISION_NUM_BEAMS` and
+  `VISION_MAX_IMAGE_PIXELS`, clamped to the bounds of the wire format. Vision
+  has no live text.
+- **Batching.** One backlog row is one request with one image
+  (`units.images = 1`), so a call carries one image. The ledger links one
+  usage row to one backlog row, so several jobs are never joined into one
+  call. A burst spreads over the accounts by the route's priority, one slot
+  per account. The batch format stays ready for an item that carries more
+  images.
+- **Deadline.** The deadline is the reservation: `reserved / rate` =
+  `(N x image_seconds + 15 + cold_start_seconds) x (1 + margin)`. The
+  configured vision cold start (45 s by default) is always included, as in
+  #144. With the defaults, one image gets 76.8 s.
+- **Success.** The job ends through `vision_tasks.complete_job`, the same tail
+  as the local task. The result is stored in Redis and MinIO, the job is
+  completed, and the model is reported as the pinned repo and revision, with
+  `device: modal:<gpu>` and `dtype: float16`.
+- **Image errors.** The container can report an image with one of the four
+  Florence codes (`UNSUPPORTED_TASK`, `IMAGE_TOO_LARGE`,
+  `UNSUPPORTED_IMAGE_FORMAT`, `VISION_INFERENCE_FAILED`). The job then fails
+  with that code, the `VisionError` HTTP status and the bare message,
+  exactly as the local worker reports it, and a waiting request answers with
+  the same code. The usage is settled as failed with that code. It is
+  terminal and not counted, the seconds that ran are charged, and the engine
+  is not blamed.
+- **Engine errors.** These are unchanged (Appendix J). A `TIMEOUT` is
+  cancelled at the deadline, counted and requeued. `AUTH`, `QUOTA` and
+  `CAPACITY` keep the item off the engine without counting it.
+  `INPUT_REJECTED` (for example, an option the wire format refuses, or an
+  image gone from the temp volume) fails the job at once. The error message
+  now carries its code once: a provider detail that already starts with the
+  code is no longer prefixed again ("INPUT_REJECTED: INPUT_REJECTED: ...").
+  This also applies to transcription.
+- **Image lifetime.** The handoff directory is removed, and then
+  `purge_source` applies, only when the item is settled for good: success,
+  image error, cancelled job, or terminal failure. When the item goes back to
+  the backlog, the image stays, because the next attempt can run locally.
+- **Dispatcher.** The `not_probed` refusal no longer applies to a vision
+  item that carries `units.images` in its payload, because that is its size.
+  Every other item still needs `media_seconds` before it can go remote, as
+  before.
+- **Not in this slice.** Remote routing for vision stays closed:
+  `routing.REMOTE_ROUTABLE_FEATURES` is still transcription only, so the API
+  refuses a vision route with a Modal step. Opening it, the overflow route
+  and the faces queue come in later slices.

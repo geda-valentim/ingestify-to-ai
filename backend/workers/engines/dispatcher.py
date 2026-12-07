@@ -36,7 +36,7 @@ from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from shared.engines import budget, dispatch, ledger, routing, user_limits
+from shared.engines import budget, dispatch, ledger, pricing, routing, user_limits
 from shared.engines.capacity import bindings, deploy_state
 from shared.engines.store import in_flight
 from shared.models import Engine, EngineFeatureState, EngineUsage, FeatureRoute, JobDispatch
@@ -296,7 +296,7 @@ def _ineligible(tick: _Tick, engine: Engine, cand: JobDispatch, feature: str, bl
             return "local_only"
         if not cand.remote_allowed:
             return "not_remote_allowed"
-        if cand.media_seconds is None:
+        if _unprobed(cand):
             return "not_probed"
         if cand.solo and binding.executions_per_worker > 1:
             return "solo"
@@ -574,6 +574,20 @@ def _local_health(tick: _Tick, db: Session, engine: Engine, feature: str) -> boo
 # --- skips, holds and failures ------------------------------------------------------
 
 
+def _unprobed(cand: JobDispatch) -> bool:
+    """
+    A remote reservation needs the item's size: `media_seconds` (the probed duration of
+    a transcription), or for a feature sized in its payload the units there - a vision
+    item's `units.images` (pricing.UNITS, remote.units_of).
+    """
+    if cand.media_seconds is not None:
+        return False
+    unit = pricing.UNITS.get(cand.feature)
+    if cand.feature in dispatch.PROBED_FEATURES or not unit:
+        return True
+    return ((cand.payload or {}).get("units") or {}).get(unit) is None
+
+
 def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine) -> bool:
     """Would the candidate fit on `engine` once its in-flight work settled? (R7)"""
     step = next((s for s in route.steps if engine.id in s["engine_ids"]), None)
@@ -581,7 +595,7 @@ def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: En
     binding = bindings(engine.config or {}).get(route.feature)
     if step is None or executor is None or binding is None:
         return False
-    if executor.remote and (not cand.remote_allowed or cand.media_seconds is None):
+    if executor.remote and (not cand.remote_allowed or _unprobed(cand)):
         return False
     if _remote(engine, executor) and not _may_use_remote(tick, db, route, cand):
         return False  # it could never run there: passing it over is not a skip
