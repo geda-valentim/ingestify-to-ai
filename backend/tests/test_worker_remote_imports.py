@@ -30,6 +30,9 @@ import workers.engines.remote_vision
 # What a remote vision item loads lazily when it finishes (remote_vision.finish / release)
 import workers.vision_tasks, workers.vision.image_input, workers.vision.errors, shared.vision_results
 import shared.vision_capabilities
+# A remote document page (docling-remote D4) and what it loads lazily when it publishes
+import workers.engines.remote_docling, workers.engines.page_pipeline
+import shared.error_catalog, shared.job_source, shared.elasticsearch_client, shared.minio_client
 import workers.engines.modal_deploy
 import workers.engines.pipeline
 import workers.engines.adapters.modal

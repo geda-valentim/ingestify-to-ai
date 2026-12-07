@@ -800,7 +800,7 @@ def test_vision_routes_take_remote_steps_but_inline_analyze_stays_local():
     from shared.engines import dispatch, routing
 
     assert "vision" in routing.REMOTE_ROUTABLE_FEATURES  # vision-remote F6
-    assert "document_conversion" not in routing.REMOTE_ROUTABLE_FEATURES
+    assert "document_conversion" in routing.REMOTE_ROUTABLE_FEATURES  # docling-remote D5 (tests/test_docling_overflow.py)
     engine = SimpleNamespace(status="active", health="healthy", health_until=None, adapter_type="modal",
                              config={"features": {"vision": T4.model_dump(exclude_none=True)}})
     assert dispatch._sync_ineligible(engine, "vision", True, None) == "no_warm_remote"

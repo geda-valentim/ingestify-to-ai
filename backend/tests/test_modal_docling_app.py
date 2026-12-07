@@ -361,16 +361,19 @@ def test_an_account_can_bind_all_three_features():
     validate_engine_config("modal", config)
 
 
-def test_no_docling_item_reaches_the_remote_executor_yet():
-    """Priced and deployable, but no strategy: estimate refuses it, routing keeps it local"""
+def test_a_docling_page_has_its_executor_and_a_priced_feature_without_one_is_still_refused(monkeypatch):
+    """D4/D5 opened the gate D3 kept shut: one page is held at the per-page worst case, routing accepts it"""
     from shared.engines import routing
 
     engine = SimpleNamespace(config={}, slug="modal_1", id="e1")
     item = SimpleNamespace(feature=FEATURE, payload={"units": {"pages": 1}}, media_seconds=None)
-    assert FEATURE not in remote.REMOTE_FEATURES
+    assert isinstance(remote.REMOTE_FEATURES[FEATURE], remote.DocumentConversionRemote)
+    assert remote.RemoteExecutor().estimate(engine, T4, item) == pricing.units_hold_usd({}, T4, 1, FEATURE)
+    assert FEATURE in routing.REMOTE_ROUTABLE_FEATURES
+    # The guard D3 added still holds for any priced feature that has no strategy
+    monkeypatch.delitem(remote.REMOTE_FEATURES, FEATURE)
     with pytest.raises(ValueError, match="No remote executor for 'document_conversion'"):
         remote.RemoteExecutor().estimate(engine, T4, item)
-    assert FEATURE not in routing.REMOTE_ROUTABLE_FEATURES
 
 
 # --- the wire protocol ----------------------------------------------------------------------------

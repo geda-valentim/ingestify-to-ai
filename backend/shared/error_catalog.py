@@ -122,6 +122,24 @@ _PT = {
         "acontecer de novo, avise o administrador.",
         ["retry"],
     ),
+    "PAGE_CONVERSION_FAILED": (
+        "A página {page} não pôde ser convertida pelo Docling (o PDF da página tem um "
+        "conteúdo que o conversor não consegue ler). As outras páginas não são afetadas. "
+        "Tente de novo só esta página; se falhar outra vez, envie o arquivo exportado de novo.",
+        ["retry"],
+    ),
+    "PAGE_PDF_INVALID": (
+        "A página {page} não é um PDF válido depois da divisão do documento, então não "
+        "pôde ser convertida. Tente de novo só esta página; se falhar outra vez, exporte "
+        "o PDF de novo e envie a nova versão.",
+        ["retry"],
+    ),
+    "PAGE_FILE_MISSING": (
+        "O arquivo da página {page} não está mais disponível para a conversão (foi "
+        "removido do armazenamento temporário). Tente de novo só esta página: a nova "
+        "tentativa extrai a página do documento original.",
+        ["retry"],
+    ),
     "JOB_PENDING_ORPHANED": (
         "O job ficou na fila por mais de {limit} sem nada que o executasse (a tarefa de "
         "processamento se perdeu), então foi encerrado com falha. Envie o arquivo novamente.",

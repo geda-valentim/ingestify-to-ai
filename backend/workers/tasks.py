@@ -1246,6 +1246,34 @@ def _page_route():
     return route if route is not None and route.active else None
 
 
+def _page_wants_assets(job, options: dict) -> bool:
+    """
+    Does this page need image assets or figure texts (the message's options or the
+    job's stored configuration)? Such a page never runs remotely (docling-remote D4):
+    anything unreadable counts as yes.
+    """
+    try:
+        if job is None:
+            return True
+        stored = conversion_assets.job_options(job)
+        return any(want(o) for want in (conversion_assets.wants_assets, conversion_assets.wants_figures)
+                   for o in (options or {}, stored))
+    except Exception as e:  # noqa: BLE001 - fail closed: the page stays local
+        logger.warning(f"[JOB {getattr(job, 'id', None)}] Could not read the image options of a page: {e}")
+        return True
+
+
+def _page_flags(options: dict) -> dict:
+    """The docling flags get_converter() would use for this page: its preset, else this worker's settings"""
+    from workers.engines.docling_pipeline_core import PRESET_FLAGS
+
+    flags = PRESET_FLAGS.get((options or {}).get("docling_preset"))
+    if flags is None:
+        flags = (settings.docling_enable_ocr, settings.docling_enable_images, settings.docling_enable_table_structure)
+    ocr, images, tables = flags
+    return {"ocr": bool(ocr), "tables": bool(tables), "images": bool(images)}
+
+
 def _submit_page(page_job_id: str, parent_job_id: str, page_number: int, options: dict, *,
                  page_file_path: str = None, source_pdf_path: str = None, today=None) -> str:
     """Hand one PDF page to the document_conversion route (subject_type=page)"""
@@ -1256,13 +1284,14 @@ def _submit_page(page_job_id: str, parent_job_id: str, page_number: int, options
     try:
         job = db.query(Job).filter(Job.id == parent_job_id).first()
         user_id = job.user_id if job else None
+        assets = _page_wants_assets(job, options)
         remote_use = remote_use_of(user_id, session_factory=SessionLocal)  # decided only on 'admins' routes
     finally:
         db.close()
     payload = engine_dispatch.page_payload(
         page_job_id=page_job_id, parent_job_id=parent_job_id, page_number=page_number, options=options,
         page_file_path=page_file_path, source_pdf_path=source_pdf_path,
-        today_queue=settings.celery_task_default_queue,
+        today_queue=settings.celery_task_default_queue, assets=assets, flags=_page_flags(options),
     )
     if today is None:
         def today():

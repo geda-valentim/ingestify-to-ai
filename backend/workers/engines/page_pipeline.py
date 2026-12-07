@@ -334,25 +334,26 @@ def send_merge(celery) -> Callable[[str, str], None]:
     return trigger
 
 
-def default_stores(celery=None, *, redis_client=None, es_client=None) -> PageStores:
+def default_stores(celery=None, *, redis_client=None, es_client=None, session_factory=None) -> PageStores:
     """
     The stores of a process that is not the local docling worker (worker-remote):
     the shared clients, the ledger recount and a merge queued by name.
     """
-    from shared.database import SessionLocal
     from shared.elasticsearch_client import get_es_client
     from shared.job_source import purge_source_if_requested
     from shared.minio_client import get_minio_client
     from shared.redis_client import get_redis_client
 
+    if session_factory is None:
+        from shared.database import SessionLocal as session_factory
     if celery is None:
         from workers.celery_app import celery_app as celery
 
     def purge(job_id: str) -> None:
-        purge_source_if_requested(job_id, session_factory=SessionLocal, minio_factory=get_minio_client)
+        purge_source_if_requested(job_id, session_factory=session_factory, minio_factory=get_minio_client)
 
     return PageStores(
-        session_factory=SessionLocal,
+        session_factory=session_factory,
         redis_client=redis_client or get_redis_client(),
         es_client=es_client or get_es_client(),
         minio_factory=get_minio_client,

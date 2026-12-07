@@ -47,16 +47,37 @@ BAD_HEALTH = ("unhealthy", "exhausted", "degraded")
 REMOTE_CONTROL_THREADS = 2
 # Every feature has a routed entry point (spec 0003, slice 8): transcription jobs,
 # document pages and /images/describe|ocr through the backlog (dispatch.submit),
-# /images/analyze inline in the API (dispatch.place_now). Transcription and vision
-# take remote steps: worker-remote runs vision items on the ingestify-vision Modal
-# app (vision-remote F5). Docling has no remote adapter, so its routes stay local.
+# /images/analyze inline in the API (dispatch.place_now). Every one takes remote
+# steps: worker-remote runs vision items on the ingestify-vision Modal app
+# (vision-remote F5) and document pages on ingestify-docling (docling-remote D4).
 ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision"})
-REMOTE_ROUTABLE_FEATURES = frozenset({"transcription", "vision"})
+REMOTE_ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision"})
 # Vision overflows to remote engines only (vision-remote decision 5): a remote step
 # of a vision route saved without `when` gets this backlog threshold, so describe/OCR
 # go to Modal only while at least this many vision items wait for the local worker.
 # The operator sets another one per route with the step option min_backlog=N.
 VISION_OVERFLOW_MIN_BACKLOG = 15
+# Document pages overflow the same way (docling-remote D5): 2 local GPU slots at about
+# 0.70 s per page (split, convert, publish) drain 260 waiting pages in about 90 s, the
+# cold start a Modal container is assumed to need (X0 measurements, 2026-12-07). Below
+# that backlog a remote call would not finish a page sooner than the local workers.
+DOCLING_OVERFLOW_MIN_BACKLOG = 260
+# Features whose remote steps only overflow: a remote step saved without `when` gets the
+# feature's threshold, the route needs a local step, and a step never mixes local and
+# remote engines (the threshold would hold back the local engine too)
+OVERFLOW_MIN_BACKLOG = {"vision": VISION_OVERFLOW_MIN_BACKLOG,
+                        "document_conversion": DOCLING_OVERFLOW_MIN_BACKLOG}
+# Why such a route needs a local step (the refusal's text, per feature)
+_LOCAL_STEP_REQUIRED = {
+    # /images/analyze is placed inline (place_now) and only on local engines: without a
+    # local step it would answer 503 to everyone
+    "vision": "A vision route with a remote step needs a local step: /images/analyze runs "
+              "on local engines only",
+    # Pages with image assets or figure texts, page retries (the whole PDF) and the
+    # pages a remote engine refuses run on local engines only
+    "document_conversion": "A document_conversion route with a remote step needs a local step: pages with "
+                           "image assets or figure texts and page retries run on local engines only",
+}
 
 
 class When(BaseModel):
@@ -262,6 +283,12 @@ def remote_problems(engine: Engine, feature: str, fingerprint_of=None, now: Opti
         state = deploy_state(engine.adapter_type, engine.deployments, feature, binding, expected)
         if state != "deployed":
             problems.append(f"{feature} is {state} (engines.py modal-deploy --engine {engine.slug})")
+        elif feature == "document_conversion" and engine.adapter_type in REMOTE_ADAPTERS:
+            from workers.engines import remote_docling
+            mismatch = remote_docling.version_problem(engine)
+            if mismatch:
+                problems.append(f"{mismatch} (engines.py modal-deploy --engine {engine.slug} "
+                                f"--feature document_conversion)")
     return problems
 
 
@@ -324,23 +351,20 @@ def validate(db: Session, feature: str, spec: RouteSpec, *, fingerprint_of=None,
                 has_remote = step_remote = True
                 remote_engines.append(engine)
             ids.append(engine.id)
-        if feature == "vision" and step_local and step_remote:
+        if feature in OVERFLOW_MIN_BACKLOG and step_local and step_remote:
             # The overflow threshold of a remote step would also hold back the local engine
-            raise RouteError("A vision step cannot mix local and remote engines: put the remote engines "
+            raise RouteError(f"A {feature} step cannot mix local and remote engines: put the remote engines "
                              "in their own step after the local one")
         raw = step.model_dump(mode="json", exclude_none=True)
         raw.update(position=position, engine_ids=ids)
         if step.group_strategy == "fill_first" and step.scale_out_after_seconds is None:
             raw["scale_out_after_seconds"] = DEFAULT_SCALE_OUT_AFTER_SECONDS
-        if feature == "vision" and step_remote and step.when is None:
-            raw["when"] = {"min_backlog": VISION_OVERFLOW_MIN_BACKLOG}
+        if feature in OVERFLOW_MIN_BACKLOG and step_remote and step.when is None:
+            raw["when"] = {"min_backlog": OVERFLOW_MIN_BACKLOG[feature]}
         steps.append(raw)
 
-    if feature == "vision" and has_remote and not has_local:
-        # /images/analyze is placed inline (place_now) and only on local engines: without a
-        # local step it would answer 503 to everyone
-        raise RouteError("A vision route with a remote step needs a local step: /images/analyze runs "
-                         "on local engines only")
+    if feature in OVERFLOW_MIN_BACKLOG and has_remote and not has_local:
+        raise RouteError(_LOCAL_STEP_REQUIRED[feature])
     if has_remote and spec.remote_allowed_for == "admins" and not has_local:
         raise RouteError("A route with a remote step and remote_allowed_for=admins needs a local step "
                          "(otherwise nobody else's work could run)")

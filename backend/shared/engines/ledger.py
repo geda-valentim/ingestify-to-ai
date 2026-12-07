@@ -414,17 +414,19 @@ def settle_succeeded(usage_id: int, holder: str, *, measured_seconds: Optional[f
     return run_txn(session_factory, work)
 
 
-def settle_superseded(usage_id: int, holder: str, *, session_factory=None, now: Optional[datetime] = None) -> bool:
+def settle_superseded(usage_id: int, holder: str, *, session_factory=None, now: Optional[datetime] = None,
+                      **values) -> bool:
     """
     A page attempt finished after a page retry replaced it: it did nothing. The usage settles
-    cancelled (counts=False) and its backlog row is done, never requeued.
+    cancelled (counts=False) and its backlog row is done, never requeued. A remote attempt
+    passes what its call cost (`actual_usd`, `measured_seconds`...): it was spent all the same.
     """
     now = _now(now)
 
     def work(db: Session):
         usage = db.get(EngineUsage, usage_id)
         if usage is None or not _settle(db, usage, "cancelled", now, counts=False, expected=("spawning", "running"),
-                                        holder=holder):
+                                        holder=holder, **values):
             return False
         d = dispatch_of(db, usage)
         if d is not None and d.usage_id == usage.id:
