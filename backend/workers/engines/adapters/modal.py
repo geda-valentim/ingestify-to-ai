@@ -238,7 +238,9 @@ class ModalAdapter:
             if code != ErrorCode.NOT_DEPLOYED:
                 return HealthReport(False, code, redact(str(e))[:500], checked_at=checked)
             deployed = False
-        detail = "credentials and workspace ok; " + ("app deployed" if deployed else "app not deployed yet")
+        # Names the app checked: an engine-control test of one feature checks that feature's app
+        detail = "credentials and workspace ok; " + (f"app {self.app.app_name} deployed" if deployed
+                                                     else f"app {self.app.app_name} not deployed yet")
         return HealthReport(True, None, detail, deployed=deployed, deployed_fingerprint=fingerprint, checked_at=checked)
 
     def ensure_ready(self, feature: str, expected_fingerprint: str) -> str:
@@ -387,7 +389,7 @@ class ModalAdapter:
             cold_start_seconds=cold,
             units=self.app.units(result, reported),
         )
-        result["device"] = f"modal:{reported['gpu']}"
+        result["device"] = f"modal:{reported['gpu'] or 'cpu'}"  # a CPU-only app (faces) reports no GPU
         return ExecResult(output=result, usage=usage)
 
     def lookup_attempt(self, attempt_key: str) -> Optional[Dict[str, Any]]:

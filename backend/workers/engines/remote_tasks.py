@@ -86,13 +86,17 @@ def cancel_usage(usage_id: int, session_factory=None) -> str:
 
 
 def test_engine_now(
-    engine_id: str, *, session_factory=None, authorization=None
+    engine_id: str, *, session_factory=None, authorization=None, feature: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Open the engine's credentials and check them against the provider (auth,
     workspace, deployment) without starting a container. The outcome is
     recorded on the engine (`config.last_test`, health) - activation requires a
     passing test newer than the credentials.
+
+    `feature` picks whose app's deployment is checked and reported (engine
+    control tests the feature of its operation); None keeps the adapter's
+    default app (the Whisper app on Modal), as the CLI always did.
     """
     db = _session(session_factory)
     try:
@@ -110,7 +114,12 @@ def test_engine_now(
     if engine.adapter_type == "local":
         return HealthReport(True, None, "the local engine needs no connection test").as_dict()
     try:
-        report = remote.adapter_factory(engine, remote.open_credentials(engine)).test_connection()
+        adapter = remote.adapter_factory(engine, remote.open_credentials(engine))
+        from workers.engines.modal_apps.apps import APPS
+
+        if feature in APPS:  # a feature with no Modal app keeps the default app's check
+            adapter = remote.for_feature(adapter, feature)
+        report = adapter.test_connection()
     except EngineError as e:
         report = HealthReport(False, e.code, redact(e.detail)[:500], checked_at=datetime.utcnow().isoformat())
     except Exception as e:

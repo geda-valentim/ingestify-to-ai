@@ -2,7 +2,8 @@
 Deploy a feature's Modal app to one Modal account, and verify it (spec 0003, 4.11).
 Each feature has its own app (modal_apps/apps.py): `ingestify-whisper` for
 transcription, `ingestify-vision` for vision (vision-remote, F3), `ingestify-docling`
-for document_conversion (docling-remote, D3).
+for document_conversion (docling-remote, D3), `ingestify-faces` (CPU only) for faces
+(faces-remote, FC2).
 
     python scripts/engines.py modal-deploy --engine modal_1 [--feature vision] [--dry-run] [--allow-unhashed]
     python scripts/engines.py modal-deploy --all [--feature vision] [--dry-run]   every account with a binding
@@ -114,8 +115,10 @@ def deploy(
         spec = p["spec"]
         app = app_for(feature)
         out(f"Engine {slug}, {feature}: {json.dumps(spec['decorator'])}")
-        out(f"Fingerprint {spec['fingerprint']}, protocol {spec['protocol']}, "
-            f"model {app.model['repo']}@{app.model['revision'][:12]}")
+        # A model repository at a commit; the faces app names its profile and model manifest instead
+        model = (f"{app.model['repo']}@{app.model['revision'][:12]}" if "repo" in app.model
+                 else f"{app.model['profile']}@{app.model['manifest']}")
+        out(f"Fingerprint {spec['fingerprint']}, protocol {spec['protocol']}, model {model}")
         if not p["hashed"]:
             message = (f"{app.lock_file.name} is missing or not fully hashed "
                        f"(run `engines.py modal-lock --feature {feature}`)")
@@ -171,7 +174,7 @@ def deploy(
                               f"{redact(json.dumps(meta, default=str))[:300]}")
         for key, expected in app.meta_expect.items():
             if meta.get(key) != expected:
-                raise DeployError(f"The account serves {key} {str(meta.get(key))[:64]!r}, expected {expected!r}: "
+                raise DeployError(f"The account serves {key} {str(meta.get(key))[:64]!r}, expected {str(expected)[:64]!r}: "
                                   f"not recorded")
         verified_at = datetime.utcnow().isoformat()
         entry = {"fingerprint": spec["fingerprint"], "protocol": app.protocol.PROTOCOL_VERSION,

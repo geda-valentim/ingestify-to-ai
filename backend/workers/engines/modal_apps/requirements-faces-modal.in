@@ -1,0 +1,42 @@
+# Inputs of the Modal faces image, app ingestify-faces (faces-remote, FC2). CPU only.
+# The same versions as the local worker-faces image: requirements-faces.txt for the
+# two runtimes the manifest pins (mediapipe, onnxruntime - shared/face_models.json
+# runtime_version), and the image's resolved set for the rest (`pip freeze` in
+# ingestify-to-ai-worker-faces, 2026-12-07).
+#
+# cv2: worker-faces installs opencv-python-headless 4.12.0.88 (requirements-faces.txt)
+# AND opencv-contrib-python 5.1.0.95 (a mediapipe dependency); both own the cv2
+# package and the contrib one is what `import cv2` loads there (cv2.__version__ 5.1.0,
+# used by the expression crop resize). This image installs the contrib wheel only:
+# with --no-deps two wheels writing cv2/ would be installed in no guaranteed order.
+#
+# The image installs requirements-faces-modal.lock - every transitive pin WITH
+# sha256 hashes (pip --require-hashes --no-deps). Regenerate it after changing this
+# file, on a machine that can reach PyPI (it never talks to Modal):
+#
+#     python scripts/engines.py modal-lock --feature faces
+#
+# which runs: uv pip compile requirements-faces-modal.in --generate-hashes
+#             --python-version 3.13 --python-platform x86_64-manylinux_2_28
+
+mediapipe==1.1.0
+onnxruntime==1.30.0
+opencv-contrib-python==5.1.0.95
+numpy==2.2.6
+pillow==11.3.0
+absl-py==2.5.1
+flatbuffers==25.12.19
+protobuf==7.36.2
+matplotlib==3.11.2
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+kiwisolver==1.5.1
+pyparsing==3.3.3
+python-dateutil==4.0.0
+six==1.17.0
+sounddevice==0.5.6
+cffi==2.1.1
+pycparser==3.12
+certifi==2026.11.20
+packaging==26.3

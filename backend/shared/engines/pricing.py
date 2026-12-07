@@ -25,7 +25,8 @@ several features with different cold starts, timeouts and memory:
     memory  = memory_mb, at least the spec's min_memory_gib
 
 (vision: unit_seconds = image_seconds, max_units = max_images, min 4 GiB;
-document_conversion: page_seconds, max_pages = 1, min 6 GiB, cold start 90 s).
+document_conversion: page_seconds, max_pages = 1, min 6 GiB, cold start 90 s;
+faces: image_seconds, max_images = 1, min 2 GiB, cold start 30 s, CPU only).
 
 Pure arithmetic on Decimal: no database, no provider, importable anywhere.
 """
@@ -56,6 +57,7 @@ MICRO = Decimal("0.000001")
 TRANSCRIPTION = "transcription"
 VISION = "vision"
 DOCUMENT_CONVERSION = "document_conversion"
+FACES = "faces"
 
 # Vision defaults (Florence-2-base on a T4; backend/docs/vision-remote-measurements.md)
 DEFAULT_VISION_IMAGE_SECONDS = 4.0  # slow end per image, for the hold and the deadline
@@ -72,6 +74,17 @@ DEFAULT_DOCLING_MAX_PAGE_SECONDS = 120.0  # worst single page (OCR, dense tables
 DEFAULT_DOCLING_MAX_PAGES = 1  # the unit of remote work is one page of a split PDF
 DEFAULT_DOCLING_COLD_START_SECONDS = 90.0  # container + docling import + model load + warm-up page
 DOCLING_MIN_MEMORY_GIB = 6.0  # the local worker reached 6.1 GB RSS at its 6 GiB limit
+
+# Faces defaults (image-faces-v1 on a CPU-only container; one image per call). Measured on the
+# local worker-faces: ~10 ms detection, ~24 ms movements and ~77 ms expression per face, so even
+# 10 faces stay near 1 s; the slow end covers decoding a 50 MP PNG on Modal's CPU. The cold
+# start (container + mediapipe/onnxruntime import + sha256 of ~20 MB + one smoke pass) is not
+# measured on Modal yet.
+DEFAULT_FACES_IMAGE_SECONDS = 5.0  # per image, for the hold and the deadline
+DEFAULT_FACES_MAX_IMAGE_SECONDS = 120.0  # worst single image (50 MP, 10 faces), for the function timeout
+DEFAULT_FACES_MAX_IMAGES = 1  # one call per image
+DEFAULT_FACES_COLD_START_SECONDS = 30.0
+FACES_MIN_MEMORY_GIB = 2.0  # the local worker-faces limit; a 50 MP RGB bitmap alone is 150 MB
 ENGINE_WIDE_KEYS = ("prices", "prices_as_of", "margin", "scaledown_window")
 
 
@@ -134,6 +147,19 @@ FEATURE_SPECS: Dict[str, FeatureSpec] = {
         default_max_units=DEFAULT_DOCLING_MAX_PAGES,
         default_cold_start_seconds=DEFAULT_DOCLING_COLD_START_SECONDS,
         min_memory_gib=DOCLING_MIN_MEMORY_GIB,
+    ),
+    FACES: FeatureSpec(
+        FACES, "images",
+        keys={"cold_start_seconds": (1, 600), "image_seconds": (0.05, 120), "max_image_seconds": (1, 600),
+              "max_images": (1, 1), "memory_mb": (1024, 65536), "scaledown_window": (2, 3600),
+              "margin": (0, 5)},
+        unit_seconds_key="image_seconds", max_unit_seconds_key="max_image_seconds", max_units_key="max_images",
+        default_unit_seconds=DEFAULT_FACES_IMAGE_SECONDS,
+        default_max_unit_seconds=DEFAULT_FACES_MAX_IMAGE_SECONDS,
+        default_max_units=DEFAULT_FACES_MAX_IMAGES,
+        default_cold_start_seconds=DEFAULT_FACES_COLD_START_SECONDS,
+        min_memory_gib=FACES_MIN_MEMORY_GIB,
+        cpu_only=True,
     ),
 }
 

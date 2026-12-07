@@ -1077,7 +1077,7 @@ def test_the_modal_descriptor_catalog_and_seed_offer_docling_on_a_t4():
     from shared.engine_control import catalog, registry
     from workers.engine_control.modal import ModalControlAdapter
 
-    assert registry.descriptor("modal")["features"] == ["transcription", "vision", FEATURE]
+    assert registry.descriptor("modal")["features"][:3] == ["transcription", "vision", FEATURE]
     profile = catalog.get("docling-modal", "modal", FEATURE)
     assert (profile["model"], profile["revision"], profile["backend"]) == (dp.MODEL_REPO, dp.MODEL_REVISION, "docling")
     assert profile["title"] == "Docling 2.156.0 / Modal" and profile["footprint_gb"] == 1.5
