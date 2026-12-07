@@ -2,6 +2,33 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: páginas de PDF podem transbordar para o Modal (API 1.19.0)
+
+**Por que é minor:** a conversão de documentos passa a aceitar rota com passo remoto. Nenhum campo
+ou endpoint existente muda.
+
+**Novo**
+- **Docling no Modal (#160):** com uma rota `document_conversion` ativa, as páginas de um PDF
+  dividido passam pelo backlog; um passo Modal (modal_1..4, app `ingestify-docling`, T4, Docling
+  2.156.0 com modelos fixados) só recebe páginas quando o backlog local passa de `min_backlog`
+  (padrão 260 páginas). A rota exige um passo local.
+- Ficam sempre no local: documentos de uma página e não-PDF, páginas que extraem imagens ou
+  figuras, novas tentativas de página e páginas acima de 32 MiB.
+- Uma página que falha ao converter no Modal volta para as tentativas locais.
+- O resultado de uma página remota é publicado pelo mesmo caminho da local (Redis, ES, MinIO,
+  MySQL, merge).
+
+**Mudança de capacidade**
+- `REMOTE_WORKER_CONCURRENCY` padrão 16 → 24 e `REMOTE_WORKER_MEM_LIMIT` 3g → 4g.
+
+**Rollout**
+- Rebuild de api, workers, worker-remote e worker-dispatch. O worker-remote passa a usar até 4 GB.
+- Sem redeploy dos apps Whisper e `ingestify-vision`. Para ligar, seguir
+  `docs/runbooks/docling-remote.md` (deploy do `ingestify-docling` e rota com
+  `user_period_limit_usd=5`).
+- LGPD: com o transbordo ligado, páginas de documentos saem do servidor para o Modal (EUA);
+  registrado como débito técnico.
+
 ## 2026-12: despacho roteado mais rápido (API 1.18.1)
 
 **Por que é patch:** desempenho, sem mudança na API.

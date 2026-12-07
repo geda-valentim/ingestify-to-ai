@@ -87,7 +87,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # routes accept Modal steps that overflow at min_backlog; standalone faces on its own queue).
 # 1.18.1: patch (dispatcher ticks no longer scan Redis for seconds; routed local engines keep
 # their workers fed with a per-feature queue-ahead).
-API_VERSION = "1.18.1"
+# 1.19.0: minor (document_conversion becomes remote-routable: PDF pages overflow to the Modal
+# app ingestify-docling at min_backlog; per-feature pricing specs; worker-remote 24 threads / 4g).
+API_VERSION = "1.19.0"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
