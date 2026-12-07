@@ -1,9 +1,10 @@
 """Typed facial contracts and bounded planning; no native runtime imports."""
 import json
-import math
 from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+# The planning helpers live with the native pass (one source for local and remote faces)
+from workers.engines.faces_core import FACE_OPERATIONS, dependent_steps, facial_step, provider, select_faces  # noqa: F401
 
 FACIAL_TASKS = {
     'face_detection': 'Detecção facial',
@@ -129,19 +130,6 @@ def face_options(configuration):
     return configuration['face_options'] if profile(configuration) == 'image-faces-v1' else configuration['full_options']['faces']
 
 
-def facial_step(operation, face=None, status='pending', reason=None):
-    return {'step_id': operation + ('-' + face['face_id'] if face else ''),
-            'task': operation, 'kind': 'face', 'provider': provider(operation),
-            'face_id': face['face_id'] if face else None, 'input': {'face': face} if face else {},
-            'status': status, 'reason_code': reason}
-
-
-def provider(task):
-    if task == 'face_expression_classification':
-        return 'emotiefflib'
-    return 'mediapipe' if task in FACIAL_TASKS else 'florence'
-
-
 def initial_steps(configuration):
     from shared.image_full import initial_steps as florence_steps
     selected = profile(configuration)
@@ -157,40 +145,6 @@ def call_limits(configuration):
     facial = 2 * (1 + (2 * options['max_faces'] if options['mode'] == 'expressions' else 0))
     florence = 32 if selected == 'image-full-v2' else 0
     return {'florence': florence, 'face': facial, 'total': florence + facial}
-
-
-def dependent_steps(detection, options):
-    if options['mode'] != 'expressions':
-        return []
-    faces = detection.get('output', {}).get('faces', []) if detection['status'] == 'succeeded' else []
-    if not faces:
-        good = detection['status'] == 'succeeded'
-        return [facial_step(task, status='not_applicable' if good else 'skipped',
-                            reason='no_faces' if good else 'dependency_failed') for task in list(FACIAL_TASKS)[1:]]
-    return [facial_step(task, face) for face in faces for task in list(FACIAL_TASKS)[1:]]
-
-
-def select_faces(detections, options, width, height):
-    valid = []
-    for candidate in detections:
-        box, score = candidate['bbox'], candidate['detection_confidence']
-        if len(box) != 4 or not all(math.isfinite(x) for x in [*box, score]):
-            raise ValueError('Non-finite detector output')
-        box = [max(0., min(float(x), width if i % 2 == 0 else height)) for i, x in enumerate(box)]
-        if box[0] < box[2] and box[1] < box[3] and 1 >= score >= options['min_detection_confidence']:
-            valid.append({**candidate, 'bbox': box})
-    valid.sort(key=lambda f: (-f['detection_confidence'], -(f['bbox'][2]-f['bbox'][0])*(f['bbox'][3]-f['bbox'][1]), *f['bbox']))
-    selected = []
-    for index, item in enumerate(valid[:options['max_faces']]):
-        box = item['bbox']
-        dx, dy = (box[2]-box[0])*.25, (box[3]-box[1])*.25
-        crop = [max(0, math.floor(box[0]-dx)), max(0, math.floor(box[1]-dy)),
-                min(width, math.ceil(box[2]+dx)), min(height, math.ceil(box[3]+dy))]
-        selected.append({**item, 'face_id': f'face-{index+1:03d}', 'crop': crop,
-                         'bbox_normalized': [x/(width if i % 2 == 0 else height) for i, x in enumerate(box)]})
-    omitted = len(valid)-len(selected)
-    return {'faces': selected, 'detected_count': len(valid), 'selected_count': len(selected),
-            'omitted_count': omitted, 'selection_limited': bool(omitted), 'omission_reason': 'max_faces' if omitted else None}
 
 
 def step_result(item):

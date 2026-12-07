@@ -1,18 +1,18 @@
-"""Local, checksum-pinned MediaPipe and EmotiEffLib ONNX adapters."""
+"""
+Local, checksum-pinned MediaPipe and EmotiEffLib ONNX adapters.
+
+The native pass is workers.engines.faces_core.FaceEngine, which the remote faces
+app (ingestify-faces) runs too; this module adds what only the local worker
+does: the readiness checks against the settings (capabilities) and the refusal
+of a run whose recorded models are not the ones installed here.
+"""
 import hashlib
 import importlib.metadata
 import importlib.util
-import math
-import time
 from functools import lru_cache
 from pathlib import Path
-from shared.face_analysis import manifest, FaceModelInfo, select_faces
-
-
-class FaceFailure(RuntimeError):
-    def __init__(self, code):
-        self.error_code = code
-        super().__init__(code)
+from shared.face_analysis import manifest, FaceModelInfo
+from workers.engines.faces_core import FaceEngine, FaceFailure  # noqa: F401  (FaceFailure: historical home)
 
 
 @lru_cache(maxsize=32)
@@ -77,120 +77,19 @@ class FacePipeline:
             raise FaceFailure('face_model_configuration_changed')
         self.root = Path(get_settings().face_model_cache_dir)
         self.entries = {m['operation']: m for m in manifest()['models']}
-        self.detector = self.landmarker = self.classifier = None
-
-    def _image(self, bitmap):
-        import mediapipe as mp
-        import numpy as np
-        return mp.Image(image_format=mp.ImageFormat.SRGB, data=np.asarray(bitmap).copy())
+        self.engine = FaceEngine(self.root, self.entries, options)
 
     def detection(self, bitmap):
-        from mediapipe.tasks import python
-        from mediapipe.tasks.python import vision
-        if self.detector is None:
-            self.detector = vision.FaceDetector.create_from_options(vision.FaceDetectorOptions(
-                base_options=python.BaseOptions(model_asset_path=str(self.root / self.entries['face_detection']['filename'])),
-                running_mode=vision.RunningMode.IMAGE,
-                min_detection_confidence=self.options['min_detection_confidence'],
-                min_suppression_threshold=self.options['min_suppression_threshold']))
-        detected = self.detector.detect(self._image(bitmap))
-        width, height = bitmap.size
-        raw = []
-        for item in detected.detections:
-            box = item.bounding_box
-            raw.append({'bbox': [box.origin_x, box.origin_y, box.origin_x+box.width, box.origin_y+box.height],
-                        'detection_confidence': float(item.categories[0].score),
-                        'keypoints': [{'index': i, 'x': p.x*width, 'y': p.y*height,
-                                      'x_normalized': p.x, 'y_normalized': p.y} for i, p in enumerate(item.keypoints)]})
-        result = select_faces(raw, self.options, width, height)
-        # Preserve other detected nose positions to reject ambiguous associations,
-        # including candidates excluded by the public face limit.
-        for face in result['faces']:
-            face['other_noses'] = [[f['keypoints'][2]['x'], f['keypoints'][2]['y']] for f in raw
-                                   if f['keypoints'] != face['keypoints'] and len(f['keypoints']) > 2]
-        return result
+        return self.engine.detection(bitmap)
 
     def movements(self, bitmap, face):
-        from mediapipe.tasks import python
-        from mediapipe.tasks.python import vision
-        if self.landmarker is None:
-            self.landmarker = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
-                base_options=python.BaseOptions(model_asset_path=str(self.root / self.entries['face_movements']['filename'])),
-                running_mode=vision.RunningMode.IMAGE, num_faces=1, output_face_blendshapes=True,
-                min_face_detection_confidence=.5,
-                min_face_presence_confidence=self.options['min_face_presence_confidence']))
-        crop = bitmap.crop(tuple(face['crop']))
-        try:
-            result = self.landmarker.detect(self._image(crop))
-            if not result.face_landmarks:
-                raise FaceFailure('face_landmarks_unavailable')
-            points = result.face_landmarks[0]
-            width, height = bitmap.size
-            x1, y1, x2, y2 = face['crop']
-            landmarks = [{'index': i, 'x': x1+p.x*(x2-x1), 'y': y1+p.y*(y2-y1),
-                          'x_normalized': (x1+p.x*(x2-x1))/width,
-                          'y_normalized': (y1+p.y*(y2-y1))/height,
-                          'z': p.z, 'z_unit': 'crop_width_relative'} for i, p in enumerate(points)]
-            nose = landmarks[1]
-            target = face['keypoints'][2]
-            distance = math.hypot(nose['x']-target['x'], nose['y']-target['y'])
-            box = face['bbox']
-            if distance > .35*math.hypot(box[2]-box[0], box[3]-box[1]) or any(
-                    math.hypot(nose['x']-x, nose['y']-y) <= distance for x, y in face.get('other_noses', [])):
-                raise FaceFailure('face_association_ambiguous')
-            return {'landmarks': landmarks, 'landmark_count': len(landmarks),
-                    'blendshapes': [{'name': c.category_name, 'score': float(c.score)} for c in result.face_blendshapes[0]]}
-        finally:
-            crop.close()
+        return self.engine.movements(bitmap, face)
 
     def expression(self, bitmap, face):
-        import cv2
-        import numpy as np
-        import onnxruntime as ort
-        # This checkpoint uses detector crops, independently of the mesh.
-        box = face['bbox']
-        if any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in face.get('other_noses', [])):
-            raise FaceFailure('face_association_ambiguous')
-        entry = self.entries['face_expression_classification']
-        if self.classifier is None:
-            settings = ort.SessionOptions()
-            settings.intra_op_num_threads = 2
-            settings.inter_op_num_threads = 1
-            self.classifier = ort.InferenceSession(str(self.root / entry['filename']), sess_options=settings,
-                                                   providers=['CPUExecutionProvider'])
-        crop = bitmap.crop(tuple(box))
-        try:
-            data = cv2.resize(np.asarray(crop), (224, 224), interpolation=cv2.INTER_LINEAR) / 255.
-            data = (data-np.asarray(entry['preprocessing']['mean']))/np.asarray(entry['preprocessing']['std'])
-            data = data.transpose(2, 0, 1).astype('float32')[None, ...]
-            logits = self.classifier.run(None, {self.classifier.get_inputs()[0].name: data})[0].reshape(-1)
-            if len(logits) != len(entry['labels']) or not np.isfinite(logits).all():
-                raise FaceFailure('expression_output_invalid')
-            scores = np.exp(logits-logits.max())
-            scores /= scores.sum()
-            index = int(scores.argmax())
-            conclusive = float(scores[index]) >= self.options['min_expression_score']
-            return {'decision': 'estimated' if conclusive else 'inconclusive',
-                    'label': entry['labels'][index] if conclusive else None,
-                    'best_class': entry['labels'][index], 'score': float(scores[index]),
-                    'scores': [{'label': label, 'score': float(score)} for label, score in zip(entry['labels'], scores)],
-                    'score_kind': 'softmax', 'calibrated': False, 'threshold': self.options['min_expression_score']}
-        finally:
-            crop.close()
+        return self.engine.expression(bitmap, face)
 
     def analyze(self, bitmap, item):
-        started = time.monotonic()
-        operation = item['task']
-        if operation == 'face_detection':
-            output = self.detection(bitmap)
-        elif operation == 'face_movements':
-            output = self.movements(bitmap, item['input']['face'])
-        else:
-            output = self.expression(bitmap, item['input']['face'])
-        return {'output': output, 'duration_ms': round((time.monotonic()-started)*1000)}
+        return self.engine.analyze(bitmap, item)
 
     def close(self):
-        for instance in (self.detector, self.landmarker):
-            if instance:
-                instance.close()
-        self.classifier = None
+        self.engine.close()
