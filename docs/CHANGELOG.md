@@ -2,6 +2,24 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: despacho roteado mais rápido (API 1.18.1)
+
+**Por que é patch:** desempenho, sem mudança na API.
+
+**Correções**
+- **Rodada do despachante (#157):** cada rodada procurava os workers locais vivos no Redis
+  andando 10 chaves por vez (cerca de 2,2 s por rota com ~335 mil chaves). Agora anda 1.000 e
+  guarda a contagem por 5 s. A rodada cai de ~3,5 s para ~0,1 s; a visão admin de engines também
+  fica mais rápida.
+- **Fila adiantada no local (#158):** com uma rota ativa, o despachante deixa um item já esperando
+  na fila de cada worker local rápido (`ENGINES_LOCAL_QUEUE_AHEAD_PER_WORKER`, padrão
+  `{"vision": 1}`; transcrição e documentos ficam em 0). O transbordo para o Modal continua
+  contando só o que espera no backlog. O aviso de vaga livre reage em 100 ms (antes 500 ms) e
+  toda rodada do worker-dispatch chega ao líder.
+
+**Rollout**
+- Rebuild de api e worker-dispatch. Sem efeito até uma rota de visão estar ativa.
+
 ## 2026-12: describe e OCR podem transbordar para o Modal; faces em fila própria (API 1.18.0)
 
 **Por que é minor:** `/images/describe` e `/images/ocr` ganham o parâmetro opcional `wait`, e as
