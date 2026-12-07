@@ -17,7 +17,7 @@ import { format, formatDistanceToNow } from "date-fns";
 import { jobsApi, tagsApi } from "@/lib/api";
 import { canOpenAdminSection } from "@/lib/admin-nav";
 import { engineUsageApi } from "@/lib/engine-usage-api";
-import { decodeWorkerChoice, encodeWorkerChoice, workerChoiceLabel, workerGroups } from "@/lib/worker-filter";
+import { decodeWorkerChoice, encodeWorkerChoice, isForeignJob, ownerHint, parseOwnerScope, workerChoiceLabel, workerGroups } from "@/lib/worker-filter";
 import { useAuthStore } from "@/lib/store/auth";
 import { loginUrl } from "@/lib/session";
 import { cn, formatApiError, parseApiDate } from "@/lib/utils";
@@ -81,6 +81,7 @@ function JobsList() {
   const hasHydrated = useAuthStore((state) => state._hasHydrated);
   // Where a job ran is platform data: the same permission as Admin > Execuções.
   const seesEngines = useAuthStore((state) => canOpenAdminSection(state.user, "/admin/executions"));
+  const userId = useAuthStore((state) => state.user?.id ?? null);
 
   // Filters live in the URL: back/forward, reload and shared links all keep them.
   const status = STATUS_TABS.find(item => item.value === searchParams.get("status"))?.value ?? "all";
@@ -100,6 +101,8 @@ function JobsList() {
     ? { engine: searchParams.get("engine") || null, worker: searchParams.get("worker") || null }
     : { engine: null, worker: null };
   const workerValue = encodeWorkerChoice(workerChoice);
+  // Same rule for ?owner=all (every user's jobs): only sent with the permission.
+  const ownerScope = parseOwnerScope(searchParams.get("owner"), seesEngines);
   const location: LocationFilter = { projectId, folderId };
 
   const [searchDraft, setSearchDraft] = useState(q);
@@ -135,7 +138,7 @@ function JobsList() {
   useEffect(() => setSearchDraft(q), [q]);
 
   const jobsQuery = useQuery({
-    queryKey: ["jobs", { status, kind, tags, q, page, projectId, folderId, engine: workerChoice.engine, worker: workerChoice.worker }, token],
+    queryKey: ["jobs", { status, kind, tags, q, page, projectId, folderId, engine: workerChoice.engine, worker: workerChoice.worker, owner: ownerScope }, token],
     queryFn: () =>
       jobsApi.list({
         limit: PAGE_SIZE,
@@ -148,6 +151,7 @@ function JobsList() {
         folder_id: folderId ?? undefined,
         engine: workerChoice.engine ?? undefined,
         worker: workerChoice.worker ?? undefined,
+        owner: ownerScope,
         job_type: "main",
       }),
     enabled: !!token && !contentMode,
@@ -215,10 +219,10 @@ function JobsList() {
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const toggleTag = (tag: string) =>
     setParams({ tag: tags.includes(tag) ? tags.filter((t) => t !== tag) : [...tags, tag] });
-  const hasListFilters = status !== "all" || kind !== "all" || tags.length > 0 || q.length > 0 || workerValue !== "";
+  const hasListFilters = status !== "all" || kind !== "all" || tags.length > 0 || q.length > 0 || workerValue !== "" || ownerScope === "all";
   const resetFilters = () => {
     setSearchDraft("");
-    setParams({ status: null, kind: null, tag: null, q: null, engine: null, worker: null });
+    setParams({ status: null, kind: null, tag: null, q: null, engine: null, worker: null, owner: null });
   };
   // Deletion and filter changes can make a bookmarked page fall out of range.
   useEffect(() => {
@@ -293,6 +297,11 @@ function JobsList() {
                     const next = decodeWorkerChoice(value);
                     setParams({ engine: next.engine, worker: next.worker });
                   },
+                } : undefined}
+                ownerFilter={seesEngines ? {
+                  value: ownerScope,
+                  hint: ownerHint(ownerScope, workerChoice),
+                  onChange: value => setParams({ owner: value === "all" ? "all" : null }),
                 } : undefined}
               />
               {!contentMode && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground" aria-live="polite">
@@ -373,6 +382,8 @@ function JobsList() {
                         showFolder={!folderId}
                         onLocation={selectLocation}
                         showRanOn={seesEngines}
+                        showOwner={ownerScope === "all"}
+                        foreign={isForeignJob(job.owner, userId)}
                       />
                     ))}
                   </ul>

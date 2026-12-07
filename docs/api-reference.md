@@ -167,7 +167,7 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | GET | `/jobs/{job_id}/pages` | JWT ou API key | Listar páginas do job |
 | GET | `/jobs/{job_id}/pages/{page_number}/status` | JWT ou API key | Estado de uma página |
 | GET | `/jobs/{job_id}/pages/{page_number}/result` | JWT ou API key | Resultado de uma página |
-| GET | `/jobs` | JWT ou API key | Listar jobs do usuário |
+| GET | `/jobs` | JWT ou API key | Listar jobs do usuário (ou de todos, para administradores) |
 | GET | `/search` | JWT ou API key | Buscar jobs por conteúdo |
 | POST | `/jobs/{job_id}/pages/{page_number}/retry` | JWT ou API key | Refazer página com falha |
 | GET | `/jobs/{job_id}/pages/{page_number}/pdf` | JWT ou API key | URL temporária do PDF de uma página |
@@ -1241,11 +1241,12 @@ Respostas declaradas:
 
 ### GET /jobs
 
-Listar jobs do usuário
+Listar jobs do usuário (ou de todos, para administradores)
 
 Autorização: **JWT ou API key**. Operation ID: `list_jobs_jobs_get`.
 
-Lista os jobs do usuário autenticado, do mais recente para o mais antigo.
+Lista os jobs do usuário autenticado (ou, com `owner=all`, de todos os
+usuários, só para administradores), do mais recente para o mais antigo.
 
 A lista vem do MySQL (fonte da verdade); o Redis só complementa o status e
 o progresso ao vivo dos jobs em andamento.
@@ -1264,8 +1265,13 @@ o progresso ao vivo dos jobs em andamento.
 - `engine`, `worker`: só para quem tem `platform.routing.read` (administradores):
   jobs com ao menos uma tentativa registrada (`engine_usage`) nessa engine e/ou
   nesse worker; os dois juntos valem para a mesma tentativa. Quem não tem a
-  permissão recebe 403 `JOB_FILTER_FORBIDDEN`. O filtro só estreita a lista:
-  ela continua mostrando apenas os jobs do próprio usuário.
+  permissão recebe 403 `JOB_FILTER_FORBIDDEN`. O filtro só estreita a lista.
+- `owner`: `me` (padrão) lista só os jobs do próprio usuário. `all` lista os
+  jobs de todos os usuários e exige `platform.routing.read` (sem ela: 403
+  `JOB_FILTER_FORBIDDEN`); os demais filtros continuam valendo. `project_id`
+  e `folder_id` seguem sendo um projeto ou pasta do próprio usuário (alheio:
+  404). A lista ampla é só de metadados: detalhe, resultado e download de um
+  job de outro usuário continuam respondendo 404.
 
 ## Retorno:
 `{total, limit, offset, jobs, counts}`. `total` é o total filtrado antes da
@@ -1274,6 +1280,8 @@ filtros aplicados (para montar os filtros da interface). Cada job traz
 `project: {id, name}` e `folder: {id, name} | null`. Para quem tem
 `platform.routing.read`, cada job traz também `ran_on`: engine e worker da
 última tentativa (`null` se o job não passou pelo roteamento de engines).
+Com `owner=all`, cada job traz `owner: {id, email}` (`null` se o dono foi
+removido); `total` e `counts` passam a ser da plataforma inteira.
 
 Parâmetros:
 
@@ -1290,6 +1298,7 @@ Parâmetros:
 | `folder_id` | query | não | string / null |  | Só jobs desta pasta, ou `root` para os jobs do projeto que não estão em pasta nenhuma (`root` exige `project_id`). |
 | `engine` | query | não | string / null |  | Só administradores (`platform.routing.read`): jobs com ao menos uma tentativa nesta engine (slug: `local`, `modal_1`...). Sem a permissão: 403 `JOB_FILTER_FORBIDDEN`. |
 | `worker` | query | não | string / null |  | Só administradores (`platform.routing.read`): jobs com ao menos uma tentativa neste worker (nó Celery local ou container remoto, como em `GET /admin/engines/workers`). Sem a permissão: 403 `JOB_FILTER_FORBIDDEN`. |
+| `owner` | query | não | string / null |  | `me` (padrão): só os seus jobs. `all`: os jobs de todos os usuários, cada um com `owner: {id, email}`; só administradores (`platform.routing.read`), sem a permissão: 403 `JOB_FILTER_FORBIDDEN`. Outro valor: 422 `JOB_OWNER_INVALID`. |
 
 Respostas declaradas:
 

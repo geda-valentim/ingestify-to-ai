@@ -60,3 +60,20 @@ assert.equal(workerChoiceLabel({ engine: null, worker: "ta-1" }), "ta-1");
 assert.equal(workerChoiceLabel(none), "Todos");
 
 console.log("worker-filter: ok");
+
+// owner=all: only for whoever may use the Worker filter; anything else is "me"
+const { parseOwnerScope, isForeignJob, ownerHint } = scope.exports;
+assert.equal(parseOwnerScope("all", true), "all");
+assert.equal(parseOwnerScope("all", false), "me");
+assert.equal(parseOwnerScope("everyone", true), "me");
+assert.equal(parseOwnerScope(null, true), "me");
+// A row is foreign only when `owner` came back and is not the caller
+assert.equal(isForeignJob(undefined, "u1"), false);
+assert.equal(isForeignJob({ id: "u1" }, "u1"), false);
+assert.equal(isForeignJob({ id: "u2" }, "u1"), true);
+assert.equal(isForeignJob(null, "u1"), true);
+assert.equal(isForeignJob({ id: "u1" }, null), true);
+// The hint: a worker picked while the list is still the admin's own jobs
+assert.equal(ownerHint("me", { engine: "local", worker: null }), true);
+assert.equal(ownerHint("all", { engine: "local", worker: null }), false);
+assert.equal(ownerHint("me", none), false);

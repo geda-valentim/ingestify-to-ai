@@ -2830,7 +2830,7 @@ def job_kind(source_type: Optional[str]) -> str:
     return "document"
 
 
-@router.get("/jobs", summary="Listar jobs do usuário")
+@router.get("/jobs", summary="Listar jobs do usuário (ou de todos, para administradores)")
 async def list_jobs(
     request: Request,
     limit: int = 50,
@@ -2853,12 +2853,23 @@ async def list_jobs(
         description="Só administradores (`platform.routing.read`): jobs com ao menos uma tentativa neste worker "
                     "(nó Celery local ou container remoto, como em `GET /admin/engines/workers`). "
                     "Sem a permissão: 403 `JOB_FILTER_FORBIDDEN`."),
+    owner: Optional[str] = Query(
+        None, max_length=64,
+        description="`me` (padrão): só os seus jobs. `all`: os jobs de todos os usuários, cada um com "
+                    "`owner: {id, email}`; só administradores (`platform.routing.read`), sem a permissão: "
+                    "403 `JOB_FILTER_FORBIDDEN`. Outro valor: 422 `JOB_OWNER_INVALID`."),
+    # The route declares the owner-only listing scope like every list. `owner=all`
+    # below is a separate, permission-gated branch (platform.routing.read, the
+    # engine_usage reads' permission): a metadata listing for platform operators.
+    # It is not an ownership bypass: detail, result, download and every write route
+    # keep their own authorized(Job, ...) check, so another user's job still 404s there.
     scope: Scope = Depends(visible(Job, "jobs.read")),
     decider: Decider = Depends(request_decider),
     db: Session = Depends(get_db),
 ):
     """
-    Lista os jobs do usuário autenticado, do mais recente para o mais antigo.
+    Lista os jobs do usuário autenticado (ou, com `owner=all`, de todos os
+    usuários, só para administradores), do mais recente para o mais antigo.
 
     A lista vem do MySQL (fonte da verdade); o Redis só complementa o status e
     o progresso ao vivo dos jobs em andamento.
@@ -2877,8 +2888,13 @@ async def list_jobs(
     - `engine`, `worker`: só para quem tem `platform.routing.read` (administradores):
       jobs com ao menos uma tentativa registrada (`engine_usage`) nessa engine e/ou
       nesse worker; os dois juntos valem para a mesma tentativa. Quem não tem a
-      permissão recebe 403 `JOB_FILTER_FORBIDDEN`. O filtro só estreita a lista:
-      ela continua mostrando apenas os jobs do próprio usuário.
+      permissão recebe 403 `JOB_FILTER_FORBIDDEN`. O filtro só estreita a lista.
+    - `owner`: `me` (padrão) lista só os jobs do próprio usuário. `all` lista os
+      jobs de todos os usuários e exige `platform.routing.read` (sem ela: 403
+      `JOB_FILTER_FORBIDDEN`); os demais filtros continuam valendo. `project_id`
+      e `folder_id` seguem sendo um projeto ou pasta do próprio usuário (alheio:
+      404). A lista ampla é só de metadados: detalhe, resultado e download de um
+      job de outro usuário continuam respondendo 404.
 
     ## Retorno:
     `{total, limit, offset, jobs, counts}`. `total` é o total filtrado antes da
@@ -2887,6 +2903,8 @@ async def list_jobs(
     `project: {id, name}` e `folder: {id, name} | null`. Para quem tem
     `platform.routing.read`, cada job traz também `ran_on`: engine e worker da
     última tentativa (`null` se o job não passou pelo roteamento de engines).
+    Com `owner=all`, cada job traz `owner: {id, email}` (`null` se o dono foi
+    removido); `total` e `counts` passam a ser da plataforma inteira.
     """
     limit = max(1, min(limit, 100))
     offset = max(0, offset)
@@ -2900,14 +2918,20 @@ async def list_jobs(
     folder_id = (folder_id or "").strip() or None
     engine = (engine or "").strip() or None
     worker = (worker or "").strip() or None
+    owner = (owner or "").strip() or "me"
+    if owner not in ("me", "all"):
+        raise _coded(422, "JOB_OWNER_INVALID", owner=owner)
+    all_owners = owner == "all"
 
     current_user = scope.user
     # Where a job ran is platform data (the engine_usage ledger): the same permission
     # as /admin/engines/usage-stats, as IAM_MODE answers it (admins outside `enforce`).
     sees_engines = "platform.routing.read" in platform_view(decider, request_principal(request, current_user)).permissions
-    if (engine or worker) and not sees_engines:
+    if (engine or worker or all_owners) and not sees_engines:
         raise _coded(403, "JOB_FILTER_FORBIDDEN")
-    query = db.query(Job).filter(scope.predicate)
+    query = db.query(Job)
+    if not all_owners:
+        query = query.filter(scope.predicate)
     if engine or worker:
         query = query.filter(usage_stats.ran_on_filter(Job.id, engine=engine, worker=worker))
     # Location filters, ownership checked against MySQL (404 for unknown and foreign alike)
@@ -2945,19 +2969,19 @@ async def list_jobs(
 
     total = query.count()
     # One LEFT JOIN per location table for the page (no N+1)
-    rows = (
+    page_query = (
         query.outerjoin(Project, Project.id == Job.project_id)
         .outerjoin(Folder, Folder.id == Job.folder_id)
         .add_columns(Project.name, Folder.name)
-        .order_by(Job.created_at.desc())
-        .offset(offset)
-        .limit(limit)
-        .all()
     )
+    if all_owners:
+        # The owner of each row, in the same query (LEFT: user_id is SET NULL on delete)
+        page_query = page_query.outerjoin(Job.user).add_columns(User.id, User.email)
+    rows = page_query.order_by(Job.created_at.desc()).offset(offset).limit(limit).all()
 
     redis_client = get_redis_client()
     jobs = []
-    for job, project_name, folder_name in rows:
+    for job, project_name, folder_name, *owner_cols in rows:
         job_id = str(job.id)
         db_status = _DB_TO_API_STATUS.get(job.status, "queued")
         live = None
@@ -2988,6 +3012,9 @@ async def list_jobs(
         if job.total_pages:
             item["total_pages"] = job.total_pages
             item["pages_completed"] = job.pages_completed or 0
+        if all_owners:
+            owner_id, owner_email = owner_cols
+            item["owner"] = {"id": owner_id, "email": owner_email} if owner_id is not None else None
         jobs.append(item)
 
     if sees_engines:

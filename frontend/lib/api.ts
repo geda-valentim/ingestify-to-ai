@@ -490,6 +490,7 @@ export const jobsApi = {
     if (params?.folder_id) searchParams.set("folder_id", params.folder_id);
     if (params?.engine) searchParams.set("engine", params.engine);
     if (params?.worker) searchParams.set("worker", params.worker);
+    if (params?.owner === "all") searchParams.set("owner", "all");
 
     const url = `${API_URL}/jobs${searchParams.toString() ? `?${searchParams}` : ""}`;
     const response = await apiFetch(url, {

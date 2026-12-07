@@ -5,8 +5,12 @@ GET /admin/engines/workers (the filter's options).
 Decision pinned here: `engine` / `worker` need `platform.routing.read` (the
 permission of the other engine_usage reads; admins outside IAM_MODE=enforce).
 Without it they are refused with 403 JOB_FILTER_FORBIDDEN, not ignored: an
-ignored filter would answer an unfiltered list that looks filtered. The list
-stays owner-scoped: the filter only narrows the caller's own jobs.
+ignored filter would answer an unfiltered list that looks filtered. The filter
+only narrows: by default the list stays the caller's own jobs.
+
+`owner=all` (same permission, same 403) is the one explicit widening: every
+user's jobs, each with `owner: {id, email}`. It is a metadata listing for
+platform operators; the detail/result routes stay owner-only (404 for others).
 """
 
 from datetime import datetime, timedelta
@@ -22,7 +26,7 @@ from shared.auth import get_current_active_user
 from shared.database import get_db
 from shared.engines import usage_stats
 from shared.i18n import LanguageMiddleware
-from shared.models import Job, JobStatus
+from shared.models import Job, JobStatus, Project
 from tests.test_engine_usage_stats import _engines, _usage
 from tests.test_iam_admin_routes import (  # noqa: F401  (pytest fixtures)
     call, db, job_1, outside_world, people, settings,
@@ -258,3 +262,94 @@ def test_enforce_reads_the_bindings_once_per_list(db, people, client, settings, 
     off, enforce = count("off"), count("enforce")
     extra = [s for s in enforce if s not in off]
     assert len(enforce) == len(off) + 1 and len(extra) == 1 and "iam_bindings" in extra[0]
+
+
+# -- owner=all: every user's jobs (platform.routing.read) ---------------------------
+
+
+def test_owner_all_lists_every_users_jobs_with_their_owner(world, people, client):
+    r = call(client, "GET", "/jobs?owner=all", people.root)
+    # job-1 (the shared fixture's, no owner) is the newest
+    assert ids(r) == ["job-1", "a-modal", "r-direct", "r-old-local", "r-modal", "r-local"]
+    jobs = {j["job_id"]: j for j in r.json()["jobs"]}
+    assert jobs["a-modal"]["owner"] == {"id": people.alice.id, "email": "alice@example.com"}
+    assert jobs["r-local"]["owner"] == {"id": people.root.id, "email": "root@example.com"}
+    assert jobs["a-modal"]["ran_on"]["worker"] == "ta-9"
+    body = r.json()
+    # total and counts are platform-wide
+    assert body["total"] == 6 and body["counts"]["all"] == 6 and body["counts"]["failed"] == 1
+
+
+def test_owner_me_is_the_default_and_unchanged(world, people, client):
+    default = call(client, "GET", "/jobs", people.root).json()
+    assert call(client, "GET", "/jobs?owner=me", people.root).json() == default
+    assert call(client, "GET", "/jobs?owner=%20", people.root).json() == default  # blank: the default
+    assert "a-modal" not in [j["job_id"] for j in default["jobs"]]
+    assert all("owner" not in j for j in default["jobs"])
+
+
+def test_owner_all_combines_with_the_other_filters(world, people, client):
+    assert ids(call(client, "GET", "/jobs?owner=all&engine=modal_1", people.root)) == ["a-modal", "r-modal"]
+    assert ids(call(client, "GET", "/jobs?owner=all&worker=ta-9", people.root)) == ["a-modal"]
+    assert ids(call(client, "GET", "/jobs?owner=all&status=failed", people.root)) == ["r-modal"]
+    assert ids(call(client, "GET", "/jobs?owner=all&q=a-mod", people.root)) == ["a-modal"]
+    body = call(client, "GET", "/jobs?owner=all&limit=2&offset=1", people.root).json()
+    assert [j["job_id"] for j in body["jobs"]] == ["a-modal", "r-direct"] and body["total"] == 6
+
+
+def test_owner_all_keeps_project_and_folder_owner_checked(world, people, client, db):
+    project = Project(user_id=people.alice.id, name="alice's", name_key="alice's")
+    db.add(project)
+    db.commit()
+    r = call(client, "GET", f"/jobs?owner=all&project_id={project.id}", people.root)
+    assert r.status_code == 404
+
+
+def test_owner_all_shows_an_orphaned_job_with_no_owner(world, people, client):
+    # job-1 (autouse fixture) has user_id NULL, as after its owner's deletion (SET NULL)
+    jobs = {j["job_id"]: j for j in call(client, "GET", "/jobs?owner=all", people.root).json()["jobs"]}
+    assert jobs["job-1"]["owner"] is None
+
+
+def test_a_bound_operator_sees_every_job_under_enforce(world, people, client):
+    r = call(client, "GET", "/jobs?owner=all", people.op)
+    assert r.status_code == 200 and r.json()["total"] == 6
+
+
+@pytest.mark.parametrize("who", ["alice", "aud_off"])
+def test_owner_all_without_the_permission_is_refused(world, people, client, settings, monkeypatch, who):
+    if who == "aud_off":
+        monkeypatch.setattr(settings, "iam_mode", "off")
+    user = people.alice if who == "alice" else people.aud
+    r = call(client, "GET", "/jobs?owner=all", user)
+    assert r.status_code == 403
+    assert r.json()["detail"]["code"] == "JOB_FILTER_FORBIDDEN"
+    assert call(client, "GET", "/jobs?owner=me", people.alice).status_code == 200
+
+
+@pytest.mark.parametrize("value", ["everyone", "ALL", "me,all"])
+def test_an_unknown_owner_value_is_422(world, people, client, value):
+    r = call(client, "GET", f"/jobs?owner={value}", people.root)
+    assert r.status_code == 422
+    assert r.json()["detail"]["code"] == "JOB_OWNER_INVALID"
+
+
+def test_owner_all_runs_the_same_number_of_queries(world, people, client):
+    def run(query):
+        statements = []
+        listener = lambda *a, **k: statements.append(a[2])  # noqa: E731
+        event.listen(world.get_bind(), "before_cursor_execute", listener)
+        try:
+            assert call(client, "GET", f"/jobs?{query}", people.root).status_code == 200
+        finally:
+            event.remove(world.get_bind(), "before_cursor_execute", listener)
+        return statements
+
+    run("owner=me")  # warm the session: the fixture's commits expired the caller's row
+    mine, everyone = run("owner=me"), run("owner=all")
+    # The same statements, users included: the owners of 6 rows cost no lookup of their own
+    assert len(everyone) == len(mine)
+    assert len([s for s in everyone if "FROM users" in s.split("JOIN")[0]]) == \
+        len([s for s in mine if "FROM users" in s.split("JOIN")[0]])
+    page = [s for s in everyone if "ORDER BY jobs.created_at DESC" in s]
+    assert len(page) == 1 and "LEFT OUTER JOIN users" in page[0]

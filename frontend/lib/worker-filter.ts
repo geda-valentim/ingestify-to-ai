@@ -78,3 +78,29 @@ export function workerChoiceLabel(choice: WorkerChoice): string {
   if (choice.engine && choice.worker) return `${choice.engine} · ${choice.worker}`;
   return choice.worker ?? choice.engine ?? "Todos";
 }
+
+/**
+ * Whose jobs the admin list shows (GET /jobs?owner=). `all` needs the same
+ * permission as the Worker filter; anyone else, or any other value in a shared
+ * link, gets their own jobs and never sends the parameter (the API would 403/422).
+ */
+export type OwnerScope = "me" | "all";
+
+export function parseOwnerScope(value: string | null, allowed: boolean): OwnerScope {
+  return allowed && value === "all" ? "all" : "me";
+}
+
+/**
+ * A row of another user (only `owner=all` brings `owner`). Its detail, result
+ * and actions answer 404 for the admin, so the row is shown but not opened.
+ * An orphaned job (`owner: null`) is not the caller's either.
+ */
+export function isForeignJob(owner: { id: string } | null | undefined, userId: string | null | undefined): boolean {
+  if (owner === undefined) return false;
+  return owner === null || !userId || owner.id !== userId;
+}
+
+/** A worker is picked but the list is still only the admin's own jobs. */
+export function ownerHint(scope: OwnerScope, choice: WorkerChoice): boolean {
+  return scope === "me" && !!(choice.engine || choice.worker);
+}

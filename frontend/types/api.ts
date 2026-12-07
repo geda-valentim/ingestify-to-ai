@@ -601,6 +601,11 @@ export interface JobsListParams {
   engine?: string;
   /** Admin only: exact worker/container label, as GET /admin/engines/workers lists it. */
   worker?: string;
+  /**
+   * `me` (default): the caller's jobs. `all`, admin only (`platform.routing.read`,
+   * else 403 JOB_FILTER_FORBIDDEN): every user's jobs, each with `owner`.
+   */
+  owner?: "me" | "all";
 }
 
 export interface TagCount {
@@ -648,6 +653,17 @@ export interface JobListItem {
    * for everyone else.
    */
   ran_on?: JobRanOn | null;
+  /**
+   * Only with `owner=all` (admins): who owns the job; `null` when the owner was
+   * deleted. Absent otherwise. Another user's job still 404s on its detail page.
+   */
+  owner?: JobOwner | null;
+}
+
+/** The owner of a job in GET /jobs?owner=all. */
+export interface JobOwner {
+  id: string;
+  email: string;
 }
 
 /** Where a job last ran (GET /jobs, admins only). */

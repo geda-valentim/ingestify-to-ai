@@ -1,12 +1,12 @@
 "use client";
 
 import { useId, useState } from "react";
-import { Check, ChevronDown, Cpu, Loader2, Search, SlidersHorizontal, Tag, X } from "lucide-react";
+import { Check, ChevronDown, Cpu, Loader2, Search, SlidersHorizontal, Tag, Users, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { JobKind, JobStatus } from "@/types/api";
-import { ALL_WORKERS, type WorkerGroup } from "@/lib/worker-filter";
+import { ALL_WORKERS, type OwnerScope, type WorkerGroup } from "@/lib/worker-filter";
 
 /** Admin-only "Worker" filter (platform.routing.read); absent for everyone else. */
 export interface WorkerFilterProps {
@@ -18,6 +18,14 @@ export interface WorkerFilterProps {
   error: boolean;
   truncated: boolean;
   onChange: (value: string) => void;
+}
+
+/** Admin-only "Usuários" filter (GET /jobs?owner=all, platform.routing.read). */
+export interface OwnerFilterProps {
+  value: OwnerScope;
+  /** A worker is picked while the list is still only the admin's own jobs. */
+  hint: boolean;
+  onChange: (value: OwnerScope) => void;
 }
 
 export const STATUS_TABS: { value: JobStatus | "all"; label: string }[] = [
@@ -37,7 +45,7 @@ export const KINDS: { value: JobKind | "all"; label: string }[] = [
 ];
 
 export function JobsFilters({ draft, onDraft, onSearch, contentMode, onMode, status, kind, tags, counts,
-  knownTags, tagsLoading, tagsError, retryTags, onStatus, onKind, onTag, onClear, hasFilters, workerFilter,
+  knownTags, tagsLoading, tagsError, retryTags, onStatus, onKind, onTag, onClear, hasFilters, workerFilter, ownerFilter,
 }: {
   draft: string; onDraft: (value: string) => void; onSearch: () => void;
   contentMode: boolean; onMode: (content: boolean) => void;
@@ -47,6 +55,7 @@ export function JobsFilters({ draft, onDraft, onSearch, contentMode, onMode, sta
   onStatus: (value: JobStatus | "all") => void; onKind: (value: JobKind | "all") => void;
   onTag: (tag: string) => void; onClear: () => void; hasFilters: boolean;
   workerFilter?: WorkerFilterProps;
+  ownerFilter?: OwnerFilterProps;
 }) {
   const [tagsOpen, setTagsOpen] = useState(false);
   const [tagSearch, setTagSearch] = useState("");
@@ -74,7 +83,7 @@ export function JobsFilters({ draft, onDraft, onSearch, contentMode, onMode, sta
             <span className="sr-only">File type</span>
             <select aria-label="File type" value={kind} onChange={e => onKind(e.target.value as JobKind | "all")} className="min-w-0 bg-transparent py-2 pr-1 outline-offset-2">{KINDS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
           </label>
-          {workerFilter && <label className="flex min-h-10 max-w-full items-center gap-2 rounded-md border px-3 text-sm" title="Só administradores: jobs com ao menos uma execução nesta engine ou neste worker. As contagens são da plataforma inteira nos últimos 7 dias; a lista mostra só os seus jobs.">
+          {workerFilter && <label className="flex min-h-10 max-w-full items-center gap-2 rounded-md border px-3 text-sm" title="Só administradores: jobs com ao menos uma execução nesta engine ou neste worker. As contagens são da plataforma inteira nos últimos 7 dias; a lista mostra os seus jobs, ou os de todos com Usuários: Todos os usuários.">
             <Cpu aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />
             <span className="text-muted-foreground">Worker</span>
             <select aria-label="Worker" value={workerFilter.value} onChange={e => workerFilter.onChange(e.target.value)} className="min-w-0 max-w-[16rem] truncate bg-transparent py-2 pr-1 outline-offset-2">
@@ -84,6 +93,14 @@ export function JobsFilters({ draft, onDraft, onSearch, contentMode, onMode, sta
             {workerFilter.loading && <Loader2 aria-label="Carregando workers" className="h-3 w-3 shrink-0 animate-spin text-muted-foreground" />}
             {workerFilter.error && <span role="alert" className="text-xs text-destructive">Workers indisponíveis</span>}
             {workerFilter.truncated && <span className="text-xs text-muted-foreground" title="Há mais workers no período; só os mais ativos aparecem.">+</span>}
+          </label>}
+          {ownerFilter && <label className="flex min-h-10 items-center gap-2 rounded-md border px-3 text-sm" title="Só administradores: os jobs de todos os usuários. Os de outros usuários aparecem na lista, mas o detalhe só abre para o dono.">
+            <Users aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <span className="text-muted-foreground">Usuários</span>
+            <select aria-label="Usuários" value={ownerFilter.value} onChange={e => ownerFilter.onChange(e.target.value === "all" ? "all" : "me")} className="min-w-0 bg-transparent py-2 pr-1 outline-offset-2">
+              <option value="me">Só os meus</option>
+              <option value="all">Todos os usuários</option>
+            </select>
           </label>}
           <Button type="button" variant="outline" aria-expanded={tagsOpen} aria-controls={`${id}-tags`} onClick={() => setTagsOpen(!tagsOpen)} className="gap-2"><Tag className="h-4 w-4" aria-hidden="true" />Tags{tags.length > 0 && <span className="rounded bg-secondary px-1.5 text-xs">{tags.length}</span>}<ChevronDown className={cn("h-3.5 w-3.5 transition-transform", tagsOpen && "rotate-180")} aria-hidden="true" /></Button>
           {hasFilters && <button type="button" onClick={onClear} className="ml-auto min-h-10 px-2 text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground">Reset filters</button>}
@@ -100,9 +117,11 @@ export function JobsFilters({ draft, onDraft, onSearch, contentMode, onMode, sta
           </div>
           {!tagsLoading && !tagsError && choices.length === 0 && <p className="p-2 text-xs text-muted-foreground">{tagSearch ? "No tags match your search." : "No tags yet. Add them from a job’s actions menu."}</p>}
         </div>}
-        {(tags.length > 0 || kind !== "all" || (workerFilter && workerFilter.value !== ALL_WORKERS)) && <div role="group" aria-label="Applied filters" className="flex flex-wrap items-center gap-2 border-t pt-3">
+        {ownerFilter?.hint && <p className="text-xs text-muted-foreground">A lista mostra só os seus jobs que rodaram neste worker. <button type="button" onClick={() => ownerFilter.onChange("all")} className="underline underline-offset-4 hover:text-foreground">Ver os de todos os usuários</button></p>}
+        {(tags.length > 0 || kind !== "all" || (workerFilter && workerFilter.value !== ALL_WORKERS) || ownerFilter?.value === "all") && <div role="group" aria-label="Applied filters" className="flex flex-wrap items-center gap-2 border-t pt-3">
           <span className="text-xs text-muted-foreground">Filtered by</span>
           {kind !== "all" && <button type="button" onClick={() => onKind("all")} aria-label="Remove file type filter" className="inline-flex min-h-8 items-center gap-2 rounded-md border px-2 text-xs">{KINDS.find(item => item.value === kind)?.label}<X className="h-3 w-3" /></button>}
+          {ownerFilter?.value === "all" && <button type="button" onClick={() => ownerFilter.onChange("me")} aria-label="Remover filtro de usuários" className="inline-flex min-h-8 items-center gap-2 rounded-md border px-2 text-xs"><Users className="h-3 w-3 shrink-0 text-muted-foreground" />Todos os usuários<X className="h-3 w-3 shrink-0" /></button>}
           {workerFilter && workerFilter.value !== ALL_WORKERS && <button type="button" onClick={() => workerFilter.onChange(ALL_WORKERS)} aria-label="Remover filtro de worker" title={workerFilter.label} className="inline-flex min-h-8 max-w-full items-center gap-2 rounded-md border px-2 text-xs"><Cpu className="h-3 w-3 shrink-0 text-muted-foreground" /><span className="max-w-52 truncate">{workerFilter.label}</span><X className="h-3 w-3 shrink-0" /></button>}
           {tags.map(tag => <button key={tag} type="button" aria-label={`Remove tag filter ${tag}`} title={tag} onClick={() => onTag(tag)} className="inline-flex min-h-8 max-w-full items-center gap-2 rounded-md border bg-muted/40 px-2 text-xs"><Tag className="h-3 w-3 shrink-0 text-muted-foreground" /><span className="max-w-52 truncate">{tag}</span><X className="h-3 w-3 shrink-0" /></button>)}
         </div>}
