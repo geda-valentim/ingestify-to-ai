@@ -12,10 +12,10 @@ import pytest
 BACKEND = Path(__file__).resolve().parent.parent
 
 DOCLING = {
-    "docling": "2.87.0",
-    "docling-core": "2.104.0",
-    "docling-parse": "5.11.0",
-    "docling-ibm-models": "3.15.0",
+    "docling": "2.156.0",
+    "docling-core": "2.109.0",
+    "docling-parse": "7.28.0",
+    "docling-ibm-models": "4.0.5",
 }
 TORCH = {"torch": "2.13.0", "torchvision": "0.28.0"}
 
