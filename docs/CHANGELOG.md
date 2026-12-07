@@ -2,6 +2,30 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: faces pode transbordar para o Modal (API 1.20.0)
+
+**Por que é minor:** `faces` passa a ser uma funcionalidade roteável (o enum de funcionalidade das
+rotas no admin ganha `faces`). Nenhum campo ou endpoint existente muda.
+
+**Novo**
+- **Faces no Modal (#162):** com uma rota `faces` ativa, `/images/faces` passa pelo backlog; um
+  passo Modal (modal_1..4, app `ingestify-faces`, só CPU) só recebe pedidos quando o backlog local
+  passa de `min_backlog` (padrão 20). A rota exige um passo local (`worker-faces`).
+- Um pedido sem folga para um cold start antes do prazo fica no local
+  (`FACES_RUN_DEADLINE_TOO_CLOSE`, sem culpar a conta).
+- O worker-remote decodifica no máximo `REMOTE_FACES_MAX_PREPARED` (padrão 2) imagens ao mesmo
+  tempo.
+
+**Correções**
+- O teste de conexão de uma engine (`test` do engine control) agora confere o app da
+  funcionalidade pedida; antes conferia sempre o app da transcrição.
+
+**Rollout**
+- Rebuild de api, workers, worker-remote, worker-dispatch e worker-faces.
+- Sem redeploy dos outros apps Modal. Para ligar, seguir `docs/runbooks/faces-remote.md`.
+- LGPD: com o transbordo ligado, imagens de rosto (dado biométrico) saem do servidor para o Modal
+  (EUA). Registrado como débito técnico; padrão `remote_allowed_for=admins`.
+
 ## 2026-12: páginas de PDF podem transbordar para o Modal (API 1.19.0)
 
 **Por que é minor:** a conversão de documentos passa a aceitar rota com passo remoto. Nenhum campo
