@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 
 ORIGIN = "seed"
 MODAL_DEFAULT_GPU = "L4"  # the GPU the engine console and benchmarks default to
+# Per feature where it differs: Florence-2-base fits a T4, the cheapest GPU (vision-remote F3)
+MODAL_FEATURE_GPU = {"vision": "T4"}
 HOST_READY_SECONDS = 30  # local driver: a host agent seen longer ago is not ready
 HOST_SEED_INTERVAL_SECONDS = 60  # manifest changes re-seed a host at most this often
 DEFAULT_IDLE_TIMEOUT = 60  # engine console default when the engine sets no scaledown window
@@ -258,7 +260,7 @@ def catalog_plans(db, report):
                 continue
             binding = {"workers": 1, "executions_per_worker": 1}
             if adapter == "modal":
-                binding["gpu_type"] = MODAL_DEFAULT_GPU
+                binding["gpu_type"] = MODAL_FEATURE_GPU.get(m["feature"], MODAL_DEFAULT_GPU)
             title = m["title"] if len(m["adapters"]) == 1 else f"{m['title']} ({adapter})"
             plans.append(
                 dict(

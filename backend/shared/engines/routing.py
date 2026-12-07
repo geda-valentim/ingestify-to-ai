@@ -43,9 +43,9 @@ BAD_HEALTH = ("unhealthy", "exhausted", "degraded")
 REMOTE_CONTROL_THREADS = 2
 # Every feature has a routed entry point (spec 0003, slice 8): transcription jobs and
 # document pages through the backlog (dispatch.submit), vision requests inline in the
-# API (dispatch.place_now). Remote engines only run what their adapter supports
-# (capacity.ADAPTER_FEATURES: Modal runs transcription), so Docling and vision routes
-# are local-only for now.
+# API (dispatch.place_now). Remote routes are transcription-only for now: Modal can
+# hold a vision binding and deploy the ingestify-vision app (vision-remote F3), but
+# no executor sends vision work to it yet, so Docling and vision routes stay local.
 ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision"})
 REMOTE_ROUTABLE_FEATURES = frozenset({"transcription"})
 

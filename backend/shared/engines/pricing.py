@@ -120,12 +120,12 @@ def control_config(config: dict, feature: str, memory_mb) -> dict:
     The engine config a control-profile deploy of `feature` is priced and
     fingerprinted with (and, once applied, stored). Transcription keeps its
     engine-wide keys (control_fingerprint_version, control_memory_mb), exactly as
-    before; another feature puts the profile's memory in its own section, so a
-    vision deploy never changes the Whisper app's expected fingerprint.
+    before; vision puts the profile's memory in its own section, so a vision
+    deploy never changes the Whisper app's expected fingerprint. Any other
+    feature (an extension adapter's) keeps the engine-wide keys it always had.
     """
-    _check_feature(feature)
     config = dict(config or {})
-    if feature == TRANSCRIPTION:
+    if feature != VISION:
         config["control_fingerprint_version"] = 2
         config["control_memory_mb"] = memory_mb
         return config

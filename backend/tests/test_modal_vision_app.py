@@ -803,3 +803,97 @@ def test_budget_expiry_scales_down_the_app_the_operation_warmed(monkeypatch):
     assert views == ["vision"] and stats == ["run"]
     assert scaled == [{"min_containers": 0, "max_containers": 0, "buffer_containers": 0, "scaledown_window": 2}]
     assert op.handles["maintenance"]["cleanup_required"] is False
+
+
+def test_publishing_a_vision_deploy_keeps_the_whisper_keys_and_fingerprint(deploy_world):
+    """The applied vision profile writes its memory to its own section, never the engine-wide control keys"""
+    from datetime import datetime, timedelta
+
+    from shared.engine_control import service
+    from shared.engine_control.models import EngineOperation, OperationPlan, RuntimeProfile
+    from shared.models import Engine
+
+    w = deploy_world
+    with w.Session() as db:
+        engine = db.get(Engine, "e1")
+        before = fingerprint.expected_fingerprint("transcription", engine.config, L4)
+        db.add(RuntimeProfile(id="rp-1", engine_id="e1", feature="vision", revision=1,
+                              profile=_profile(binding={"workers": 2, "executions_per_worker": 1, "gpu_type": "T4"})))
+        db.add(OperationPlan(id="plan-1", engine_id="e1", actor_id="admin", engine_version=engine.version,
+                             profile_id="rp-1", body={"type": "apply_profile", "feature": "vision"}, hash="h",
+                             expires_at=datetime.utcnow() + timedelta(hours=1)))
+        db.add(EngineOperation(id="op-1", engine_id="e1", actor_id="admin", plan_id="plan-1", idempotency_key="k",
+                               request_hash="h", state="running", generation=1,
+                               lease_until=datetime.utcnow() + timedelta(minutes=5),
+                               deadline=datetime.utcnow() + timedelta(hours=1),
+                               handles={"deployment": {"fingerprint": "v" * 64, "protocol": 1}}))
+        db.commit()
+    with w.Session() as db:
+        service.publish_applied(db, "op-1", 1, {})
+    with w.Session() as db:
+        engine = db.get(Engine, "e1")
+        assert not {k for k in engine.config if k.startswith("control_")}
+        assert engine.config["feature_settings"] == {"vision": {"memory_mb": 6144}}
+        assert engine.config["features"]["vision"]["workers"] == 2
+        assert engine.deployments["transcription"] == w.whisper_deploy
+        assert engine.deployments["vision"]["fingerprint"] == "v" * 64
+        assert fingerprint.expected_fingerprint("transcription", engine.config, L4) == before
+
+
+def test_a_control_deploy_of_vision_builds_the_profile_and_keeps_the_whisper_keys(deploy_world, monkeypatch):
+    from shared.models import Engine
+    from workers.engines import modal_deploy
+
+    w = deploy_world
+    monkeypatch.setattr(modal_deploy, "_session", lambda factory=None: w.Session())
+    profile = {"binding": {"workers": 3, "executions_per_worker": 1, "gpu_type": "T4"}, "memory_mb": 5120}
+    config = pricing.control_config({"features": {}}, "vision", 5120)
+    spec = fingerprint.deploy_spec("vision", config, Binding(**profile["binding"]))
+    w.fake.meta = {"fingerprint": spec["fingerprint"], "protocol": 1}
+    from shared.access import policy
+
+    monkeypatch.setattr(policy, "enabled", lambda: False)
+    entry = modal_deploy.deploy("modal_1", "vision", session_factory=w.Session, run=w.run, out=lambda line: None,
+                                control_profile=profile, operation_id="op-1", effect_admission=lambda step: None)
+    (command, env), = w.runs
+    deployed = json.loads(env[files.DEPLOY_ENV])
+    assert deployed["decorator"]["memory_mib"] == 5120 and deployed["decorator"]["max_containers"] == 3
+    assert entry["fingerprint"] == spec["fingerprint"] and entry["control_protocol"] == 1
+    with w.Session() as db:
+        engine = db.get(Engine, "e1")
+        assert not {k for k in engine.config if k.startswith("control_")}
+        assert engine.deployments == {"transcription": w.whisper_deploy}  # control records it on publish
+
+
+def test_vision_stays_local_in_routes_and_inline_placement():
+    from shared.engines import dispatch, routing
+
+    assert "vision" not in routing.REMOTE_ROUTABLE_FEATURES
+    engine = SimpleNamespace(status="active", health="healthy", health_until=None, adapter_type="modal",
+                             config={"features": {"vision": T4.model_dump(exclude_none=True)}})
+    assert dispatch._sync_ineligible(engine, "vision", True, None) == "no_warm_remote"
+    assert dispatch._sync_ineligible(engine, "vision", False, None) == "not_remote_allowed"
+
+
+def test_a_modal_vision_engine_cannot_join_a_vision_route(deploy_world):
+    from shared.engines import routing
+
+    w = deploy_world
+    spec = routing.RouteSpec(steps=[{"engine_ids": ["modal_1"]}])
+    with w.Session() as db, pytest.raises(routing.RouteError, match="local engines only"):
+        routing.validate(db, "vision", spec)
+
+
+def test_the_seeded_vision_modal_profile_uses_a_t4(deploy_world, monkeypatch):
+    from shared.access import seed
+
+    monkeypatch.setattr(get_settings(), "vision_provider", "florence2")
+    monkeypatch.setattr(get_settings(), "enable_image_description", True)
+    monkeypatch.setattr(get_settings(), "environment", "production")
+    report = seed.SeedReport()
+    with deploy_world.Session() as db:
+        plans = {p["key"]: p for p in seed.catalog_plans(db, report)}
+    vision = plans["catalog:vision-modal:modal"]
+    assert vision["feature"] == "vision" and vision["settings"]["binding"]["gpu_type"] == "T4"
+    assert vision["settings"]["memory_mb"] is None  # the vision default, 4096 MiB
+    assert plans["catalog:whisper-turbo-modal:modal"]["settings"]["binding"]["gpu_type"] == "L4"

@@ -181,9 +181,9 @@ These do not change the accepted plan; they are for the owner to decide.
 
 ## F1: where these defaults now live in the code
 
-F1 made the Modal app, pricing and wire protocol a per-feature choice. Vision
-is not yet enabled on Modal: the Modal descriptor and `ADAPTER_FEATURES` still
-list only transcription, and no vision app is registered yet.
+F1 made the Modal app, pricing and wire protocol a per-feature choice. At F1
+vision was not yet enabled on Modal (F3 registers the vision app and enables
+the binding; see below).
 
 - **App registry.** `workers/engines/modal_apps/apps.py` maps each feature to
   its app: name, class, method, state Dict, protocol module and fingerprint
@@ -286,6 +286,9 @@ are run by an operator (`scripts/engines.py modal-deploy --engine modal_N
   `feature_settings.vision.memory_mb`, never into the engine-wide
   `control_memory_mb` / `control_fingerprint_version` keys, which belong to
   transcription (`pricing.control_config`).
+- **Rollout.** At the next API boot the execution-profile seed creates the
+  catalog default for `vision-modal` (a T4, one worker, memory unset = 4096
+  MiB), unbound to any engine. Nothing is deployed and no route changes.
 - **Not in this slice.** Vision routes still keep vision local
   (`routing.REMOTE_ROUTABLE_FEATURES` is transcription only); the executor path
   that sends vision items to the app, the overflow threshold, `wait=false` and
