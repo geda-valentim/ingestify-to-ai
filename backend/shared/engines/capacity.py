@@ -113,6 +113,11 @@ def validate_engine_config(adapter_type: str, config: dict, vision_model_id: Opt
         gpus = [LocalGpu(**raw) for raw in (config.get("gpus") or [])]
     except ValidationError as e:
         raise CapacityError(f"Invalid engine configuration: {e.errors()[0]['msg']}") from None
+    from shared.engines import pricing
+    try:
+        pricing.validate_feature_settings(config)
+    except ValueError as e:
+        raise CapacityError(f"Invalid engine configuration: {e}") from None
 
     from shared.engine_control.registry import descriptor
     try:
@@ -177,6 +182,12 @@ def _validate_modal(config: dict, by_feature: Dict[str, Binding], vision_model_i
                       [f"{binding.executions_per_worker}x{each:g}"], binding.executions_per_worker * each)
         if not use.fits:
             raise CapacityError(f"{feature} does not fit on one {option.gpu_type}", use.explain())
+        if feature != "transcription":  # transcription's memory is checked when a profile or deploy sets it
+            from shared.engines import pricing
+            try:
+                pricing.modal_decorator(config, binding, feature)
+            except ValueError as e:
+                raise CapacityError(f"{feature}: {e}") from None
         uses.append(use)
 
     max_gpus = int(config.get("account_max_gpus") or DEFAULT_ACCOUNT_MAX_GPUS)

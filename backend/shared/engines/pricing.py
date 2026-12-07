@@ -13,6 +13,17 @@ changing any of them needs a redeploy. Prices are the table in gpus.py
 (`prices_as_of`, to verify - gate T5) unless the engine's config overrides them
 (`prices: {gpu_usd_per_s, cpu_usd_per_core_s, mem_usd_per_gib_s}`).
 
+The unit of work is per feature (vision-remote, F1): transcription reserves by
+the media's duration in seconds, vision by the number of images in the call.
+Transcription reads the engine's top-level config keys, exactly as before;
+vision reads its own section, `config["feature_settings"]["vision"]`
+(feature_config), so one account can serve both with different cold starts,
+timeouts and memory:
+
+    vision hold = (N x image_seconds x E + 15 + cold) x rate x (1 + margin)
+    vision timeout = max_image_seconds x max_images + 300
+    vision memory = memory_mb, at least VISION_MIN_MEMORY_GIB
+
 Pure arithmetic on Decimal: no database, no provider, importable anywhere.
 """
 
@@ -38,6 +49,23 @@ FIXED_OVERHEAD_SECONDS = 15  # upload, model warm path, result download
 TIMEOUT_SLACK_SECONDS = 300
 MICRO = Decimal("0.000001")
 
+TRANSCRIPTION = "transcription"
+VISION = "vision"
+# What one remote attempt of a feature is measured in
+UNITS = {TRANSCRIPTION: "media_seconds", VISION: "images"}
+
+# Vision defaults (Florence-2-base on a T4; backend/docs/vision-remote-measurements.md)
+DEFAULT_VISION_IMAGE_SECONDS = 4.0  # slow end per image, for the hold and the deadline
+DEFAULT_VISION_MAX_IMAGE_SECONDS = 30.0  # worst single image (dense OCR), for the function timeout
+DEFAULT_VISION_MAX_IMAGES = 10  # images per call
+DEFAULT_VISION_COLD_START_SECONDS = 45.0
+VISION_MIN_MEMORY_GIB = 4.0
+# Keys of the vision section; the engine-wide ones below apply unless it overrides them
+VISION_KEYS = {"cold_start_seconds": (1, 600), "image_seconds": (0.05, 120), "max_image_seconds": (1, 600),
+               "max_images": (1, 1000), "memory_mb": (1024, 65536), "scaledown_window": (2, 3600),
+               "margin": (0, 5)}
+ENGINE_WIDE_KEYS = ("prices", "prices_as_of", "margin", "scaledown_window")
+
 
 def _dec(value) -> Decimal:
     return Decimal(str(value))
@@ -48,13 +76,63 @@ def round_up(value: Decimal) -> Decimal:
     return value.quantize(MICRO, rounding=ROUND_CEILING)
 
 
+def _check_feature(feature: str) -> None:
+    if feature not in UNITS:
+        raise ValueError(f"No remote pricing for {feature!r}; expected one of {', '.join(UNITS)}")
+
+
+def feature_config(config: dict, feature: str = TRANSCRIPTION) -> dict:
+    """
+    The config a feature's arithmetic reads. Transcription: the engine's config as
+    is (its keys predate per-feature settings). Others: the engine-wide keys
+    (prices, margin, scaledown window) overlaid by the feature's own section.
+    """
+    _check_feature(feature)
+    if feature == TRANSCRIPTION:
+        return config
+    own = ((config or {}).get("feature_settings") or {}).get(feature) or {}
+    return {**{k: config[k] for k in ENGINE_WIDE_KEYS if k in (config or {})}, **own}
+
+
+def validate_feature_settings(config: dict) -> None:
+    """Raise ValueError if `feature_settings` is malformed (only vision has a section today)"""
+    sections = (config or {}).get("feature_settings")
+    if sections is None:
+        return
+    if not isinstance(sections, dict):
+        raise ValueError("feature_settings must be an object keyed by feature")
+    for feature, section in sections.items():
+        if feature != VISION:
+            raise ValueError(f"feature_settings has no section for {feature!r}; only {VISION!r}")
+        if not isinstance(section, dict):
+            raise ValueError(f"feature_settings.{feature} must be an object")
+        for key, value in section.items():
+            if key not in VISION_KEYS:
+                raise ValueError(f"feature_settings.{feature}.{key} is not a setting; "
+                                 f"expected one of {', '.join(VISION_KEYS)}")
+            low, high = VISION_KEYS[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+                raise ValueError(f"feature_settings.{feature}.{key} must be a number in [{low:g}, {high:g}]")
+
+
 def cpu_for(binding) -> float:
     """cpu of the decorator: the binding's, or 1 + E (spec 0003, R20)"""
     return float(binding.cpu) if binding.cpu else float(1 + binding.executions_per_worker)
 
 
-def memory_gib(config: dict, binding) -> float:
-    """4 + E x (0.5 + 0.45 x max_h) GiB, max_h the longest admissible media in hours"""
+def memory_gib(config: dict, binding, feature: str = TRANSCRIPTION) -> float:
+    """
+    Transcription: 4 + E x (0.5 + 0.45 x max_h) GiB, max_h the longest admissible
+    media in hours. Vision: the section's memory_mb, at least VISION_MIN_MEMORY_GIB.
+    """
+    if feature != TRANSCRIPTION:
+        settings = feature_config(config, feature)
+        declared = settings.get("memory_mb")
+        if declared is None:
+            return VISION_MIN_MEMORY_GIB
+        if float(declared) / 1024 < VISION_MIN_MEMORY_GIB:
+            raise ValueError(f"Memory must be at least {int(VISION_MIN_MEMORY_GIB * 1024)} MiB for {feature}")
+        return float(declared) / 1024
     max_h = float(config.get("max_media_seconds") or DEFAULT_MAX_MEDIA_SECONDS) / 3600
     minimum=round(4 + binding.executions_per_worker * (0.5 + 0.45 * max_h), 2)
     declared=config.get('control_memory_mb') if config.get('control_fingerprint_version')==2 else None
@@ -65,29 +143,36 @@ def memory_gib(config: dict, binding) -> float:
     return minimum
 
 
-def function_timeout(config: dict) -> int:
+def function_timeout(config: dict, feature: str = TRANSCRIPTION) -> int:
     """The Modal function's own timeout: the second barrier after deadline_at"""
+    if feature != TRANSCRIPTION:
+        settings = feature_config(config, feature)
+        worst = float(settings.get("max_image_seconds") or DEFAULT_VISION_MAX_IMAGE_SECONDS)
+        images = int(settings.get("max_images") or DEFAULT_VISION_MAX_IMAGES)
+        return int(math.ceil(worst * images)) + TIMEOUT_SLACK_SECONDS
     max_media = float(config.get("max_media_seconds") or DEFAULT_MAX_MEDIA_SECONDS)
     min_speed = float(config.get("min_speed") or DEFAULT_MIN_SPEED)
     return int(math.ceil(max_media / min_speed)) + TIMEOUT_SLACK_SECONDS
 
 
-def modal_decorator(config: dict, binding) -> Dict[str, object]:
+def modal_decorator(config: dict, binding, feature: str = TRANSCRIPTION) -> Dict[str, object]:
     """Everything the deployed function's decorator holds; part of the fingerprint"""
+    settings = feature_config(config, feature)
     return {
         "gpu": binding.gpu_type,
         "cpu": cpu_for(binding),
-        "memory_mib": int(math.ceil(memory_gib(config, binding) * 1024)),
-        "timeout": function_timeout(config),
-        "scaledown_window": int(config.get("scaledown_window") or DEFAULT_SCALEDOWN_WINDOW),
+        "memory_mib": int(math.ceil(memory_gib(config, binding, feature) * 1024)),
+        "timeout": function_timeout(config, feature),
+        "scaledown_window": int(settings.get("scaledown_window") or DEFAULT_SCALEDOWN_WINDOW),
         "max_containers": binding.workers,
         "max_inputs": binding.executions_per_worker,
         "min_containers": 0,
     }
 
 
-def prices(config: dict, binding) -> Dict[str, object]:
+def prices(config: dict, binding, feature: str = TRANSCRIPTION) -> Dict[str, object]:
     """The price snapshot a reservation records (`price_snapshot`)"""
+    _check_feature(feature)
     override = config.get("prices") or {}
     option = MODAL_GPUS.get(binding.gpu_type or "")
     gpu = override.get("gpu_usd_per_s")  # the price of the binding's GPU, when it differs from the table
@@ -97,19 +182,20 @@ def prices(config: dict, binding) -> Dict[str, object]:
         "cpu_usd_per_core_s": str(_dec(override.get("cpu_usd_per_core_s", MODAL_CPU_USD_PER_CORE_S))),
         "mem_usd_per_gib_s": str(_dec(override.get("mem_usd_per_gib_s", MODAL_MEM_USD_PER_GIB_S))),
         "cpu": cpu_for(binding),
-        "memory_gib": memory_gib(config, binding),
+        "memory_gib": memory_gib(config, binding, feature),
         "prices_as_of": config.get("prices_as_of") or PRICES_AS_OF,
     }
 
 
-def rate_usd_per_s(config: dict, binding) -> Decimal:
-    p = prices(config, binding)
+def rate_usd_per_s(config: dict, binding, feature: str = TRANSCRIPTION) -> Decimal:
+    p = prices(config, binding, feature)
     rate = (_dec(p["gpu_usd_per_s"]) + _dec(p["cpu"]) * _dec(p["cpu_usd_per_core_s"])
             + _dec(p["memory_gib"]) * _dec(p["mem_usd_per_gib_s"]))
     return rate.quantize(Decimal("0.0000000001"), rounding=ROUND_CEILING)
 
 
-def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None) -> Decimal:
+def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None,
+             feature: str = TRANSCRIPTION) -> Decimal:
     """
     The reservation of one attempt (spec 0003, 4.6.6).
 
@@ -128,7 +214,12 @@ def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None) 
     container that starts from zero finish a short item instead of being cancelled.
 
     `stats` is a speed.SpeedStats (or None: the defaults).
+
+    For vision `media_seconds` is the number of images in the call (UNITS) and
+    there is no learned cost yet: always the worst case, see vision_hold_usd.
     """
+    if feature != TRANSCRIPTION:
+        return vision_hold_usd(config, binding, media_seconds, feature)
     if media_seconds is None:
         raise ValueError("A remote reservation needs the media duration")
     margin = _dec(config.get("margin", DEFAULT_MARGIN))
@@ -141,7 +232,20 @@ def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None) 
     return round_up(seconds * rate_usd_per_s(config, binding) * (1 + margin))
 
 
-def cold_start_floor(config: dict) -> float:
+def vision_hold_usd(config: dict, binding, images, feature: str = VISION) -> Decimal:
+    """(N x image_seconds x E + 15 + cold) x rate x (1 + margin), every call assumed cold"""
+    if images is None or isinstance(images, bool) or int(images) != images or int(images) < 1:
+        raise ValueError("A remote vision reservation needs the number of images (1 or more)")
+    settings = feature_config(config, feature)
+    if int(images) > int(settings.get("max_images") or DEFAULT_VISION_MAX_IMAGES):
+        raise ValueError(f"{int(images)} images exceed max_images of the {feature} function")
+    margin = _dec(settings.get("margin", DEFAULT_MARGIN))
+    per_image = float(settings.get("image_seconds") or DEFAULT_VISION_IMAGE_SECONDS) * binding.executions_per_worker
+    seconds = _dec(int(images) * per_image + FIXED_OVERHEAD_SECONDS + cold_start_floor(config, feature))
+    return round_up(seconds * rate_usd_per_s(config, binding, feature) * (1 + margin))
+
+
+def cold_start_floor(config: dict, feature: str = TRANSCRIPTION) -> float:
     """
     The configured cold start, the least any attempt is given for one.
 
@@ -150,6 +254,8 @@ def cold_start_floor(config: dict) -> float:
     zero happens before that code runs, so it is never measured, and a deadline built
     on the learned value alone cancels every attempt that lands on a cold container.
     """
+    if feature != TRANSCRIPTION:
+        return float(feature_config(config, feature).get("cold_start_seconds") or DEFAULT_VISION_COLD_START_SECONDS)
     return float(config.get("cold_start_seconds") or DEFAULT_COLD_START_SECONDS)
 
 

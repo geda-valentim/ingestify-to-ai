@@ -178,3 +178,37 @@ These do not change the accepted plan; they are for the owner to decide.
    3.8 GB. F1 fixes the 3.8 GB.
 4. See the warning above: the remote deadline for one image (77 s) is longer than
    the 60 s synchronous wait.
+
+## F1: where these defaults now live in the code
+
+F1 made the Modal app, pricing and wire protocol a per-feature choice. Vision
+is not yet enabled on Modal: the Modal descriptor and `ADAPTER_FEATURES` still
+list only transcription, and no vision app is registered yet.
+
+- **App registry.** `workers/engines/modal_apps/apps.py` maps each feature to
+  its app: name, class, method, state Dict, protocol module and fingerprint
+  files. Only `ingestify-whisper` is registered. The registry is not shipped
+  into any image, so the Whisper fingerprint did not change.
+  `tests/test_modal_app_registry.py` pins the Whisper inputs.
+- **Pricing.** In `shared/engines/pricing.py`, one transcription attempt is
+  measured in media seconds and one vision attempt in images (`UNITS`).
+  Transcription still reads the engine's top-level keys. Vision reads
+  `config["feature_settings"]["vision"]`, and then the engine-wide keys
+  `prices`, `prices_as_of`, `margin` and `scaledown_window`.
+
+| Key in `feature_settings.vision` | Default | Used for |
+|---|---|---|
+| `image_seconds` | 4 | the hold and the deadline, per image |
+| `max_image_seconds` | 30 | the function timeout, per image |
+| `max_images` | 10 | images per call: function timeout and hold limit |
+| `cold_start_seconds` | 45 | the cold-start floor of every vision attempt |
+| `memory_mb` | 4096, which is also the minimum | the decorator's memory |
+| `scaledown_window`, `margin` | the engine-wide value | as for transcription |
+
+With these defaults:
+
+- One image holds (4 + 15 + 45) × rate × 1.2, so the deadline is 76.8 s.
+- The function timeout is 30 × 10 + 300 = 600 s.
+
+`validate_engine_config` refuses unknown sections, unknown keys and values
+outside their bounds.

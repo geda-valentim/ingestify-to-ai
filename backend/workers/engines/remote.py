@@ -105,6 +105,9 @@ class RemoteExecutor:
     wants_db = True  # the estimate reads the key's learned speed (shared/engines/speed.py)
 
     def estimate(self, engine: Engine, binding: Binding, item: JobDispatch, db=None) -> Decimal:
+        if item.feature != pricing.TRANSCRIPTION:
+            # Units per feature (pricing.UNITS); vision has no learned speed yet: the worst case
+            return pricing.hold_usd(engine.config or {}, binding, units_of(item), feature=item.feature)
         stats = None
         profile = ((((item.payload or {}).get('kwargs') or {}).get('options') or {}).get('transcription_profile') or {})
         if db is not None and profile.get('provider') != 'whisperx':
@@ -117,8 +120,8 @@ class RemoteExecutor:
     def reservation_values(self, engine: Engine, binding: Binding, feature: str) -> Dict[str, Any]:
         config = engine.config or {}
         return {
-            "rate_usd_per_s": pricing.rate_usd_per_s(config, binding),
-            "price_snapshot": pricing.prices(config, binding),
+            "rate_usd_per_s": pricing.rate_usd_per_s(config, binding, feature),
+            "price_snapshot": pricing.prices(config, binding, feature),
             "fingerprint": expected_fingerprint(engine, feature, binding),
         }
 
@@ -127,6 +130,22 @@ class RemoteExecutor:
 
     def publish(self, celery, engine: Engine, item: JobDispatch, usage_id: int) -> None:
         celery.send_task(EXECUTE_TASK, args=[usage_id], queue=get_settings().remote_queue)
+
+
+def units_of(item: JobDispatch):
+    """
+    How much work one backlog item is, in its feature's unit (pricing.UNITS):
+    transcription the media's seconds, vision the images in `payload["units"]["images"]`.
+    """
+    if item.feature == pricing.TRANSCRIPTION:
+        return float(item.media_seconds) if item.media_seconds is not None else None
+    return ((item.payload or {}).get("units") or {}).get(pricing.UNITS.get(item.feature, ""))
+
+
+def for_feature(adapter, feature: str):
+    """The adapter's view of `feature`'s app; adapters with one app (and test fakes) are used as they are"""
+    view = getattr(adapter, "for_feature", None)
+    return view(feature) if view is not None else adapter
 
 
 # --- worker-remote ------------------------------------------------------------------------
@@ -359,7 +378,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
     binding = bindings(engine.config or {}).get(feature)
     rate = Decimal(str(usage.rate_usd_per_s or 0))
     if rate <= 0 and binding is not None:
-        rate = pricing.rate_usd_per_s(engine.config or {}, binding)
+        rate = pricing.rate_usd_per_s(engine.config or {}, binding, feature)
     spawned_at: Optional[datetime] = usage.spawned_at
     started = time.monotonic()
     change = None
@@ -368,7 +387,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
             raise EngineError(ErrorCode.INTERNAL, "the backlog row of this attempt is gone")
         kwargs = d.payload.get("kwargs") or {}
         options = kwargs.get("options") or {}
-        adapter = adapter_factory(engine, open_credentials(engine))
+        adapter = for_feature(adapter_factory(engine, open_credentials(engine)), feature)
 
         def record(call_id: str, at: datetime, deadline_at: datetime) -> None:
             nonlocal spawned_at

@@ -9,6 +9,7 @@ from shared.engine_control.models import ControlResource
 from shared.engine_control.contracts import utc_deadline
 from shared.engines.capacity import Binding
 from workers.engine_control import common
+from workers.engines.modal_apps.apps import app_for
 
 
 def pool_count(stats):
@@ -29,7 +30,7 @@ class ModalControlAdapter:
         identity = (engine.config or {}).get("control_identity")
         environment = (engine.config or {}).get("modal_environment") or "main"
         # test/reconcile before identity qualification have no deployment side effect.
-        return [f"modal:{identity or engine.id}:{environment}:ingestify-whisper"]
+        return [f"modal:{identity or engine.id}:{environment}:{app_for(feature).app_name}"]
 
     def validate(self, engine, feature, p, db):
         p = common.validate(engine, feature, p, db)
@@ -48,6 +49,7 @@ class ModalControlAdapter:
                 control_memory_mb=p.get("memory_mb"),
             ),
             Binding(**p["binding"]),
+            feature,
         )
         return p
 
@@ -73,7 +75,7 @@ class ModalControlAdapter:
                     p["desired_replicas"] if req.type in ("warmup", "start") else 0,
                 )
                 required = (
-                    rate_usd_per_s(engine.config or {}, Binding(**p["binding"]))
+                    rate_usd_per_s(engine.config or {}, Binding(**p["binding"]), req.feature)
                     * Decimal(str(seconds))
                     * minimum
                     * Decimal("1.2")
@@ -103,10 +105,17 @@ class ModalControlAdapter:
                 )["fingerprint"]
         return base
 
-    def _adapter(self, engine):
+    def _adapter(self, engine, feature="transcription"):
         from workers.engines import remote
 
-        return remote.adapter_factory(engine, remote.open_credentials(engine))
+        return remote.for_feature(
+            remote.adapter_factory(engine, remote.open_credentials(engine)), feature
+        )
+
+    @staticmethod
+    def _method(obj, feature):
+        """The deployed class method whose pool the autoscaler stats describe"""
+        return getattr(obj, app_for(feature).method)
 
     def apply(self, plan, ctx):
         from shared.models import Engine
@@ -157,7 +166,8 @@ class ModalControlAdapter:
                 human=True,
             )
         p = plan["profile"]
-        adapter = self._adapter(engine)
+        app_name = app_for(plan["feature"]).app_name
+        adapter = self._adapter(engine, plan["feature"])
         if action in ("deploy", "apply_profile", "restart", "start"):
             ctx.event("deploying", "Build e deploy do artifact aprovado", effect=True)
             # Deploy from the frozen desired binding, never mutate the scheduler config early.
@@ -175,7 +185,7 @@ class ModalControlAdapter:
             engine.deployments = dict(
                 engine.deployments or {}, **{plan["feature"]: entry}
             )
-            adapter = self._adapter(engine)
+            adapter = self._adapter(engine, plan["feature"])
         obj = adapter._runner()
         if not hasattr(obj, "update_autoscaler"):
             raise RuntimeError("SDK_AUTOSCALER_UNAVAILABLE")
@@ -246,7 +256,7 @@ class ModalControlAdapter:
         else:
             found = {}
         # Public Function stats apply to a class method's shared service pool.
-        stats = obj.transcribe.get_current_stats()
+        stats = self._method(obj, plan["feature"]).get_current_stats()
         count = pool_count(stats)
         if cold:
             ctx.event("cooling", "Aguardando liberação observada dos containers")
@@ -254,7 +264,9 @@ class ModalControlAdapter:
             while count and time.monotonic() < end:
                 ctx.check()
                 time.sleep(2)
-                count = pool_count(obj.transcribe.get_current_stats())
+                count = pool_count(
+                    self._method(obj, plan["feature"]).get_current_stats()
+                )
             if count:
                 raise RuntimeError("COOLDOWN_NOT_VERIFIED")
             if action == "drain_stop":
@@ -266,7 +278,7 @@ class ModalControlAdapter:
                             "modal",
                             "app",
                             "stop",
-                            "ingestify-whisper",
+                            app_name,
                             "--yes",
                         ],
                         env=adapter.subprocess_env(home),
@@ -314,11 +326,11 @@ class ModalControlAdapter:
         }
 
     def observe(self, engine, feature, profile, context):
-        adapter = self._adapter(engine)
+        adapter = self._adapter(engine, feature)
         obj = adapter._runner()
         meta = adapter.deployed_meta()
         return {
-            "replicas_alive": pool_count(obj.transcribe.get_current_stats()),
+            "replicas_alive": pool_count(self._method(obj, feature).get_current_stats()),
             "fingerprint": meta.get("fingerprint"),
             "ready_replicas": 0,
             "protocol": meta.get("protocol"),

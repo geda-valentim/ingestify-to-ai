@@ -1,6 +1,7 @@
 """Approved profiles use existing loaders, never browser supplied code or repos."""
 
 from shared.config import get_settings
+from shared.engines.features import default_vram_gb
 
 
 def profiles():
@@ -51,7 +52,8 @@ def profiles():
             backend=s.vision_provider,
             model=s.vision_model_id,
             revision=s.vision_model_revision,
-            footprint_gb=1.8 if s.vision_model_id.endswith("base") else 3.8,
+            # One source with the capacity check: base and base-ft 1.8 GB, large 3.8 GB
+            footprint_gb=default_vram_gb("vision", s.vision_model_id),
             device="cuda",
             approved=s.vision_provider == "florence2" and s.enable_image_description,
         ),

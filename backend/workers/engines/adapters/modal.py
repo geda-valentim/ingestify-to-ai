@@ -20,10 +20,15 @@ environment built from scratch with the token as variables, never in argv.
     provider_spend()    `modal billing report --json`, parsed strictly: a missing field is an
                         error, never 0
 
+One adapter talks to one feature's app (modal_apps/apps.py): the Whisper app by
+default, another feature's through for_feature(feature) - its own app name,
+class, state Dict, wire protocol and usage units.
+
 `modal` is imported lazily: no other process ever loads it.
 """
 
 import contextlib
+import copy
 import json
 import logging
 import os
@@ -39,6 +44,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Union
 from shared.engines.redact import redact, register_secret
 from workers.engines.base import EngineError, ErrorCode, ExecResult, ExecutionContext, HealthReport, Usage
 from workers.engines.modal_apps import protocol
+from workers.engines.modal_apps.apps import WHISPER, ModalApp, app_for
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +153,7 @@ class ModalAdapter:
     type_name = "modal"
 
     def __init__(self, engine: Mapping[str, Any], credentials: Mapping[str, str], *, modal_module=None,
-                 clock: Callable[[], float] = time.time, run: Callable = subprocess.run):
+                 clock: Callable[[], float] = time.time, run: Callable = subprocess.run, app: ModalApp = WHISPER):
         missing = [f for f in CREDENTIAL_FIELDS if not (credentials or {}).get(f)]
         if missing:
             raise EngineError(ErrorCode.AUTH, f"credentials lack {', '.join(missing)}")
@@ -160,6 +166,16 @@ class ModalAdapter:
         self._client = None
         self._clock = clock
         self._run = run
+        self.app = app
+
+    def for_feature(self, feature: str) -> "ModalAdapter":
+        """The same account (client, credentials) talking to `feature`'s app"""
+        app = app_for(feature)
+        if app is self.app:
+            return self
+        view = copy.copy(self)
+        view.app = app
+        return view
 
     def __repr__(self):
         return f"ModalAdapter({self.engine.get('slug')!r})"  # never the credentials
@@ -183,15 +199,17 @@ class ModalAdapter:
         return self._client
 
     def _state(self):
-        return self.modal.Dict.from_name(protocol.STATE_DICT, environment_name=self.environment,
+        return self.modal.Dict.from_name(self.app.state_dict, environment_name=self.environment,
                                          create_if_missing=True, client=self.client())
 
     def _live_queue(self):
-        return self.modal.Queue.from_name(protocol.LIVE_QUEUE, environment_name=self.environment,
+        if not self.app.live_queue:
+            raise EngineError(ErrorCode.INTERNAL, f"{self.app.app_name} has no live queue")
+        return self.modal.Queue.from_name(self.app.live_queue, environment_name=self.environment,
                                           create_if_missing=True, client=self.client())
 
     def _runner(self):
-        cls = self.modal.Cls.from_name(protocol.APP_NAME, protocol.CLS_NAME, environment_name=self.environment,
+        cls = self.modal.Cls.from_name(self.app.app_name, self.app.cls_name, environment_name=self.environment,
                                        client=self.client())
         return cls()
 
@@ -209,10 +227,11 @@ class ModalAdapter:
             return HealthReport(False, classify_error(e), redact(str(e))[:500], checked_at=checked)
         deployed, fingerprint = None, None
         try:
-            self.modal.Function.from_name(protocol.APP_NAME, protocol.META_FUNCTION, environment_name=self.environment,
+            self.modal.Function.from_name(self.app.app_name, self.app.meta_function,
+                                          environment_name=self.environment,
                                           client=self.client()).hydrate(client=self.client())
             deployed = True
-            recorded = state.get(protocol.DEPLOYMENT_KEY) or {}
+            recorded = state.get(self.app.deployment_key) or {}
             fingerprint = recorded.get("fingerprint") if isinstance(recorded, dict) else None
         except Exception as e:
             code = classify_error(e)
@@ -227,7 +246,7 @@ class ModalAdapter:
         recorded = (self.engine.get("deployments") or {}).get(feature) or {}
         if not recorded.get("fingerprint"):
             return "not_deployed"
-        if recorded.get("protocol") != protocol.PROTOCOL_VERSION:
+        if recorded.get("protocol") != self.app.protocol.PROTOCOL_VERSION:
             return "unhealthy"
         if recorded["fingerprint"] != expected_fingerprint:
             return "needs_redeploy"
@@ -239,7 +258,7 @@ class ModalAdapter:
                 budget_seconds: float, max_media_bytes: int = protocol.MAX_MEDIA_BYTES,
                 spawn_guard: Optional[Callable[[], Any]] = None) -> ExecResult:
         """
-        Spawn one transcription and wait for it. The call id and the deadline are
+        Spawn one attempt of this adapter's app (a transcription by default) and wait for it. The call id and the deadline are
         persisted (ctx.record_call_id) before the first wait, so a worker that dies
         here leaves a call the next one can resume or cancel. `media` may be a
         loader, called inside `spawn_guard` so only that many files sit in memory.
@@ -247,12 +266,13 @@ class ModalAdapter:
         try:
             with (spawn_guard or contextlib.nullcontext)():  # the bytes travel with the spawn
                 now = self._clock()
-                request = protocol.build_request(attempt_key=ctx.attempt_key,
-                                                 media=media() if callable(media) else media, suffix=suffix,
-                                                 options=options, deadline_unix=now + budget_seconds,
-                                                 max_media_bytes=max_media_bytes, live=ctx.on_segments is not None)
-                call = self._runner().transcribe.spawn(request)
-        except protocol.ProtocolError as e:
+                request = self.app.protocol.build_request(attempt_key=ctx.attempt_key,
+                                                          media=media() if callable(media) else media, suffix=suffix,
+                                                          options=options, deadline_unix=now + budget_seconds,
+                                                          max_media_bytes=max_media_bytes,
+                                                          live=ctx.on_segments is not None)
+                call = getattr(self._runner(), self.app.method).spawn(request)
+        except self.app.protocol.ProtocolError as e:
             raise EngineError(ErrorCode.INPUT_REJECTED, str(e)) from None
         except Exception as e:
             raise EngineError(classify_error(e), redact(str(e))[:500]) from None
@@ -349,8 +369,8 @@ class ModalAdapter:
 
         ended = datetime.utcfromtimestamp(self._clock())
         try:
-            result, reported = protocol.parse_response(raw)
-        except protocol.ProtocolError as e:
+            result, reported = self.app.protocol.parse_response(raw)
+        except self.app.protocol.ProtocolError as e:
             raise EngineError(ErrorCode.INTERNAL, f"invalid response: {e}", self._partial_usage(ctx, spawned_at)) from None
 
         measured = max((ended - spawned_at).total_seconds(), 0.0)
@@ -365,8 +385,7 @@ class ModalAdapter:
             exec_started_at=exec_started,
             exec_ended_at=exec_ended,
             cold_start_seconds=cold,
-            units={"media_seconds": result["duration"], "gpu": reported["gpu"], "model": reported["model"],
-                   "compute_type": reported["compute_type"], "fingerprint": reported["fingerprint"]},
+            units=self.app.units(result, reported),
         )
         result["device"] = f"modal:{reported['gpu']}"
         return ExecResult(output=result, usage=usage)
@@ -374,7 +393,7 @@ class ModalAdapter:
     def lookup_attempt(self, attempt_key: str) -> Optional[Dict[str, Any]]:
         """{container_id, call_id, started_unix} once the container started the attempt (protocol 2)"""
         try:
-            entry = self._state().get(protocol.attempt_entry(attempt_key))
+            entry = self._state().get(self.app.protocol.attempt_entry(attempt_key))
         except Exception as e:
             logger.warning(f"[ENGINES] Could not read attempt {attempt_key} from {self.engine.get('slug')}: "
                            f"{redact(str(e))[:200]}")
@@ -385,7 +404,7 @@ class ModalAdapter:
         """Stop spending on an attempt: the cooperative flag first, then the provider's cancel"""
         if attempt_key:
             try:
-                self._state().put(protocol.cancel_entry(attempt_key), True)
+                self._state().put(self.app.protocol.cancel_entry(attempt_key), True)
             except Exception as e:
                 logger.warning(f"[ENGINES] Could not flag attempt {attempt_key} for cancel: {redact(str(e))[:200]}")
         if call_id:
@@ -398,12 +417,12 @@ class ModalAdapter:
 
     def deployed_meta(self) -> Dict[str, Any]:
         """Run the CPU-only meta() function: what is deployed (protocol, fingerprint). Costs seconds of CPU"""
-        function = self.modal.Function.from_name(protocol.APP_NAME, protocol.META_FUNCTION,
+        function = self.modal.Function.from_name(self.app.app_name, self.app.meta_function,
                                                  environment_name=self.environment, client=self.client())
         return function.remote()
 
     def record_deployment(self, entry: Dict[str, Any]) -> None:
-        self._state().put(protocol.DEPLOYMENT_KEY, entry)
+        self._state().put(self.app.deployment_key, entry)
 
     def subprocess_env(self, home: str, extra: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
         return provider_env(self._token_id, self._token_secret, home, environment=self.environment, extra=extra)
