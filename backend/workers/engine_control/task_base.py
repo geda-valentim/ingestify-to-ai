@@ -46,6 +46,10 @@ class ManagedTask(Task):
             with SessionLocal() as db:
                 usage = db.get(EngineUsage, usage_id)
                 engine_id = usage.engine_id if usage else None
+                # Standalone faces shares run_full_image_task with Full analysis (a
+                # vision_tasks name): a faces attempt is admitted on the faces lane
+                if feature == "vision" and usage is not None and usage.feature == "faces":
+                    feature = "faces"
         try:
             holder = orphan_tickets.task_holder(self.request.id, self.request.hostname)
             tickets = admission.acquire(feature, holder, engine_id)

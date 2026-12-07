@@ -128,10 +128,13 @@ class ModalControlAdapter:
         action = plan["type"]
         if action == "test":
             ctx.admit_effect("test:connection")
+            # The connection check reports the app of the operation's feature (not always Whisper's);
+            # the identity below stays the account's default state Dict, which resource_keys use
             result = remote_tasks.test_engine_now(
                 engine.id,
                 session_factory=ctx.Session,
                 authorization={"operation_id": ctx.op_id, "generation": ctx.generation},
+                feature=plan.get("feature"),
             )
             if not result.get("ok"):
                 raise RuntimeError(result.get("code") or "TEST_FAILED")

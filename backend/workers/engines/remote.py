@@ -32,7 +32,11 @@ settled without blaming the engine. A document page (docling-remote, D4) runs on
 ingestify-docling app: remote_docling.py checks that the page may leave (no image
 assets, a split page file) and that the deployed docling is the local workers', and
 publishes the page through page_pipeline like the local task; the MAIN job's own
-status is never touched (the backlog subject is the page, job_id its parent).
+status is never touched (the backlog subject is the page, job_id its parent). A
+standalone faces run (faces-remote FC5) runs on the ingestify-faces app:
+remote_faces.py holds the image run's lease, sends its normalized PNG in one call
+and replays the answers through the local step loop; the run writes its own report,
+and a report other than completed settles the item closed (never requeued).
 
 A redelivered or republished message finds its row out of `reserved`: with a live
 holder it is acknowledged; with a dead one it is taken over and the recorded call
@@ -56,7 +60,7 @@ from shared.engines import alerts, budget, budget_watch, dispatch, feature_healt
 from shared.engines.capacity import Binding, bindings, deploy_state
 from shared.engines.redact import redact, register_secret
 from shared.models import Engine, EngineUsage, Job, JobDispatch, JobStatus
-from workers.engines import remote_docling, remote_vision
+from workers.engines import remote_docling, remote_faces, remote_vision
 from workers.engines.base import EngineError, ErrorCode, ExecutionContext
 
 logger = logging.getLogger(__name__)
@@ -118,6 +122,8 @@ def engine_deploy_state(engine: Engine, feature: str, binding: Binding) -> str:
                          expected_fingerprint=expected_fingerprint(engine, feature, binding))
     if state == "deployed" and feature == pricing.DOCUMENT_CONVERSION and remote_docling.version_problem(engine):
         return "needs_redeploy"
+    if state == "deployed" and feature == pricing.FACES and remote_faces.version_problem(engine):
+        return "needs_redeploy"  # it serves other face models than the local manifest
     return state
 
 
@@ -185,6 +191,7 @@ class Attempt:
         self.celery = celery
         self.operation: Optional[str] = None  # vision: describe | ocr
         self.page: Optional[remote_docling.PageItem] = None  # document_conversion
+        self.faces: Optional[remote_faces.FaceRun] = None  # faces: the image run's lease
 
     def budget_seconds(self) -> float:
         return pricing.deadline_seconds(self.usage.reserved_usd, self.rate)
@@ -225,6 +232,16 @@ class RemoteFeature:
     def before_spawn(self, a: Attempt) -> None:
         """A fresh spawn is about to go out"""
 
+    def spawn_budget(self, a: Attempt) -> float:
+        """
+        The call's deadline, taken inside the upload slot right before the spawn (the slot
+        wait never extends it); raising here ends the attempt with nothing spawned
+        """
+        return self.deadline_seconds(a)
+
+    def after_spawn(self, a: Attempt) -> None:
+        """The call exists (spawned, or found and resumed): what was held only for the spawn can go"""
+
     def media(self, a: Attempt, path: Path):
         """The bytes sent with the spawn, or a callable loading them inside the upload slot"""
         return path.read_bytes
@@ -250,6 +267,9 @@ class RemoteFeature:
     def item_error_policy(self, code: str) -> "ItemErrorPolicy":
         """What an item error with this code does to the backlog row (default: the item fails for good)"""
         return ITEM_ERROR_TERMINAL
+
+    def end(self, a: "Attempt") -> None:
+        """The attempt is over, however it ended (never raises)"""
 
 
 @dataclass(frozen=True)
@@ -411,8 +431,62 @@ class DocumentConversionRemote(RemoteFeature):
         return remote_docling.finish(a.page, result.output, stores)
 
 
+class FacesRemote(RemoteFeature):
+    """A standalone faces run on the ingestify-faces app: remote_faces.py holds the run and replays the call"""
+    feature = pricing.FACES
+    releases_input = False  # the run's durable source is the run's (purge_source, retention)
+    # The measured time is spawn -> result (boot, upload, RPC) against a reported exec of
+    # about 0.1 s: the ratio always "diverges"
+    check_divergence = False
+
+    def begin(self, a: Attempt, ctx: ExecutionContext) -> None:
+        """No progress estimate: the run's checkpoints are its progress"""
+
+    def resolve_input(self, a: Attempt, job_row: Job) -> Path:
+        a.faces = remote_faces.claim(a.job_id, a.usage_id, a.holder, session_factory=a.session_factory)
+        remote_faces.hold(a.faces)  # bounded decode: until after_spawn (or end)
+        remote_faces.prepare(a.faces)
+        return remote_faces.MEDIA_PATH
+
+    def mark_processing(self, a: Attempt) -> None:
+        """The run's claim did (job PROCESSING); the run never mirrors a main-job status to Redis"""
+
+    def deadline_seconds(self, a: Attempt) -> float:
+        return remote_faces.deadline_seconds(a.faces, a.budget_seconds())
+
+    def before_spawn(self, a: Attempt) -> None:
+        # The prepare slot wait and the prepare may have used the run's room for a cold start up
+        remote_faces.check_room(a.faces, a.engine.config)
+
+    def spawn_budget(self, a: Attempt) -> float:
+        # Again inside the upload slot: the run may have ended (cancel, deadline, lease) and
+        # its room gone while the attempt waited; the call never outlives run.deadline_at
+        return remote_faces.spawn_budget(a.faces, a.budget_seconds(), a.engine.config)
+
+    def after_spawn(self, a: Attempt) -> None:
+        remote_faces.release(a.faces)  # the PNG went with the spawn; a resumed call never needs it
+
+    def media(self, a: Attempt, path: Path):
+        return remote_faces.media(a.faces)
+
+    def options(self, a: Attempt) -> Dict[str, Any]:
+        return remote_faces.request_options(a.faces)
+
+    def spawn_extra(self, a: Attempt) -> Dict[str, Any]:
+        from workers.engines.modal_apps import faces_protocol
+        return {"max_media_bytes": faces_protocol.MAX_MEDIA_BYTES}
+
+    def finish(self, a: Attempt, path: Path, result) -> Optional[Tuple[str, str]]:
+        return remote_faces.finish(a.faces, result.output)  # None, or RunClosed / GaveWay
+
+    def end(self, a: Attempt) -> None:
+        remote_faces.end(a.faces)
+
+
 REMOTE_FEATURES: Dict[str, RemoteFeature] = {
-    s.feature: s for s in (TranscriptionRemote(), VisionRemote(), DocumentConversionRemote())}
+    s.feature: s for s in (TranscriptionRemote(), VisionRemote(), DocumentConversionRemote(), FacesRemote())}
+# Claim refusals after which the item waits for the local step only (the account can never run it)
+LOCAL_ONLY_REFUSALS = frozenset({remote_faces.REFUSED_MODELS, remote_faces.REFUSED_DEADLINE})
 
 
 def strategy_for(feature: str) -> RemoteFeature:
@@ -485,6 +559,11 @@ def claim_check(feature: str, now: datetime) -> Callable:
         binding = bindings(engine.config or {}).get(feature)
         if binding is None or engine_deploy_state(engine, feature, binding) != "deployed":
             return "NEEDS_REDEPLOY"
+        if feature == pricing.FACES:
+            # After the deploy check: only a current deploy's models say a run is the local step's
+            refused = remote_faces.refusal(db, ledger.dispatch_of(db, usage), engine, now)
+            if refused:
+                return refused  # other models than the account's, or no room for a cold start: the local step's
         if engine.limit_usd is None:
             return "NO_BUDGET"
         room = budget.headroom(db, engine, usage.period_start)  # this reservation included
@@ -656,7 +735,8 @@ def run(usage_id: int, *, session_factory=None, celery=None, redis_client=None, 
     if usage.status == "reserved":
         attempt_key = str(uuid4())
         outcome, reason, change = ledger.claim_remote(usage_id, holder, attempt_key, claim_check(feature, clock()),
-                                                     session_factory=session_factory, now=clock())
+                                                     session_factory=session_factory, now=clock(),
+                                                     local_only=LOCAL_ONLY_REFUSALS)
         if outcome != ledger.CLAIMED:
             ledger.apply_job_change(redis_client, change)
             if outcome != ledger.LOST and celery is not None:
@@ -690,6 +770,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
     started = time.monotonic()
     change = None
     result = None
+    attempt = None
     try:
         if d is None or not d.payload:
             raise EngineError(ErrorCode.INTERNAL, "the backlog row of this attempt is gone")
@@ -701,6 +782,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         def record(call_id: str, at: datetime, deadline_at: datetime) -> None:
             nonlocal spawned_at
             spawned_at = at
+            strategy.after_spawn(attempt)
             if not ledger.record_call(usage_id, holder, call_id, at, deadline_at, session_factory=session_factory):
                 logger.warning(f"[ENGINES] Usage {usage_id}: call {call_id} recorded after the row was given up")
 
@@ -728,6 +810,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
                 ctx.deadline_at = deadline
                 usage.provider_call_id = entry["call_id"]
         if mode == "resume":
+            strategy.after_spawn(attempt)
             if ctx.deadline_at is not None and clock() > ctx.deadline_at:
                 adapter.cancel(usage.provider_call_id, usage.attempt_key)
             result = adapter.resume(usage.provider_call_id, ctx, spawned_at or clock())
@@ -737,6 +820,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
             result = adapter.execute(media=strategy.media(attempt, file_path), suffix=file_path.suffix.lower(),
                                      options=strategy.options(attempt), ctx=ctx,
                                      budget_seconds=strategy.deadline_seconds(attempt), spawn_guard=_upload_slot,
+                                     at_spawn=lambda: strategy.spawn_budget(attempt),
                                      **strategy.spawn_extra(attempt))
 
         actual = pricing.settle_usd(result.usage.reported_seconds, result.usage.measured_seconds, rate)
@@ -770,9 +854,30 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: succeeded, US$ {actual} "
                     f"(reported {result.usage.reported_seconds:.1f}s, measured {result.usage.measured_seconds:.1f}s)")
         return "succeeded"
-    except remote_docling.Superseded:
-        # A page retry replaced this attempt (before the spawn, or while the call ran):
-        # nothing was published; what ran is still charged
+    except remote_faces.RunClosed as closed:
+        # A faces run ended with a report other than completed (partial, failed, cancelled),
+        # before the spawn (an image it can never analyse) or after the call: the item is
+        # done, never requeued; what ran is charged, and the call itself worked
+        values: Dict[str, Any] = {"actual_usd": Decimal("0")}
+        if result is not None:
+            values = dict(actual_usd=pricing.settle_usd(result.usage.reported_seconds, result.usage.measured_seconds,
+                                                        rate),
+                          measured_seconds=round(result.usage.measured_seconds, 3),
+                          reported_seconds=round(result.usage.reported_seconds or 0, 3),
+                          container_id=result.usage.container_id, cold_start_seconds=result.usage.cold_start_seconds,
+                          exec_started_at=result.usage.exec_started_at, exec_ended_at=result.usage.exec_ended_at,
+                          units=result.usage.units)
+        ledger.settle_closed(usage_id, holder, outcome=closed.outcome, counts=closed.counts,
+                             session_factory=session_factory, error_code=closed.code, error_detail=str(closed),
+                             output_persisted_at=closed.completed_at, **values)
+        released = True
+        if result is not None:
+            _mark_engine(session_factory, engine.id, None, "", clock(), feature=feature)
+        logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: {closed}, US$ {values['actual_usd']}")
+        return f"closed:{closed.code}"
+    except (remote_docling.Superseded, remote_faces.GaveWay) as gave_way:
+        # A page retry replaced this attempt, or another holder has the faces run (before
+        # the spawn, or while the call ran): nothing was published; what ran is still charged
         if result is None and usage.provider_call_id:
             try:  # a taken-over call of the replaced attempt may still be running
                 adapter.cancel(usage.provider_call_id, usage.attempt_key)
@@ -788,7 +893,8 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
                                  reported_seconds=round(reported or 0, 3),
                                  container_id=result.usage.container_id if result is not None else None)
         released = True
-        logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: superseded by a page retry, US$ {actual}")
+        logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: superseded "
+                    f"({type(gave_way).__name__}: {gave_way}), US$ {actual}")
         return "superseded"
     except Exception as exc:
         error = exc if isinstance(exc, EngineError) else EngineError(ErrorCode.INTERNAL, f"{type(exc).__name__}: {exc}")
@@ -797,6 +903,11 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         change = _fail(usage, engine, holder, error, spawned_at, rate, started, session_factory, clock)
         return f"failed:{error.code}"
     finally:
+        if attempt is not None:
+            try:
+                strategy.end(attempt)
+            except Exception as e:  # noqa: BLE001 - never in the way of the settle's mirror
+                logger.warning(f"[ENGINES] Usage {usage_id}: attempt cleanup failed: {type(e).__name__}")
         if strategy.releases_input and (released or (change is not None and change.status == "failed")):
             strategy.release(job_id)
         ledger.apply_job_change(redis_client, change)

@@ -245,7 +245,8 @@ def test_vision_is_priced_per_image_with_its_own_cold_start_memory_and_timeout()
     assert pricing.deadline_seconds(hold, rate) == pytest.approx(76.8, abs=0.01)
     assert pricing.hold_usd({}, T4, 10, feature="vision") == pricing.round_up(
         Decimal(str(40 + 15 + 45)) * rate * Decimal("1.2"))
-    assert pricing.UNITS == {"transcription": "media_seconds", "vision": "images", "document_conversion": "pages"}
+    assert pricing.UNITS == {"transcription": "media_seconds", "vision": "images", "document_conversion": "pages",
+                             "faces": "images"}
 
 
 @pytest.mark.parametrize("images", [None, 0, -1, 1.5, True, 11])

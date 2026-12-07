@@ -15,7 +15,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Dict, List, Optional
 
-from workers.engines.modal_apps import docling_files, docling_protocol, files, protocol, vision_files, vision_protocol
+from workers.engines import faces_core
+from workers.engines.modal_apps import (docling_files, docling_protocol, faces_files, faces_protocol, files, protocol,
+                                         vision_files, vision_protocol)
 
 
 @dataclass(frozen=True)
@@ -122,7 +124,40 @@ DOCLING = ModalApp(
     meta_record=("docling_version", "versions", "models"),
 )
 
-APPS: Dict[str, ModalApp] = {WHISPER.feature: WHISPER, VISION.feature: VISION, DOCLING.feature: DOCLING}
+def _faces_units(result: Dict[str, Any], reported: Dict[str, Any]) -> Dict[str, Any]:
+    return {"images": 1, "gpu": None, "cpu": reported["cpu"], "model": reported["model"],
+            "compute_type": reported["compute_type"], "fingerprint": reported["fingerprint"]}
+
+
+_FACE_MANIFEST = faces_protocol.manifest()
+
+# Standalone faces (image-faces-v1: MediaPipe + EmotiEffLib, the local manifest's models) on
+# a CPU-only container (faces-remote, FC2). A deploy is recorded only when the container
+# verified exactly the local model list; that list is kept for the claim check.
+FACES = ModalApp(
+    feature="faces",
+    app_name=faces_protocol.APP_NAME,
+    cls_name=faces_protocol.CLS_NAME,
+    method=faces_protocol.METHOD,
+    module="workers.engines.modal_apps.faces_app",
+    protocol=faces_protocol,
+    state_dict=faces_protocol.STATE_DICT,
+    live_queue=None,
+    model={"profile": faces_protocol.PROFILE, "manifest": _FACE_MANIFEST["manifest_version"],
+           "compute_type": faces_protocol.COMPUTE_TYPE},
+    fingerprint_files=list(faces_files.SOURCE_FILES) + [faces_files.REQUIREMENTS_IN, faces_files.LOCK_FILE],
+    units=_faces_units,
+    capabilities=("image-faces-v1",),
+    meta_function=faces_protocol.META_FUNCTION,
+    deployment_key=faces_protocol.DEPLOYMENT_KEY,
+    lock_file=faces_files.LOCK_FILE,
+    meta_expect={"manifest_version": _FACE_MANIFEST["manifest_version"],
+                 "face_models": faces_core.models_info(_FACE_MANIFEST)},
+    meta_record=("manifest_version", "face_models", "versions"),
+)
+
+APPS: Dict[str, ModalApp] = {WHISPER.feature: WHISPER, VISION.feature: VISION, DOCLING.feature: DOCLING,
+                             FACES.feature: FACES}
 
 
 def app_for(feature: str) -> ModalApp:

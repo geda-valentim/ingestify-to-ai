@@ -5,6 +5,7 @@ SERVICES = {
     "transcription": "worker-audio",
     "document_conversion": "worker",
     "vision": "worker-vision",
+    "faces": "worker-faces",
     "live-transcription": "worker-live",
 }
 GENERIC = "worker"  # legacy media can also execute on the generic worker

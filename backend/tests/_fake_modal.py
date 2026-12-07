@@ -9,7 +9,7 @@ flag and calls; a call's behaviour is scripted by `account.behaviour(request)`.
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
 
-from workers.engines.modal_apps import docling_protocol, protocol, vision_protocol
+from workers.engines.modal_apps import docling_protocol, faces_protocol, protocol, vision_protocol
 
 
 class _Exc:
@@ -92,6 +92,61 @@ def docling_response_for(request, *, exec_seconds=0.6, cold=0.0, container="ta-d
              "compute_type": docling_protocol.COMPUTE_TYPE, "fingerprint": "d" * 64, "docling_version": version,
              "pages": 1, "protocol": docling_protocol.PROTOCOL_VERSION}
     return docling_protocol.build_response(result, usage)
+
+
+def faces_response_for(request, *, exec_seconds=0.2, cold=1.0, container="ta-faces-1", started=None, faces=1,
+                       failed=None, models=None):
+    """
+    A finished ingestify-faces call for the request's PNG: `faces` selected faces, and per
+    face movements and expression in mode=expressions; `failed` = {task: reason_code}
+    answers those steps with the local reason code instead. `models` is what the
+    container loaded (default: the shipped manifest's, as the deploy recorded it).
+    """
+    import io
+
+    from PIL import Image
+
+    from workers.engines import faces_core
+
+    started = started if started is not None else 1_000.0
+    parsed = faces_protocol.parse_request(request)
+    width, height = Image.open(io.BytesIO(parsed["image"])).size
+    failed = dict(failed or {})
+    manifest = faces_protocol.manifest()
+    labels = next(m for m in manifest["models"] if m["operation"] == "face_expression_classification")["labels"]
+
+    def answer(task, output, ms):
+        if task in failed:
+            return {"status": "failed", "reason_code": failed[task], "output": {}, "duration_ms": 1}
+        return {"status": "succeeded", "reason_code": None, "output": output, "duration_ms": ms}
+
+    selected = [{"bbox": [1.0, 2.0, 20.0, 22.0], "detection_confidence": 0.9,
+                 "keypoints": [{"index": i, "x": 10.0, "y": 12.0, "x_normalized": 0.3, "y_normalized": 0.5}
+                               for i in range(6)],
+                 "face_id": f"face-{n + 1:03d}", "crop": [0, 0, 25, 24], "bbox_normalized": [0.03, 0.08, 0.6, 0.9],
+                 "other_noses": []} for n in range(faces)]
+    detection = answer("face_detection", {"faces": selected, "detected_count": faces, "selected_count": faces,
+                                          "omitted_count": 0, "selection_limited": False, "omission_reason": None}, 10)
+    steps = []
+    if parsed["face_options"]["mode"] == "expressions" and detection["status"] == "succeeded":
+        for face in selected:
+            steps.append({"task": "face_movements", "face_id": face["face_id"], **answer("face_movements", {
+                "landmarks": [{"index": i, "x": 1.0, "y": 2.0, "x_normalized": .1, "y_normalized": .2, "z": -.01,
+                               "z_unit": "crop_width_relative"} for i in range(478)],
+                "landmark_count": 478, "blendshapes": [{"name": "mouthSmileLeft", "score": .75}]}, 24)})
+            steps.append({"task": "face_expression_classification", "face_id": face["face_id"],
+                          **answer("face_expression_classification", {
+                              "decision": "estimated", "label": labels[0], "best_class": labels[0], "score": .9,
+                              "scores": [{"label": label, "score": (.9 if i == 0 else .1 / (len(labels) - 1))}
+                                         for i, label in enumerate(labels)],
+                              "score_kind": "softmax", "calibrated": False, "threshold": .5}, 77)})
+    result = {"width": width, "height": height, "detection": detection, "steps": steps,
+              "models": models if models is not None else faces_core.models_info(manifest)}
+    usage = {"exec_started_unix": started, "exec_ended_unix": started + exec_seconds, "exec_seconds": exec_seconds,
+             "cold_start_seconds": cold, "container_id": container, "gpu": None, "cpu": 2.0,
+             "model": faces_protocol.MODEL_NAME, "compute_type": faces_protocol.COMPUTE_TYPE, "fingerprint": "c" * 64,
+             "images": 1, "protocol": faces_protocol.PROTOCOL_VERSION}
+    return faces_protocol.build_response(result, usage)
 
 
 class Account:
@@ -247,6 +302,8 @@ class FakeModal:
                     return lambda: SimpleNamespace(run=_Method(client, vision_protocol))
                 if app == docling_protocol.APP_NAME:
                     return lambda: SimpleNamespace(run=_Method(client, docling_protocol))
+                if app == faces_protocol.APP_NAME:
+                    return lambda: SimpleNamespace(run=_Method(client, faces_protocol))
                 return lambda: SimpleNamespace(transcribe=_Method(client))
 
         class _Function:

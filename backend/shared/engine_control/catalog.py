@@ -1,12 +1,12 @@
 """Approved profiles use existing loaders, never browser supplied code or repos."""
 
 from shared.config import get_settings
-from shared.engines.features import default_vram_gb
+from shared.engines.features import FEATURES, default_vram_gb
 
 
 def profiles():
     s = get_settings()
-    from workers.engines.modal_apps import docling_protocol, protocol, vision_protocol
+    from workers.engines.modal_apps import docling_protocol, faces_protocol, protocol, vision_protocol
 
     builtins = [
         dict(
@@ -90,6 +90,24 @@ def profiles():
             footprint_gb=default_vram_gb("document_conversion"),
             device="cuda",
             approved=True,
+        ),
+        dict(
+            # The CPU-only app runs the local manifest's models (shared/face_models.json,
+            # baked and sha256-checked); no GPU, so no VRAM footprint. Biometric images leave
+            # the host (LGPD, accepted debt): approved only where face analysis is enabled,
+            # and only once faces is an engine feature (faces-remote FC3) - before that a
+            # binding is refused, so the seed must not plan one
+            id="faces-modal",
+            title="Faces (MediaPipe + EmotiEffLib) / Modal",
+            feature="faces",
+            adapters=["modal"],
+            backend="mediapipe+onnxruntime",
+            model=faces_protocol.PROFILE,
+            revision=faces_protocol.manifest()["manifest_version"],
+            compute_type=faces_protocol.COMPUTE_TYPE,
+            footprint_gb=0.0,
+            device="cpu",
+            approved=s.face_analysis_enabled and "faces" in FEATURES,
         ),
         dict(
             id="live-local",

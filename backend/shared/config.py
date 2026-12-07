@@ -252,8 +252,10 @@ class Settings(BaseSettings):
     vision_queue: str = "ingestify-vision"
     # Standalone face analysis (POST /images/faces, profile image-faces-v1) runs on
     # its own CPU worker so it never waits behind a Florence-2 inference on the one
-    # vision slot. Always local: faces are biometric data (LGPD) and never routed to a
-    # remote engine. Setting it to the vision queue is the rollback.
+    # vision slot. Without a faces route it is always local; a faces route may overflow
+    # admins' runs to the ingestify-faces Modal app (faces-remote; biometric data leaving
+    # the host is accepted LGPD debt, docs/runbooks/faces-remote.md). Setting it to the
+    # vision queue is the rollback.
     faces_queue: str = "ingestify-faces"
 
     # Storage Settings
@@ -433,6 +435,10 @@ class Settings(BaseSettings):
     remote_worker_concurrency: int = 24
     # Media sent at once (bytes go in the call: MinIO is not reachable from Modal)
     remote_max_concurrent_uploads: int = 4
+    # Faces images decoded and held at once by worker-remote (faces-remote): a 50 MP image
+    # takes about 150-400 MB while it is decoded and its normalized PNG is built, and the
+    # PNG stays until the call is spawned. The rest of the faces attempts wait their turn
+    remote_faces_max_prepared: int = 2
     # True only in worker-remote: its embedded beat reconciles provider spend
     engines_remote_beat: bool = False
     # Engine alerts (budget soft/hard, exhaustion, billing unreadable, dispatcher down,

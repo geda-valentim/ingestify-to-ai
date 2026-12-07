@@ -54,10 +54,12 @@ KICK_PENDING_KEY = "engines:kick:pending"
 SEEN_CACHE_SECONDS = 5.0
 
 CONVERT_PAGE = "workers.tasks.convert_page_task"
+# Standalone faces (POST /images/faces) runs the full-image task on the faces worker
+FULL_IMAGE_TASK = "workers.vision_tasks.run_full_image_task"
 
 # The local task of each routed backlog feature (the LocalAdapter's `execute` is the task
 # of today). Vision has one task per operation: see VISION_TASKS and local_task().
-LOCAL_TASKS = {"transcription": PROCESS_CONVERSION, "document_conversion": CONVERT_PAGE}
+LOCAL_TASKS = {"transcription": PROCESS_CONVERSION, "document_conversion": CONVERT_PAGE, "faces": FULL_IMAGE_TASK}
 
 # /images/describe and /images/ocr join the vision backlog (subject_type "job": each
 # request is a real Job). /images/analyze and mode=full are still placed inline: see
@@ -198,6 +200,15 @@ def vision_payload(*, job_id: str, operation: str, image_path: str, task: Option
     if operation == "describe":
         kwargs["task"] = task
     return {"kwargs": kwargs, "operation": operation, "units": {"images": 1}, "today_queue": today_queue}
+
+
+def faces_payload(*, job_id: str, today_queue: str) -> Dict[str, Any]:
+    """
+    The backlog payload of one standalone faces run (faces-remote FC4): the job id only -
+    the image is the run's durable source object, read by whoever runs it - and one
+    image as the unit a remote executor prices (pricing.UNITS["faces"]).
+    """
+    return {"kwargs": {"job_id": str(job_id)}, "units": {"images": 1}, "today_queue": today_queue}
 
 
 def local_task(feature: str, payload: Dict[str, Any]) -> str:

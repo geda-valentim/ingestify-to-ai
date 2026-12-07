@@ -38,8 +38,12 @@ Depois:
    na API, no `worker-vision` e no `worker-faces`. Reinicie-os e confira capabilities.
 4. Faces avulsas (`image-faces-v1`) rodam no `worker-faces` (fila `FACES_QUEUE`,
    padrão `ingestify-faces`). É CPU, concorrência 1, com tetos `FACES_WORKER_CPUS`,
-   `FACES_WORKER_MEM_LIMIT` e `FACES_WORKER_REPLICAS`. Elas nunca usam motor remoto
-   nem slot do motor de visão. `GET /images/faces/capabilities` lê o heartbeat desse
+   `FACES_WORKER_MEM_LIMIT` e `FACES_WORKER_REPLICAS`. Elas nunca usam slot do motor de
+   visão. Sem rota de `faces`, nunca saem do servidor. Com uma rota de `faces` com passo
+   Modal, as execuções de quem pode usar motor remoto transbordam para o app
+   `ingestify-faces` quando 20 ou mais esperam vaga local. A imagem do rosto sai então do
+   servidor: é uma dívida técnica de LGPD aceita pelo dono
+   ([runbook](../runbooks/faces-remote.md#dívida-técnica-aceita-lgpd)). `GET /images/faces/capabilities` lê o heartbeat desse
    worker: sem ele a resposta é 503 `FACE_UNAVAILABLE`. O Full `image-full-v2`
    continua no `worker-vision`.
 
@@ -478,7 +482,8 @@ resultado sai em `GET /jobs/{id}/result`. Um segundo passo com contas Modal
 (`--step "modal_1,modal_2,modal_3,modal_4 min_backlog=15"`) transborda para o app
 `ingestify-vision` só enquanto 15 ou mais itens esperam, e só para quem pode usar motor remoto
 (`remote_allowed_for`, padrão admins). `/images/analyze` continua colocado dentro da requisição,
-só em vaga local (sem vaga, segue a fila `ingestify-vision` como sem rota). Faces nunca vão para o Modal. Implantação e rollback no
+só em vaga local (sem vaga, segue a fila `ingestify-vision` como sem rota). Faces avulsas não passam
+pela rota de visão: têm rota própria (`faces`, [runbook](../runbooks/faces-remote.md)). Implantação e rollback no
 [runbook](../runbooks/vision-remote.md); detalhes em [engines.md](engines.md#visão-síncrona-fatia-8).
 
 ## Full Analysis de imagens

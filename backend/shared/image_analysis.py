@@ -58,7 +58,12 @@ def add_steps(db, job_id, items):
                     provider=facial.provider(item['task'])))
 
 
-def claim(job_id, holder, session_factory=None):
+_KEEP = object()  # claim(): keep the run's usage_id as it is
+
+
+def claim(job_id, holder, session_factory=None, *, usage_id=_KEEP):
+    """Take the run's lease. `usage_id` (the task's reservation) becomes the run's: the
+    backlog (faces, FC4) never writes it; without it the run's own stands."""
     with (session_factory or SessionLocal)() as db:
         job, run = locked(db, job_id)
         now = datetime.utcnow()
@@ -66,6 +71,8 @@ def claim(job_id, holder, session_factory=None):
             return None
         run.fence += 1
         run.holder, run.lease_until = holder, now + timedelta(seconds=30)
+        if usage_id is not _KEEP:
+            run.usage_id = usage_id
         run.status = 'processing'
         job.status = JobStatus.PROCESSING
         job.started_at = job.started_at or now
@@ -241,6 +248,41 @@ def resolve_faces(job_id, holder, fence, storage, session_factory=None):
         run.faces_resolved = True
         db.commit()
         return bool(items)
+
+
+def fence_out(db, job_id, run):
+    """Take the run from whoever holds it to write its terminal report (the caller
+    commits): late writes of the earlier holder are fenced, and a run that never
+    started gets its steps so the report lists them."""
+    from uuid import uuid4
+    run.status = 'finalizing'
+    run.fence += 1
+    run.holder = str(uuid4())
+    run.lease_until = datetime.utcnow() + timedelta(seconds=30)
+    if not db.query(Step).filter(Step.job_id == job_id).first():
+        add_steps(db, job_id, facial.initial_steps(run.options))
+    return run.holder, run.fence
+
+
+def abandon(job_id, reason, *, storage=None, session_factory=None):
+    """
+    End a run now with `reason`: the backlog gave its item up for good (no engine, wait
+    exceeded, attempts spent; faces-remote FC4). Like the reconcile at the deadline:
+    fence out any holder, then finish(recovery=True). None when the run is already
+    terminal, gone, or being finished by someone else.
+    """
+    factory = session_factory or SessionLocal
+    with factory() as db:
+        job, run = locked(db, job_id)
+        now = datetime.utcnow()
+        if not run or run.status in TERMINAL:
+            return None
+        if run.status == 'finalizing' and run.lease_until and run.lease_until > now:
+            return None
+        holder, fence = fence_out(db, job_id, run)
+        db.commit()
+    return finish(job_id, holder, fence, storage or get_minio_client(), reason=reason, recovery=True,
+                  session_factory=factory)
 
 
 def terminal_reason(db, job, run, holder, fence, reason, recovery):

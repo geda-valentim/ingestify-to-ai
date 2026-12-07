@@ -51,12 +51,21 @@ CANCELLED = "cancelled"  # the job is gone, cancelled or failed for good
 class JobChange:
     """What the job (or the page job) became, for the Redis mirror (written after the commit)"""
     job_id: str
-    status: str  # queued | failed
+    status: str  # queued | failed | unchanged | image_run_failed (see apply_job_change)
     error: Optional[str] = None
     name: Optional[str] = None
     job_type: str = "main"  # "page" for a routed PDF page (subject_type=page)
     parent_job_id: Optional[str] = None
     page_number: Optional[int] = None
+
+
+# An image run (POST /images/faces through the faces backlog, faces-remote FC4) is its
+# own authority: the backlog never writes its job row. UNCHANGED: nothing to mirror.
+# IMAGE_RUN_FAILED: the backlog gave the item up for good; apply_job_change ends the run
+# with its terminal report (shared.image_analysis.abandon) once the change is committed.
+UNCHANGED = "unchanged"
+IMAGE_RUN_FAILED = "image_run_failed"
+IMAGE_RUN_TERMINAL = ('completed', 'partial', 'failed', 'cancelled')  # shared.image_full.TERMINAL
 
 
 def holder_id() -> str:
@@ -159,16 +168,14 @@ def subject_state(db: Session, subject_type: Optional[str], subject_id: Optional
     parent job is. A vision request is always open (it has no backlog to return to).
     """
     if subject_type == "vision_request":
-        from shared.models import ImageAnalysisRun
-        run = db.get(ImageAnalysisRun, job_id) if job_id else None
-        job = db.get(Job, job_id) if run else None
-        if job and job.minio_result_path and run.status == 'completed':
-            return 'completed', job.completed_at
-        if job and job.minio_result_path and run.status in ('partial', 'failed', 'cancelled'):
-            return 'closed', job.completed_at
-        return "open", None
+        return _image_run_state(db, job_id)
     job = db.get(Job, job_id) if job_id else None
-    if job is None or job.status in (JobStatus.CANCELLED, JobStatus.FAILED):
+    if job is None:
+        return "closed", None
+    if subject_type == "job" and _run_of(db, job_id) is not None:
+        # A faces run's job reads PARTIAL once its report is written: closed, never open
+        return _image_run_state(db, job_id)
+    if job.status in (JobStatus.CANCELLED, JobStatus.FAILED):
         return "closed", None
     if subject_type == "page":
         page = _page(db, job_id, subject_id, page_number)
@@ -180,6 +187,30 @@ def subject_state(db: Session, subject_type: Optional[str], subject_id: Optional
     if job.status == JobStatus.COMPLETED:
         return "completed", job.completed_at
     return "open", None
+
+
+def _run_of(db: Session, job_id: Optional[str]):
+    """The image run of a job (full or faces analysis), None for every other job"""
+    if not job_id:
+        return None
+    from shared.models import ImageAnalysisRun
+    return db.get(ImageAnalysisRun, job_id)
+
+
+def _image_run_state(db: Session, job_id: Optional[str]) -> Tuple[str, Optional[datetime]]:
+    """An image run is completed or closed only once its terminal report is written"""
+    run = _run_of(db, job_id)
+    job = db.get(Job, job_id) if run else None
+    if job and job.minio_result_path and run.status == 'completed':
+        return 'completed', job.completed_at
+    if job and job.minio_result_path and run.status in ('partial', 'failed', 'cancelled'):
+        return 'closed', job.completed_at
+    return "open", None
+
+
+def _image_run(db: Session, d: JobDispatch):
+    """The image run behind a backlog item (a faces job), None for every other item"""
+    return _run_of(db, d.job_id) if d.subject_type == "job" else None
 
 
 def recount_parent_pages(db: Session, parent_job_id: str) -> bool:
@@ -231,6 +262,10 @@ def _page_change(d: JobDispatch, status: str, error: Optional[str] = None) -> Jo
 
 
 def _job_pending(db: Session, d: JobDispatch) -> Optional[JobChange]:
+    if _image_run(db, d) is not None:
+        # The run says where it is (pending / processing, or its terminal report): the
+        # job row is never reset, its completed_at and result stay
+        return JobChange(d.job_id, UNCHANGED)
     if d.subject_type == "page":
         page = _page(db, d.job_id, d.subject_id, page_number_of(d))
         if page is not None:
@@ -245,7 +280,15 @@ def _job_pending(db: Session, d: JobDispatch) -> Optional[JobChange]:
     return JobChange(d.job_id, "queued", name=job.name)
 
 
-def _job_failed(db: Session, d: JobDispatch, message: str, now: datetime) -> Optional[JobChange]:
+def _job_failed(db: Session, d: JobDispatch, message: str, now: datetime,
+                code: Optional[str] = None) -> Optional[JobChange]:
+    run = _image_run(db, d)
+    if run is not None:
+        if run.status in IMAGE_RUN_TERMINAL:
+            return JobChange(d.job_id, UNCHANGED)
+        # The run's report is written outside this transaction (object storage), once it
+        # committed: apply_job_change -> image_analysis.abandon
+        return JobChange(d.job_id, IMAGE_RUN_FAILED, error=(code or message.split(":", 1)[0]).strip())
     if d.subject_type == "page":
         # One page failing for good fails that page, never the whole document (as today).
         # The parent's row lock first, the page after: the order every purge, page
@@ -273,7 +316,7 @@ def fail_dispatch(db: Session, d: JobDispatch, error_code: str, message: str, no
     """Terminal failure of a backlog item (no_engine, budget_exhausted, engine_error...)"""
     if not cas_dispatch(db, d, from_states, now, version=version, state="failed", error_code=error_code):
         return None
-    return _job_failed(db, d, message, now) or JobChange(d.job_id or d.subject_id, "failed", error=message)
+    return _job_failed(db, d, message, now, error_code) or JobChange(d.job_id or d.subject_id, "failed", error=message)
 
 
 def excluding(d: JobDispatch, engine_id: str, now: datetime, minutes: int) -> list:
@@ -313,7 +356,7 @@ def after_failed_attempt(db: Session, d: JobDispatch, *, counts: bool, terminal:
         code = error_code if terminal else "engine_error"
         if not cas_dispatch(db, d, from_states, now, state="failed", error_code=code, job_failures=failures):
             return None
-        return _job_failed(db, d, message, now) or JobChange(d.job_id or d.subject_id, "failed", error=message)
+        return _job_failed(db, d, message, now, code) or JobChange(d.job_id or d.subject_id, "failed", error=message)
     not_before = now + timedelta(seconds=BACKOFF_BASE_SECONDS * 2 ** (failures - 1)) if counts else None
     return requeue(db, d, from_states, now, job_failures=failures, not_before=not_before,
                    exclude_engines=exclude_engines, remote_allowed=remote_allowed)
@@ -443,6 +486,29 @@ def settle_superseded(usage_id: int, holder: str, *, session_factory=None, now: 
     return run_txn(session_factory, work)
 
 
+def settle_closed(usage_id: int, holder: str, *, outcome: str, counts: bool = True, session_factory=None,
+                  now: Optional[datetime] = None, **values) -> bool:
+    """
+    The attempt ended its subject for good and wrote what it ended with: an image run's
+    partial, failed or cancelled report (faces backlog, FC4). The usage settles with
+    `outcome` and the backlog row is done - never requeued: a run with its report is not
+    run again, and the backlog must not reset its job.
+    """
+    now = _now(now)
+
+    def work(db: Session):
+        usage = db.get(EngineUsage, usage_id)
+        if usage is None or not _settle(db, usage, outcome, now, counts=counts, expected=("spawning", "running"),
+                                        holder=holder, **values):
+            return False
+        d = dispatch_of(db, usage)
+        if d is not None and d.usage_id == usage.id:
+            cas_dispatch(db, d, ("running",), now, state="done")
+        return True
+
+    return run_txn(session_factory, work)
+
+
 def settle_failed(usage_id: int, holder: str, *, error_code: str, detail: str = "", counts: bool = True,
                   terminal: bool = False, outcome: str = "failed", exclude_minutes: Optional[int] = None,
                   remote_allowed: Optional[bool] = None, session_factory=None, now: Optional[datetime] = None,
@@ -522,15 +588,15 @@ def mark_lost(usage_id: int, *, stale_before: datetime, session_factory=None,
                                             page_number_of(dispatch_of(db, usage)))
         completed = state == "completed"
         from shared.models import ImageAnalysisRun
-        full = db.get(ImageAnalysisRun, usage.job_id) if usage.subject_type == 'vision_request' and usage.job_id else None
-        durable_full = full and full.status in ('completed', 'partial', 'failed', 'cancelled') and completed_at
+        full = db.get(ImageAnalysisRun, usage.job_id) if usage.subject_type in ('vision_request', 'job') and usage.job_id else None
+        durable_full = full and full.status in IMAGE_RUN_TERMINAL and completed_at
         outcome = ('succeeded' if full.status == 'completed' else 'cancelled' if full.status == 'cancelled' else 'failed') if durable_full else ('succeeded' if completed else 'lost')
         values = dict(status="settled", outcome=outcome, counts_toward_attempts=outcome not in ('succeeded', 'cancelled'),
                       finished_at=now, actual_usd=0, cost_basis="measured",
                       error_code=None if completed else "LOST")
         if completed or durable_full:
             values["output_persisted_at"] = completed_at or now
-        if full:
+        if full and (usage.subject_type == 'vision_request' or durable_full):
             # Hardkill has no observed stop time. Keep duration unknown; for a
             # priced lane retain its reservation instead of claiming a free run.
             values.update(error_code='MEASUREMENT_MISSING', units={'measurement': 'unavailable'},
@@ -543,9 +609,10 @@ def mark_lost(usage_id: int, *, stale_before: datetime, session_factory=None,
         d = dispatch_of(db, usage)
         if d is None or d.usage_id != usage.id:
             return values["outcome"], None
-        if completed:
+        if completed or durable_full:
+            # A run whose report is written (faces backlog): done, never placed again
             cas_dispatch(db, d, ("running",), now, state="done")
-            return "succeeded", None
+            return values["outcome"], None
         return "lost", after_failed_attempt(db, d, counts=True, terminal=False, error_code="LOST",
                                             message="LOST: the worker running this item stopped", now=now)
 
@@ -558,14 +625,16 @@ REFUSED = "refused"  # claim_remote: the engine can no longer take it; released 
 
 
 def claim_remote(usage_id: int, holder: str, attempt_key: str, check: Callable[[Session, EngineUsage, object], Optional[str]],
-                 *, session_factory=None, now: Optional[datetime] = None) -> Tuple[str, Optional[str], Optional[JobChange]]:
+                 *, session_factory=None, now: Optional[datetime] = None,
+                 local_only: Iterable[str] = ()) -> Tuple[str, Optional[str], Optional[JobChange]]:
     """
     Take a remote reservation: reserved -> spawning with a fresh attempt_key, under
     the engine's row lock, and re-check the engine (CHECK 2: paused, unhealthy,
     redeploy pending, or the budget formula no longer holding with this very
     reservation). A refusal releases the reservation and puts the subject back at
-    the head of the backlog in the same transaction. Returns (outcome, refusal
-    reason, job change to mirror).
+    the head of the backlog in the same transaction; a reason in `local_only` (the
+    item can never run on a remote engine) also takes it off every remote engine.
+    Returns (outcome, refusal reason, job change to mirror).
     """
     from shared.models import Engine
 
@@ -608,7 +677,8 @@ def claim_remote(usage_id: int, holder: str, attempt_key: str, check: Callable[[
             db.execute(update(EngineUsage).where(EngineUsage.id == usage_id)
                        .values(status="released", finished_at=now, error_code=reason[:32], actual_usd=0)
                        .execution_options(synchronize_session=False))
-            return REFUSED, reason, requeue(db, d, ("assigned",), now, job_failures=d.job_failures)
+            return REFUSED, reason, requeue(db, d, ("assigned",), now, job_failures=d.job_failures,
+                                            remote_allowed=False if reason in set(local_only) else None)
         if not cas_dispatch(db, d, ("assigned",), now, state="running"):
             db.rollback()
             return LOST, None, None
@@ -689,7 +759,12 @@ def settle_remote_lost(usage_id: int, *, session_factory=None, now: Optional[dat
 
 def apply_job_change(redis_client, change: Optional[JobChange]) -> None:
     """Mirror a job's backlog state into its Redis status (best effort, like every Redis write)"""
-    if change is None or redis_client is None:
+    if change is None or change.status == UNCHANGED:
+        return
+    if change.status == IMAGE_RUN_FAILED:
+        _abandon_image_run(change.job_id, change.error)
+        return
+    if redis_client is None:
         return
     extra = {}
     if change.job_type == "page":
@@ -707,6 +782,18 @@ def apply_job_change(redis_client, change: Optional[JobChange]) -> None:
         logger.warning(f"[ENGINES] Could not mirror job {change.job_id} state to Redis: {e}")
     if change.status == "failed":
         _purge_after_terminal_failure(change.parent_job_id if change.job_type == "page" else change.job_id)
+
+
+def _abandon_image_run(job_id: str, code: Optional[str]) -> None:
+    """The backlog gave an image run's item up for good: the run ends now with its report
+    (job, Redis, datalake and purge_source follow from it). Never raises: the run's
+    reconcile (workers.image_full_tasks) does the same on its next pass."""
+    try:
+        from shared.image_analysis import abandon
+
+        abandon(job_id, (code or "dispatch_failed").lower()[:64])
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[ENGINES] Image run {job_id} awaits its reconcile: {type(e).__name__}")
 
 
 def _purge_after_terminal_failure(job_id: Optional[str]) -> None:

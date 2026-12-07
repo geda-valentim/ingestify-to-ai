@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["Admin - Engines"], route_class=GuidedRoute)
 
 ROUTING_READ = require("platform.routing.read")
-FeatureName = Literal[tuple(FEATURES)]  # transcription | document_conversion | vision
+FeatureName = Literal[tuple(FEATURES)]  # transcription | document_conversion | vision | faces
 # Same rule and detail as the 0009 `require_admin_session` it replaces (CA12).
 ROUTING_UPDATE = require(
     "platform.routing.update",

@@ -238,7 +238,9 @@ class ModalAdapter:
             if code != ErrorCode.NOT_DEPLOYED:
                 return HealthReport(False, code, redact(str(e))[:500], checked_at=checked)
             deployed = False
-        detail = "credentials and workspace ok; " + ("app deployed" if deployed else "app not deployed yet")
+        # Names the app checked: an engine-control test of one feature checks that feature's app
+        detail = "credentials and workspace ok; " + (f"app {self.app.app_name} deployed" if deployed
+                                                     else f"app {self.app.app_name} not deployed yet")
         return HealthReport(True, None, detail, deployed=deployed, deployed_fingerprint=fingerprint, checked_at=checked)
 
     def ensure_ready(self, feature: str, expected_fingerprint: str) -> str:
@@ -256,15 +258,22 @@ class ModalAdapter:
 
     def execute(self, *, media: Union[bytes, Callable[[], bytes]], suffix: str, options: Dict[str, Any], ctx: ExecutionContext,
                 budget_seconds: float, max_media_bytes: int = protocol.MAX_MEDIA_BYTES,
-                spawn_guard: Optional[Callable[[], Any]] = None) -> ExecResult:
+                spawn_guard: Optional[Callable[[], Any]] = None,
+                at_spawn: Optional[Callable[[], float]] = None) -> ExecResult:
         """
         Spawn one attempt of this adapter's app (a transcription by default) and wait for it. The call id and the deadline are
         persisted (ctx.record_call_id) before the first wait, so a worker that dies
         here leaves a call the next one can resume or cancel. `media` may be a
         loader, called inside `spawn_guard` so only that many files sit in memory.
+        `at_spawn`, when given, runs inside `spawn_guard` right before the spawn and
+        returns the call's budget then (replacing `budget_seconds`): the wait for the
+        guard never extends a deadline the caller holds. What it raises passes through
+        as is, and nothing is spawned.
         """
-        try:
-            with (spawn_guard or contextlib.nullcontext)():  # the bytes travel with the spawn
+        with (spawn_guard or contextlib.nullcontext)():  # the bytes travel with the spawn
+            if at_spawn is not None:
+                budget_seconds = float(at_spawn())
+            try:
                 now = self._clock()
                 request = self.app.protocol.build_request(attempt_key=ctx.attempt_key,
                                                           media=media() if callable(media) else media, suffix=suffix,
@@ -272,10 +281,10 @@ class ModalAdapter:
                                                           max_media_bytes=max_media_bytes,
                                                           live=ctx.on_segments is not None)
                 call = getattr(self._runner(), self.app.method).spawn(request)
-        except self.app.protocol.ProtocolError as e:
-            raise EngineError(ErrorCode.INPUT_REJECTED, str(e)) from None
-        except Exception as e:
-            raise EngineError(classify_error(e), redact(str(e))[:500]) from None
+            except self.app.protocol.ProtocolError as e:
+                raise EngineError(ErrorCode.INPUT_REJECTED, str(e)) from None
+            except Exception as e:
+                raise EngineError(classify_error(e), redact(str(e))[:500]) from None
         del request
         spawned_at = datetime.utcfromtimestamp(now)
         deadline_at = spawned_at + timedelta(seconds=budget_seconds)
@@ -387,7 +396,7 @@ class ModalAdapter:
             cold_start_seconds=cold,
             units=self.app.units(result, reported),
         )
-        result["device"] = f"modal:{reported['gpu']}"
+        result["device"] = f"modal:{reported['gpu'] or 'cpu'}"  # a CPU-only app (faces) reports no GPU
         return ExecResult(output=result, usage=usage)
 
     def lookup_attempt(self, attempt_key: str) -> Optional[Dict[str, Any]]:

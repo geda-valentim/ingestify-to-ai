@@ -1,7 +1,8 @@
 # worker-remote (spec 0003, slice 4a): runs remote engine attempts (Modal) and
-# their control tasks. No model, no GPU, no media decoding - a slim image with
-# the Celery app, the database/Redis/MinIO/Elasticsearch clients and the Modal
-# SDK (backend/requirements-remote.txt).
+# their control tasks. No model, no GPU, no audio/video decoding - a slim image with
+# the Celery app, the database/Redis/MinIO/Elasticsearch clients, the Modal SDK and
+# Pillow, which normalizes a faces run's image before it goes to Modal
+# (backend/requirements-remote.txt).
 FROM python:3.13-slim
 
 WORKDIR /app

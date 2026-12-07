@@ -2,13 +2,15 @@
 
 Liga o transbordo de `/images/describe` e `/images/ocr` para as contas Modal `modal_1..4`.
 O worker local (`worker-vision`, Florence-2 na GPU) continua sendo o primeiro destino. Um item só
-vai para o Modal quando a fila local de visão está cheia. `/images/analyze`, o modo `full` e as
-faces **nunca** saem do servidor. Faces carregam dado biométrico (LGPD) e não passam pela rota de
-visão.
+vai para o Modal quando a fila local de visão está cheia. `/images/analyze` e o modo `full`
+**nunca** saem do servidor. Faces avulsas não passam pela rota de visão: elas têm rota própria,
+`faces`, com o app `ingestify-faces` ([faces-remote.md](faces-remote.md)). Faces carregam dado
+biométrico (LGPD); o transbordo delas é uma dívida técnica aceita e descrita naquele runbook.
 
 As faces avulsas (`POST /images/faces`) rodam num worker próprio, `worker-faces` (fila
-`ingestify-faces`, CPU). Elas não ocupam o slot do Florence-2 nem o slot do motor de visão, e
-nenhuma rota as coloca no Modal.
+`ingestify-faces`, CPU). Elas não ocupam o slot do Florence-2 nem o slot do motor de visão, e a
+rota de visão nunca as coloca no Modal; só a rota de `faces` pode
+([faces-remote.md](faces-remote.md)).
 
 Nada disto está ligado em produção. Sem rota de `vision`, as requisições seguem direto para a fila
 `ingestify-vision`, como sempre. Cada passo abaixo é uma decisão do operador.

@@ -527,7 +527,8 @@ services:
       - MINIO_BUCKET_PAGES=ingestify-pages
       - DOCLING_NUM_THREADS=${DOCLING_NUM_THREADS:-4}
       - CONVERSION_TIMEOUT_SECONDS=600
-      # A vision item run on Modal uses worker-vision's Florence-2 settings (remote_vision.py)
+      # A vision item run on Modal uses worker-vision's Florence-2 settings (remote_vision.py);
+      # a faces run on Modal (remote_faces.py) decodes its image with the same pixel limit
       - VISION_MAX_IMAGE_PIXELS=${VISION_MAX_IMAGE_PIXELS:-50000000}
       - VISION_MAX_NEW_TOKENS=${VISION_MAX_NEW_TOKENS:-1024}
       - VISION_NUM_BEAMS=${VISION_NUM_BEAMS:-3}
@@ -536,6 +537,7 @@ services:
       - ENGINES_REMOTE_BEAT=true
       - REMOTE_WORKER_CONCURRENCY=${REMOTE_WORKER_CONCURRENCY:-24}
       - REMOTE_MAX_CONCURRENT_UPLOADS=${REMOTE_MAX_CONCURRENT_UPLOADS:-4}
+      - REMOTE_FACES_MAX_PREPARED=${REMOTE_FACES_MAX_PREPARED:-2}
       - ENGINE_SECRETS_PUBLIC_KEY=${ENGINE_SECRETS_PUBLIC_KEY:-}
       - ENGINE_ALERT_WEBHOOK_URL=${ENGINE_ALERT_WEBHOOK_URL:-}
       # The entrypoint copies it to the tmpfs below, readable by the app user only

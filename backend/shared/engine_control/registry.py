@@ -105,7 +105,8 @@ LOCAL = dict(
     credential_fields=[],
     fields=COMMON,
     provider_fields=[field("host_id", "Host", "text")],
-    features=["transcription", "document_conversion", "vision", "live-transcription"],
+    # faces: worker-faces (CPU); a binding only, no catalog profile yet (faces-remote FC3)
+    features=["transcription", "document_conversion", "vision", "live-transcription", "faces"],
     actions=[
         "test",
         "start",
@@ -139,8 +140,10 @@ MODAL = dict(
     fields=COMMON,
     provider_fields=[],
     # vision: the ingestify-vision app (F3); document_conversion: the ingestify-docling app
-    # (docling-remote D3) - routes keep Docling local until its remote executor ships
-    features=["transcription", "vision", "document_conversion"],
+    # (docling-remote D3); faces: the CPU-only ingestify-faces app (faces-remote FC2) - a
+    # faces binding is refused until faces is an engine feature (FC3), and routes keep
+    # faces local until its remote executor ships
+    features=["transcription", "vision", "document_conversion", "faces"],
     actions=[
         "test",
         "reconcile",

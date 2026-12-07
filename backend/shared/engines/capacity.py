@@ -25,7 +25,7 @@ LOCAL_GPU_MAX_E = 1
 
 ADAPTER_FEATURES = {
     "local": set(FEATURES),
-    "modal": {"transcription", "vision", "document_conversion"},
+    "modal": {"transcription", "vision", "document_conversion", "faces"},
 }
 
 
@@ -168,9 +168,13 @@ def validate_engine_config(adapter_type: str, config: dict, vision_model_id: Opt
 
 
 def _validate_local(by_feature: Dict[str, Binding], gpus: List[LocalGpu], vision_model_id) -> List[VramUse]:
+    from shared.engines import pricing
+
     declared = {g.ref: g for g in gpus}
     uses = {g.ref: VramUse(f"GPU {g.ref} ({g.name or 'declared'})", g.vram_gb, g.vram_reserve_gb) for g in gpus}
     for feature, binding in sorted(by_feature.items()):
+        if (binding.gpu_ref or binding.gpu_type) and pricing.is_cpu_only(feature):
+            raise CapacityError(f"{feature} runs on CPU only: its local binding names no GPU")
         if not binding.gpu_ref:
             continue  # CPU binding
         if binding.gpu_type:

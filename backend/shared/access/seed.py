@@ -33,6 +33,7 @@ from shared.config import get_settings
 from shared.models import ROOT_SLOT, AdminAudit, Engine, User
 from shared.admin import is_effective_admin
 from shared.engine_control import catalog, registry
+from shared.engines import pricing
 from shared.engine_control import service as control
 from shared.engine_control.contracts import RuntimeSettings, comparable_settings
 from shared.engine_control.models import ControlHost
@@ -260,7 +261,7 @@ def catalog_plans(db, report):
             if provider is None:
                 continue
             binding = {"workers": 1, "executions_per_worker": 1}
-            if adapter == "modal":
+            if adapter == "modal" and not pricing.is_cpu_only(m["feature"]):  # faces runs on CPU only
                 binding["gpu_type"] = MODAL_FEATURE_GPU.get(m["feature"], MODAL_DEFAULT_GPU)
             title = m["title"] if len(m["adapters"]) == 1 else f"{m['title']} ({adapter})"
             plans.append(

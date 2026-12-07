@@ -50,8 +50,11 @@ REMOTE_CONTROL_THREADS = 2
 # /images/analyze inline in the API (dispatch.place_now). Every one takes remote
 # steps: worker-remote runs vision items on the ingestify-vision Modal app
 # (vision-remote F5) and document pages on ingestify-docling (docling-remote D4).
-ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision"})
-REMOTE_ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision"})
+# Standalone faces (POST /images/faces) runs through the backlog too (faces-remote FC4)
+# and on ingestify-faces (FC5-FC6). The face image is biometric data leaving the host:
+# accepted as LGPD debt (docs/runbooks/faces-remote.md), remote_allowed_for=admins by default.
+ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision", "faces"})
+REMOTE_ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision", "faces"})
 # Vision overflows to remote engines only (vision-remote decision 5): a remote step
 # of a vision route saved without `when` gets this backlog threshold, so describe/OCR
 # go to Modal only while at least this many vision items wait for the local worker.
@@ -65,8 +68,13 @@ DOCLING_OVERFLOW_MIN_BACKLOG = 260
 # Features whose remote steps only overflow: a remote step saved without `when` gets the
 # feature's threshold, the route needs a local step, and a step never mixes local and
 # remote engines (the threshold would hold back the local engine too)
+# Faces overflow the same way (faces-remote FC6): worker-faces takes about 0.1 s per image
+# (10 ms detection, 24 ms movements, 77 ms expression per face, measured), so below 20
+# waiting runs it finishes them before a Modal container's cold start (about 30 s)
+FACES_OVERFLOW_MIN_BACKLOG = 20
 OVERFLOW_MIN_BACKLOG = {"vision": VISION_OVERFLOW_MIN_BACKLOG,
-                        "document_conversion": DOCLING_OVERFLOW_MIN_BACKLOG}
+                        "document_conversion": DOCLING_OVERFLOW_MIN_BACKLOG,
+                        "faces": FACES_OVERFLOW_MIN_BACKLOG}
 # Why such a route needs a local step (the refusal's text, per feature)
 _LOCAL_STEP_REQUIRED = {
     # /images/analyze is placed inline (place_now) and only on local engines: without a
@@ -77,6 +85,9 @@ _LOCAL_STEP_REQUIRED = {
     # pages a remote engine refuses run on local engines only
     "document_conversion": "A document_conversion route with a remote step needs a local step: pages with "
                            "image assets or figure texts and page retries run on local engines only",
+    # Runs recorded with other face models than the account serves run on local engines only
+    "faces": "A faces route with a remote step needs a local step: runs recorded with other face models "
+             "than the remote app serves run on local engines only",
 }
 
 
@@ -289,6 +300,11 @@ def remote_problems(engine: Engine, feature: str, fingerprint_of=None, now: Opti
             if mismatch:
                 problems.append(f"{mismatch} (engines.py modal-deploy --engine {engine.slug} "
                                 f"--feature document_conversion)")
+        elif feature == "faces" and engine.adapter_type in REMOTE_ADAPTERS:
+            from workers.engines import remote_faces
+            mismatch = remote_faces.version_problem(engine)
+            if mismatch:
+                problems.append(f"{mismatch} (engines.py modal-deploy --engine {engine.slug} --feature faces)")
     return problems
 
 
