@@ -160,6 +160,7 @@ services:
       - FACE_MODEL_CACHE_DIR=${FACE_MODEL_CACHE_DIR:-/models/faces}
       - VISION_FULL_TASK_TIMEOUT_SECONDS=${VISION_FULL_TASK_TIMEOUT_SECONDS:-900}
       - VISION_QUEUE=${VISION_QUEUE:-ingestify-vision}
+      - FACES_QUEUE=${FACES_QUEUE:-ingestify-faces}
       - VISION_REQUEST_TIMEOUT_SECONDS=${VISION_REQUEST_TIMEOUT_SECONDS:-60}
       - VISION_MAX_IMAGE_SIZE_MB=${VISION_MAX_IMAGE_SIZE_MB:-10}
       - VISION_MAX_IMAGE_PIXELS=${VISION_MAX_IMAGE_PIXELS:-50000000}
@@ -211,6 +212,7 @@ services:
       - CELERY_RESULT_BACKEND=${CELERY_RESULT_BACKEND:-redis://${REDIS_HOST:-redis}:6379/1}
       - CELERY_TASK_DEFAULT_QUEUE=ingestify
       - VISION_QUEUE=${VISION_QUEUE:-ingestify-vision}
+      - FACES_QUEUE=${FACES_QUEUE:-ingestify-faces}
       - CELERY_WORKER_NAME=ingestify-worker
       - ENVIRONMENT=development
       - SQL_ECHO=${SQL_ECHO:-false}  # true = log every SQL statement (debug only)
@@ -373,6 +375,7 @@ services:
       # pay a 5-15s load inside its 60s budget.
       - VISION_PRELOAD_MODEL=${VISION_PRELOAD_MODEL:-true}
       - VISION_QUEUE=${VISION_QUEUE:-ingestify-vision}
+      - FACES_QUEUE=${FACES_QUEUE:-ingestify-faces}
       - VISION_TASK_TIMEOUT_SECONDS=${VISION_TASK_TIMEOUT_SECONDS:-120}
       - VISION_MAX_IMAGE_SIZE_MB=${VISION_MAX_IMAGE_SIZE_MB:-10}
       - VISION_MAX_IMAGE_PIXELS=${VISION_MAX_IMAGE_PIXELS:-50000000}
@@ -397,6 +400,48 @@ services:
     restart: unless-stopped
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  # Dedicated worker for standalone face analysis (POST /images/faces, profile
+  # image-faces-v1; vision-remote F7). MediaPipe + EmotiEffLib run on the CPU, so on
+  # worker-vision's single slot a face job waited behind every Florence-2 inference
+  # and the reverse. Always local: faces are biometric data (LGPD) and this queue
+  # is never served by a remote engine. It loads no Florence model and does not
+  # count as vision engine capacity. Full image-full-v2 keeps its facial stages on
+  # worker-vision. Built with the default (CPU) dependency set, which is the one
+  # that pulls in requirements-faces.txt. Readiness: its own heartbeat, read by
+  # GET /images/faces/capabilities. Rollback: FACES_QUEUE=ingestify-vision on the
+  # api and the workers, then stop this service.
+  # Scale with FACES_WORKER_REPLICAS; do NOT raise concurrency.
+  worker-faces:
+    extends:
+      service: worker
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.worker
+      args:
+        REQUIREMENTS_FILE: requirements-vision.txt
+        TORCH_INDEX_URL: https://download.pytorch.org/whl/cpu
+    command: celery -A workers.celery_app worker --loglevel=info --concurrency=1 -Q ${FACES_QUEUE:-ingestify-faces} -n ingestify-faces@%h
+    environment:
+      - CELERY_WORKER_NAME=ingestify-faces
+      - DEVICE=cpu
+      - FACE_ANALYSIS_ENABLED=${FACE_ANALYSIS_ENABLED:-false}
+      - FACE_MODEL_CACHE_DIR=${FACE_MODEL_CACHE_DIR:-/models/faces}
+      - VISION_FULL_TASK_TIMEOUT_SECONDS=${VISION_FULL_TASK_TIMEOUT_SECONDS:-900}
+      - VISION_MAX_IMAGE_SIZE_MB=${VISION_MAX_IMAGE_SIZE_MB:-10}
+      - VISION_MAX_IMAGE_PIXELS=${VISION_MAX_IMAGE_PIXELS:-50000000}
+      - VISION_PRELOAD_MODEL=false
+      - OMP_NUM_THREADS=${FACES_WORKER_CPU_THREADS:-1}
+      - OPENBLAS_NUM_THREADS=${FACES_WORKER_CPU_THREADS:-1}
+      - MKL_NUM_THREADS=${FACES_WORKER_CPU_THREADS:-1}
+    volumes:
+      - face_cache:${FACE_MODEL_CACHE_DIR:-/models/faces}:ro
+    # Per-replica caps, like worker-vision's on a shared host; equal memswap_limit = no swap
+    cpus: ${FACES_WORKER_CPUS:-1.0}
+    mem_limit: ${FACES_WORKER_MEM_LIMIT:-2g}
+    memswap_limit: ${FACES_WORKER_MEM_LIMIT:-2g}
+    deploy:
+      replicas: ${FACES_WORKER_REPLICAS:-1}
 
   # The dispatcher of execution engines (spec 0003), OPTIONAL: only needed once a
   # feature has a route (scripts/engines.py routes set ...). Without routes nothing
@@ -445,6 +490,7 @@ services:
       - CELERY_RESULT_BACKEND=${CELERY_RESULT_BACKEND:-redis://${REDIS_HOST:-redis}:6379/1}
       - CELERY_TASK_DEFAULT_QUEUE=ingestify
       - VISION_QUEUE=${VISION_QUEUE:-ingestify-vision}
+      - FACES_QUEUE=${FACES_QUEUE:-ingestify-faces}
       - CELERY_WORKER_NAME=ingestify-remote
       # Same IAM flag as the api: shared.access.policy runs here too (spec 0018 CA15)
       - IAM_MODE=${IAM_MODE:-off}
@@ -519,6 +565,7 @@ services:
       - CELERY_RESULT_BACKEND=${CELERY_RESULT_BACKEND:-redis://${REDIS_HOST:-redis}:6379/1}
       - CELERY_TASK_DEFAULT_QUEUE=ingestify
       - VISION_QUEUE=${VISION_QUEUE:-ingestify-vision}
+      - FACES_QUEUE=${FACES_QUEUE:-ingestify-faces}
       - CELERY_WORKER_NAME=ingestify-beat
       # Same IAM flag as the api: shared.access.policy runs here too (spec 0018 CA15)
       - IAM_MODE=${IAM_MODE:-off}

@@ -448,7 +448,7 @@ is enabled in production by this slice.
   transcription. Nothing changed here.
 - **`/images/analyze`, `mode=full`, faces (decision 1).** These are unchanged
   and local: `place_now` never places a remote engine. Faces never use the
-  vision route. The separate local faces queue is not built yet.
+  vision route. The separate local faces queue is built in F7 (below).
 - **Whisper deploys.** Adding a vision binding to an account does not change
   its transcription fingerprint, so the runbook's `set-capacity modal_N vision`
   step leaves transcription deployed. A test covers this.
@@ -462,3 +462,41 @@ is enabled in production by this slice.
   - the result comes back with `wait=false` (`GET /jobs/{id}/result`) and
     with `wait=true` (the request's own poll);
   - a non-admin's items never overflow.
+
+## F7: standalone faces on its own local queue
+
+Decision 1 applied: standalone faces (`POST /images/faces`, profile
+`image-faces-v1`) stays local and no longer competes with Florence-2.
+
+- **Queue and worker.** The new setting `FACES_QUEUE` (default
+  `ingestify-faces`) is served by the new compose service `worker-faces`:
+  - `--concurrency=1` and `DEVICE=cpu`, with no Florence preload and no GPU
+    reservation;
+  - per-replica caps `FACES_WORKER_CPUS` (1.0) and `FACES_WORKER_MEM_LIMIT`
+    (2g, equal to `memswap_limit`), the same style as worker-vision's caps on
+    slave01;
+  - `FACES_WORKER_REPLICAS` (1);
+  - built with the default CPU dependency set (`requirements-vision.txt`),
+    the only set that includes `requirements-faces.txt`.
+
+  `image_full_tasks.dispatch()` sends an `image-faces-v1` run to that queue.
+  `mode=full` (v1 and v2) stays on the vision queue, because v2 runs Florence
+  and its facial stages in one task.
+- **No engine, no remote.** A faces run never calls `place_now`, so it never
+  holds the local vision engine slot that describe/OCR use, and a vision route
+  with Modal steps cannot place it. This is a deviation from "Full never
+  bypasses accounting on a configured route": faces costs nothing and runs on
+  no engine, so it has no reservation to account. `FACES_QUEUE` maps to no
+  feature (`feature_for_queue`), so worker-faces is never counted as vision
+  capacity. The backlog payload, the local task allowlist and the
+  `ingestify-vision` protocol all refuse any face operation.
+- **Readiness.** worker-faces publishes its own heartbeat
+  (`faces:worker:heartbeat`, same TTL as the vision one). Standalone faces
+  readiness (`GET /images/faces/capabilities`, the 503 `FACE_UNAVAILABLE`) reads
+  it. `image-full-v2` keeps reading worker-vision's heartbeat. When no faces
+  worker is running, the API answers 503 instead of queueing a job nobody
+  consumes.
+- **Rollback.** Set `FACES_QUEUE=ingestify-vision` on the api and the workers.
+  Readiness then reads the vision heartbeat again. After that, stop
+  `worker-faces`.
+- **Tests.** `tests/test_faces_queue.py`.

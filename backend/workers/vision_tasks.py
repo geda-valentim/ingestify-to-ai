@@ -641,6 +641,68 @@ def _start_vision_heartbeat(**kwargs):
     threading.Thread(target=start, name="vision-heartbeat-init", daemon=True).start()
 
 
+# ---------------------------------------------------------------------------
+# Faces worker: its own queue and its own heartbeat (vision-remote F7)
+# ---------------------------------------------------------------------------
+
+def consumes_faces_queue() -> bool:
+    """Does THIS process serve ``settings.faces_queue``? Same source as the vision check."""
+    try:
+        consume_from = celery_app.amqp.queues.consume_from or {}
+        return settings.faces_queue in set(consume_from)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("faces: could not read the consumed queues: %s", exc)
+        return False
+
+
+def publish_faces_heartbeat() -> bool:
+    """Write this worker's facial capabilities under the faces key, with the vision TTL.
+
+    Standalone face analysis (``image-faces-v1``) runs only on the faces queue, so its
+    readiness must describe the process that serves that queue: the vision heartbeat
+    describes worker-vision, whose image may lack the facial runtimes.
+    """
+    try:
+        from shared.redis_client import get_redis_client
+        from workers.vision.faces import capabilities as facial_capabilities
+
+        payload = {"faces": facial_capabilities(), "queue": settings.faces_queue,
+                   "published_at": time.time()}
+        return get_redis_client().set_faces_heartbeat(payload, HEARTBEAT_TTL_SECONDS)
+    except Exception as exc:
+        logger.warning("faces: could not publish the capabilities heartbeat: %s", exc)
+        return False
+
+
+def start_faces_heartbeat(interval: float = HEARTBEAT_INTERVAL_SECONDS):
+    """Publish once, then keep publishing on a daemon thread (None off the faces queue)."""
+    if not consumes_faces_queue():
+        return None
+    publish_faces_heartbeat()
+    stop_event = threading.Event()
+
+    def loop():
+        while not stop_event.wait(interval):
+            publish_faces_heartbeat()
+
+    thread = threading.Thread(target=loop, name="faces-heartbeat", daemon=True)
+    thread.start()
+    return thread, stop_event
+
+
+@worker_process_init.connect
+def _start_faces_heartbeat(**kwargs):
+    """Start the faces heartbeat off the init signal, like the vision one; never aborts startup."""
+    if not consumes_faces_queue():
+        return
+    def start():
+        try:
+            start_faces_heartbeat()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("faces: could not start the capabilities heartbeat: %s", exc)
+    threading.Thread(target=start, name="faces-heartbeat-init", daemon=True).start()
+
+
 @worker_process_init.connect
 def _preload_vision_model(**kwargs):
     """Load the weights at worker start when VISION_PRELOAD_MODEL is on.

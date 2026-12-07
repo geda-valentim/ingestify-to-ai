@@ -58,6 +58,16 @@ services:
     deploy:
       replicas: 1
 
+  worker-faces:
+    # Same reasons as worker-vision: production credential checks, and the ./tmp
+    # handoff mount re-declared. One CPU process per replica; scale with replicas.
+    volumes:
+      - ./tmp:/tmp/ingestify
+    environment:
+      - ENVIRONMENT=production
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped
+
   beat:
     # Celery Beat inherits ENVIRONMENT=development from the base file otherwise,
     # which would bypass the production-only credential checks in shared/config.py

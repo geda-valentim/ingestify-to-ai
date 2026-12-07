@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 # republishes at a third of this; the reader rejects anything older than it.
 VISION_HEARTBEAT_KEY = "vision:worker:heartbeat"
 VISION_HEARTBEAT_TTL_SECONDS = 45
+# The faces worker (FACES_QUEUE) states its own readiness under its own key with the
+# same lifetime: on the vision key it would overwrite the Florence fields.
+FACES_HEARTBEAT_KEY = "faces:worker:heartbeat"
 
 
 class RedisClient:
@@ -446,13 +449,22 @@ class RedisClient:
         Returns:
             True if written.
         """
+        return self._set_heartbeat(VISION_HEARTBEAT_KEY, payload, ttl_seconds)
+
+    def set_faces_heartbeat(self, payload: Dict[str, Any], ttl_seconds: int) -> bool:
+        """Publish what the calling faces worker can do; same contract as the vision one"""
+        return self._set_heartbeat(FACES_HEARTBEAT_KEY, payload, ttl_seconds)
+
+    def get_faces_heartbeat(self) -> Optional[Dict[str, Any]]:
+        """The most recent faces worker heartbeat, or None (same contract as the vision one)"""
+        return self._get_heartbeat(FACES_HEARTBEAT_KEY)
+
+    def _set_heartbeat(self, key: str, payload: Dict[str, Any], ttl_seconds: int) -> bool:
         try:
-            self.client.set(
-                VISION_HEARTBEAT_KEY, json.dumps(payload), ex=int(ttl_seconds)
-            )
+            self.client.set(key, json.dumps(payload), ex=int(ttl_seconds))
             return True
         except Exception as e:
-            logger.warning("Failed to publish the vision worker heartbeat: %s", e)
+            logger.warning("Failed to publish the worker heartbeat %s: %s", key, e)
             return False
 
     def get_vision_heartbeat(self) -> Optional[Dict[str, Any]]:
@@ -466,10 +478,13 @@ class RedisClient:
         Returns:
             The decoded report, or None.
         """
+        return self._get_heartbeat(VISION_HEARTBEAT_KEY)
+
+    def _get_heartbeat(self, key: str) -> Optional[Dict[str, Any]]:
         try:
-            raw = self.client.get(VISION_HEARTBEAT_KEY)
+            raw = self.client.get(key)
         except Exception as e:
-            logger.warning("Failed to read the vision worker heartbeat: %s", e)
+            logger.warning("Failed to read the worker heartbeat %s: %s", key, e)
             return None
 
         if not raw:
@@ -478,7 +493,7 @@ class RedisClient:
         try:
             payload = json.loads(raw)
         except (ValueError, TypeError) as e:
-            logger.warning("Vision worker heartbeat is not decodable JSON: %s", e)
+            logger.warning("Worker heartbeat %s is not decodable JSON: %s", key, e)
             return None
 
         return payload if isinstance(payload, dict) else None

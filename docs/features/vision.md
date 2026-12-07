@@ -35,7 +35,13 @@ Depois:
    `python scripts/download_face_models.py --destination /models/faces` num ambiente
    com as dependências do backend. O instalador verifica todos os SHA-256.
 3. Configure `FACE_MODEL_CACHE_DIR=/models/faces` e `FACE_ANALYSIS_ENABLED=true`
-   na API e nos workers que atendem a fila de visão; reinicie-os e confira capabilities.
+   na API, no `worker-vision` e no `worker-faces`. Reinicie-os e confira capabilities.
+4. Faces avulsas (`image-faces-v1`) rodam no `worker-faces` (fila `FACES_QUEUE`,
+   padrão `ingestify-faces`). É CPU, concorrência 1, com tetos `FACES_WORKER_CPUS`,
+   `FACES_WORKER_MEM_LIMIT` e `FACES_WORKER_REPLICAS`. Elas nunca usam motor remoto
+   nem slot do motor de visão. `GET /images/faces/capabilities` lê o heartbeat desse
+   worker: sem ele a resposta é 503 `FACE_UNAVAILABLE`. O Full `image-full-v2`
+   continua no `worker-vision`.
 
 Os pesos não são baixados durante uma requisição. O manifesto
 [`face_models.json`](../../backend/shared/face_models.json) registra origem,

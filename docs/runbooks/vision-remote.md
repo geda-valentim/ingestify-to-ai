@@ -6,6 +6,10 @@ vai para o Modal quando a fila local de visão está cheia. `/images/analyze`, o
 faces **nunca** saem do servidor. Faces carregam dado biométrico (LGPD) e não passam pela rota de
 visão.
 
+As faces avulsas (`POST /images/faces`) rodam num worker próprio, `worker-faces` (fila
+`ingestify-faces`, CPU). Elas não ocupam o slot do Florence-2 nem o slot do motor de visão, e
+nenhuma rota as coloca no Modal.
+
 Nada disto está ligado em produção. Sem rota de `vision`, as requisições seguem direto para a fila
 `ingestify-vision`, como sempre. Cada passo abaixo é uma decisão do operador.
 
@@ -56,6 +60,11 @@ quatro contas, a soma é 8, e o limite com `REMOTE_WORKER_CONCURRENCY=16` é 14.
    mesmos do `worker-vision`).
 2. As quatro contas ativas e saudáveis, com orçamento (`engines.py list`).
 3. `worker-dispatch` e `worker-remote` rodando (`docker compose ps`).
+4. `worker-faces` construído e rodando, se `FACE_ANALYSIS_ENABLED=true`. Ele é independente da rota.
+   Antes de subir o serviço, combine os tetos com quem administra o host (`FACES_WORKER_CPUS`,
+   padrão 1.0, e `FACES_WORKER_MEM_LIMIT`, padrão 2g). Sem ele, `/images/faces` responde 503
+   `FACE_UNAVAILABLE`. Para voltar ao comportamento anterior, defina
+   `FACES_QUEUE=ingestify-vision` na api e nos workers.
 
 Nos comandos abaixo:
 

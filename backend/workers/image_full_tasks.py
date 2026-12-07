@@ -282,6 +282,12 @@ def run_full_image_task(self, job_id, usage_id=None):
             discard_object(storage, preview_path)
 
 
+def full_queue(faces_only):
+    """The local queue of a run: standalone faces on the faces worker, Florence work on vision"""
+    settings = get_settings()
+    return settings.faces_queue if faces_only else settings.vision_queue
+
+
 def dispatch(job_id):
     with SessionLocal() as db:
         job, run = locked(db, job_id)
@@ -290,7 +296,11 @@ def dispatch(job_id):
             return
         from shared.engines import dispatch as engine_dispatch, routing
         from shared.models import User
-        route = routing.get_route('vision')
+        # Standalone faces (image-faces-v1) never takes a vision engine slot: it runs on
+        # its own local queue (FACES_QUEUE), so it must neither hold a Florence slot nor
+        # be placed by a route that has remote steps (biometric data, LGPD).
+        faces_only = facial.profile(run.options) == 'image-faces-v1'
+        route = None if faces_only else routing.get_route('vision')
         if route and route.active:
             usage = db.get(EngineUsage, run.usage_id) if run.usage_id else None
             if usage and usage.status == 'running':
@@ -317,7 +327,8 @@ def dispatch(job_id):
         run.task_id = str(uuid4())
         task_id, usage_id = run.task_id, run.usage_id
         db.commit()
-    send = lambda: run_full_image_task.apply_async(kwargs={'job_id': job_id, 'usage_id': usage_id}, task_id=task_id, queue=get_settings().vision_queue)
+    queue = full_queue(faces_only)
+    send = lambda: run_full_image_task.apply_async(kwargs={'job_id': job_id, 'usage_id': usage_id}, task_id=task_id, queue=queue)
     if usage_id:
         engine_dispatch.publish_sync(SessionLocal, usage_id, send)
     else:

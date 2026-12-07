@@ -159,7 +159,7 @@ def test_json_upload_parity_replay_and_unknown_fields(memory, monkeypatch):
     factory, storage, user = memory
     monkeypatch.setattr(image_full_routes, 'get_minio_client', lambda: storage)
     monkeypatch.setattr(image_full_tasks, 'dispatch', lambda *args: None)
-    monkeypatch.setattr(face_routes, 'require_faces', lambda mode: {'models': []})
+    monkeypatch.setattr(face_routes, 'require_faces', lambda mode, lane='faces': {'models': []})
     app = FastAPI(); app.include_router(face_routes.router); app.include_router(image_routes.router)
     def db_dependency():
         with factory() as db: yield db
@@ -186,7 +186,7 @@ def test_json_upload_parity_replay_and_unknown_fields(memory, monkeypatch):
 
 def test_required_stages_are_checked_without_silent_fallback(monkeypatch):
     from api import face_routes
-    monkeypatch.setattr(face_routes, 'face_capabilities', lambda: {'enabled': True, 'stages': {'face_detection': {'ready': True}}, 'models': []})
+    monkeypatch.setattr(face_routes, 'face_capabilities', lambda lane='faces': {'enabled': True, 'stages': {'face_detection': {'ready': True}}, 'models': []})
     assert face_routes.require_faces('detection')['enabled']
     with pytest.raises(Exception) as failed:
         face_routes.require_faces('expressions')

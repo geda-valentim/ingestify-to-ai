@@ -418,7 +418,15 @@ def _read_capabilities_heartbeat() -> Optional[Dict[str, Any]]:
     Devolve `None` para "nenhum worker de visão" — sem distinguir "nunca
     existiu" de "morreu": nenhum dos dois é evidência de que a visão funciona.
     """
-    payload = get_redis_client().get_vision_heartbeat()
+    return _fresh(get_redis_client().get_vision_heartbeat())
+
+
+def _read_faces_heartbeat() -> Optional[Dict[str, Any]]:
+    """The latest faces worker (FACES_QUEUE) heartbeat, under the same age rule."""
+    return _fresh(get_redis_client().get_faces_heartbeat())
+
+
+def _fresh(payload) -> Optional[Dict[str, Any]]:
     if not isinstance(payload, dict):
         return None
 

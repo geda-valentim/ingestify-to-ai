@@ -15,11 +15,20 @@ from api.image_routes import _error, markdown_responses
 router = APIRouter(prefix='/images/faces', tags=['Vision'])
 
 
-def face_capabilities():
-    from api.image_routes import _read_capabilities_heartbeat
+def face_capabilities(lane='faces'):
+    """Facial readiness of the worker that runs the job.
+
+    Standalone faces (lane ``faces``) runs on the faces worker (FACES_QUEUE) and reads
+    its heartbeat; Full ``image-full-v2`` runs its facial stages inside worker-vision
+    (lane ``vision``) and reads the vision heartbeat. A queue shared by both workers
+    (FACES_QUEUE equal to VISION_QUEUE, the rollback) keeps reading the vision one.
+    """
+    from api.image_routes import _read_capabilities_heartbeat, _read_faces_heartbeat
     settings = get_settings()
+    shared_queue = settings.faces_queue == settings.vision_queue
     try:
-        heartbeat = _read_capabilities_heartbeat() or {}
+        heartbeat = (_read_faces_heartbeat() if lane == 'faces' and not shared_queue
+                     else _read_capabilities_heartbeat()) or {}
     except Exception:
         heartbeat = {}
     native = heartbeat.get('faces', {}) if settings.face_analysis_enabled else {}
@@ -33,8 +42,8 @@ def face_capabilities():
             'max_image_pixels': settings.vision_max_image_pixels}
 
 
-def require_faces(mode):
-    capabilities = face_capabilities()
+def require_faces(mode, lane='faces'):
+    capabilities = face_capabilities(lane)
     tasks = ['face_detection'] + (['face_movements', 'face_expression_classification'] if mode == 'expressions' else [])
     if not capabilities['enabled'] or not all(capabilities['stages'].get(task, {}).get('ready') for task in tasks):
         raise HTTPException(503, {'error_code': 'FACE_UNAVAILABLE', 'message': render('FACE_UNAVAILABLE'),
