@@ -69,6 +69,8 @@ def world(db, people):
     _job(db, "r-old-local", root, 3)
     _usage(db, holder="bbb222:66", job_id="r-old-local")  # older local row: host from the holder
     _job(db, "r-direct", root, 4)  # today's direct path: no attempt
+    # a reservation nobody claimed, newer than r-local's real attempt: it never ran there
+    _usage(db, "eng-m1", status="released", holder=None, job_id="r-local", ago=timedelta(minutes=1))
     _job(db, "a-modal", people.alice, 5)
     _usage(db, "eng-m1", container_id="ta-9", job_id="a-modal")
     return db
@@ -84,6 +86,7 @@ def test_the_filter_matches_by_engine(world, people, client):
     # alice's modal_1 job stays hers: the list is never widened
     assert ids(call(client, "GET", "/jobs?engine=modal_1", people.root)) == ["r-modal"]
     assert ids(call(client, "GET", "/jobs?engine=modal_4", people.root)) == []
+    assert "r-local" not in ids(call(client, "GET", "/jobs?engine=modal_1", people.root))  # released only
 
 
 def test_the_filter_matches_by_worker_label(world, people, client):
@@ -115,6 +118,7 @@ def test_admins_get_where_each_job_last_ran(world, people, client):
     assert (last["engine"], last["adapter_type"], last["worker"]) == ("local", "local", "ingestify-audio@aaa111")
     assert jobs["r-old-local"]["ran_on"]["worker"] == "bbb222"
     assert jobs["r-direct"]["ran_on"] is None
+    assert jobs["r-local"]["ran_on"]["engine"] == "local"  # the newer released reservation never ran
 
 
 @pytest.mark.parametrize("who", ["alice", "aud_off"])
@@ -236,3 +240,21 @@ def test_workers_route_needs_routing_read(db, people, client):
     assert local["workers"][0]["worker"] == "w@1"
     assert call(client, "GET", "/admin/engines/workers", people.alice).status_code == 403
     assert call(client, "GET", "/admin/engines/workers?period=1y", people.op).status_code == 422
+
+
+def test_enforce_reads_the_bindings_once_per_list(db, people, client, settings, monkeypatch):
+    """The cost of the permission check for a plain user: one bindings read under enforce, none in off."""
+    def count(mode):
+        monkeypatch.setattr(settings, "iam_mode", mode)
+        statements = []
+        listener = lambda *a, **k: statements.append(a[2])  # noqa: E731
+        event.listen(db.get_bind(), "before_cursor_execute", listener)
+        try:
+            assert call(client, "GET", "/jobs", people.alice).status_code == 200
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", listener)
+        return [s for s in statements if not s.lstrip().startswith("SELECT users.")]
+
+    off, enforce = count("off"), count("enforce")
+    extra = [s for s in enforce if s not in off]
+    assert len(enforce) == len(off) + 1 and len(extra) == 1 and "iam_bindings" in extra[0]

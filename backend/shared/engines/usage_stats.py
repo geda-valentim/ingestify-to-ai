@@ -233,10 +233,12 @@ def ran_on_filter(job_id_column, *, engine: Optional[str] = None, worker: Option
     worker label (the label of _worker_key, so older local rows match by host). Both
     conditions hold on the same attempt. Correlated on `job_id_column` (Job.id): a
     job's pages carry the parent job_id, so their attempts count; ix_usage_job.
+    A released reservation (nobody claimed it: it never ran) does not count.
     """
     attempt = (select(EngineUsage.id)
                .join(Engine, Engine.id == EngineUsage.engine_id)
-               .where(EngineUsage.job_id == job_id_column, EngineUsage.kind == "job"))
+               .where(EngineUsage.job_id == job_id_column, EngineUsage.kind == "job",
+                      EngineUsage.status != "released"))
     if engine:
         attempt = attempt.where(Engine.slug == engine)
     if worker:
@@ -247,13 +249,14 @@ def ran_on_filter(job_id_column, *, engine: Optional[str] = None, worker: Option
 def last_attempts(db: Session, job_ids: List[str]) -> Dict[str, Dict[str, Any]]:
     """
     Where each job last ran: engine and worker of its newest attempt (kind=job, highest
-    usage id), pages included. One query for the whole list; jobs without an attempt
-    (today's direct path, or not started) are absent.
+    usage id; released reservations, which never ran, skipped), pages included. One
+    query for the whole list; jobs without an attempt (today's direct path, or not
+    started) are absent.
     """
     if not job_ids:
         return {}
     newest = (db.query(func.max(EngineUsage.id).label("id"))
-              .filter(EngineUsage.job_id.in_(job_ids), EngineUsage.kind == "job")
+              .filter(EngineUsage.job_id.in_(job_ids), EngineUsage.kind == "job", EngineUsage.status != "released")
               .group_by(EngineUsage.job_id).subquery("newest"))
     rows = (db.query(EngineUsage.job_id, Engine.slug, Engine.adapter_type, _worker_key(), EngineUsage.created_at)
             .select_from(EngineUsage).join(newest, newest.c.id == EngineUsage.id)
@@ -270,6 +273,7 @@ def workers(db: Session, *, period: str = "7d", feature: Optional[str] = None,
     period, with counts: the options of the job list's worker filter. Three queries.
     Counts are platform-wide (every user's jobs). At most MAX_WORKERS workers, the
     busiest; attempts without a worker label are counted on the engine only.
+    Released reservations (never ran) are left out, as ran_on_filter does.
     """
     if period not in PERIODS:
         raise ValueError(f"period must be one of {', '.join(PERIODS)}")
@@ -281,7 +285,8 @@ def workers(db: Session, *, period: str = "7d", feature: Optional[str] = None,
                          EngineUsage.id.label("id"), EngineUsage.job_id.label("job_id"),
                          EngineUsage.created_at.label("created_at"))
                 .select_from(EngineUsage).join(Engine, Engine.id == EngineUsage.engine_id)
-                .filter(EngineUsage.created_at >= since, EngineUsage.kind == "job"))
+                .filter(EngineUsage.created_at >= since, EngineUsage.kind == "job",
+                        EngineUsage.status != "released"))
     if feature:
         attempts = attempts.filter(EngineUsage.feature == feature)
     a = attempts.subquery("attempts")
