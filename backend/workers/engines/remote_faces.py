@@ -18,10 +18,12 @@ exactly as with the local worker-faces (workers/image_full_tasks.py):
                 ends the run with the local reason code before any spawn
     request     ONE call per image: the preview's PNG, the run's face options and the
                 model list it recorded; the deadline is the reservation, never past
-                the run's own deadline_at. A run whose deadline leaves no room for a
-                cold start is never spawned: refused at the claim (local step only),
-                or requeued uncounted when the slot wait used the room up. The PNG
-                and the slot go as soon as the call is spawned
+                the run's own deadline_at, taken inside the upload slot right before
+                the spawn (spawn_budget: a run that ended while the attempt waited is
+                never spawned). A run whose deadline leaves no room for a cold start
+                is never spawned: refused at the claim (local step only), or requeued
+                uncounted when the slot waits used the room up. The PNG and the slot
+                go as soon as the call is spawned
     finish      the local step loop (drive_steps) replays the container's answers
                 (RemoteFacePipeline: each step's output, or its reason code, with the
                 container's duration), then the run's report as the local task writes it
@@ -275,6 +277,21 @@ def prepare(run: FaceRun) -> None:
 def deadline_seconds(run: FaceRun, budget_seconds: float, now: Optional[datetime] = None) -> float:
     """The reservation, never past the run's own deadline"""
     return max(min(float(budget_seconds), time_left(run.deadline_at, now)), 1.0)
+
+
+def spawn_budget(run: FaceRun, budget_seconds: float, config: Optional[dict],
+                 now: Optional[datetime] = None) -> float:
+    """
+    Inside the upload slot, right before the spawn: a run that ended or was lost while the
+    attempt waited ends here (RunClosed or GaveWay, nothing spawned, nothing charged); a
+    run without room left for a cold start requeues the item (check_room). Else the call's
+    budget against run.deadline_at now, so the slot wait never extends it
+    """
+    if not run.control.check(True):
+        _end_run(run, run.control.reason or "lost_lease")  # raises RunClosed or GaveWay
+    now = now or datetime.utcnow()
+    check_room(run, config, now)
+    return deadline_seconds(run, budget_seconds, now)
 
 
 def media(run: FaceRun):

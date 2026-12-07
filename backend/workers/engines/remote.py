@@ -232,6 +232,13 @@ class RemoteFeature:
     def before_spawn(self, a: Attempt) -> None:
         """A fresh spawn is about to go out"""
 
+    def spawn_budget(self, a: Attempt) -> float:
+        """
+        The call's deadline, taken inside the upload slot right before the spawn (the slot
+        wait never extends it); raising here ends the attempt with nothing spawned
+        """
+        return self.deadline_seconds(a)
+
     def after_spawn(self, a: Attempt) -> None:
         """The call exists (spawned, or found and resumed): what was held only for the spawn can go"""
 
@@ -448,8 +455,13 @@ class FacesRemote(RemoteFeature):
         return remote_faces.deadline_seconds(a.faces, a.budget_seconds())
 
     def before_spawn(self, a: Attempt) -> None:
-        # The slot wait and the prepare may have used the run's room for a cold start up
+        # The prepare slot wait and the prepare may have used the run's room for a cold start up
         remote_faces.check_room(a.faces, a.engine.config)
+
+    def spawn_budget(self, a: Attempt) -> float:
+        # Again inside the upload slot: the run may have ended (cancel, deadline, lease) and
+        # its room gone while the attempt waited; the call never outlives run.deadline_at
+        return remote_faces.spawn_budget(a.faces, a.budget_seconds(), a.engine.config)
 
     def after_spawn(self, a: Attempt) -> None:
         remote_faces.release(a.faces)  # the PNG went with the spawn; a resumed call never needs it
@@ -808,6 +820,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
             result = adapter.execute(media=strategy.media(attempt, file_path), suffix=file_path.suffix.lower(),
                                      options=strategy.options(attempt), ctx=ctx,
                                      budget_seconds=strategy.deadline_seconds(attempt), spawn_guard=_upload_slot,
+                                     at_spawn=lambda: strategy.spawn_budget(attempt),
                                      **strategy.spawn_extra(attempt))
 
         actual = pricing.settle_usd(result.usage.reported_seconds, result.usage.measured_seconds, rate)

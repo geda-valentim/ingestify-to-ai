@@ -301,6 +301,106 @@ def test_room_used_up_while_waiting_requeues_uncounted_without_a_spawn(world, mo
     assert remote_faces._prepare_slots()._value == get_settings().remote_faces_max_prepared
 
 
+# --- the upload slot wait: the run is checked again inside the slot, right before the spawn -----------
+
+
+def saturated_upload_slot(monkeypatch, during_wait):
+    """The shared upload slots are all taken: `during_wait` is what happens before this attempt gets one"""
+    real = remote._upload_slot
+    free = real()._value
+
+    class Slot:
+        def __enter__(self):
+            during_wait()
+            return real().__enter__()
+
+        def __exit__(self, *exc):
+            return real().__exit__(*exc)
+
+    monkeypatch.setattr(remote, "_upload_slot", Slot)
+    return lambda: real()._value == free
+
+
+def waited(monkeypatch, world, seconds):
+    """The slot wait took `seconds`: the wall clock (the run's deadline) and the adapter's clock moved on"""
+    def wait():
+        later = datetime.utcnow() + timedelta(seconds=seconds)
+
+        class Later(datetime):
+            @classmethod
+            def utcnow(cls):
+                return later
+
+        monkeypatch.setattr(remote_faces, "datetime", Later)
+        world.clock.now += seconds
+    return wait
+
+
+def test_a_run_cancelled_while_waiting_for_the_upload_slot_is_never_spawned(world, monkeypatch):
+    item, job_id, usage_id = place_remote(world)
+
+    def cancel():
+        with world.Session() as db:
+            db.get(Run, job_id).cancel_requested = True
+            db.commit()
+
+    slot_free = saturated_upload_slot(monkeypatch, cancel)
+    assert run(world, usage_id) == "closed:CANCELLED"
+    assert world.fake.account(TOKEN_ID).spawned == []  # the image never left, no remote charge
+    usage = world.usage(usage_id)
+    assert (usage.outcome, usage.actual_usd, usage.counts_toward_attempts) == ("cancelled", 0, False)
+    assert usage.provider_call_id is None and usage.spawned_at is None
+    assert world.item(item).state == "done"
+    assert run_of(world, job_id)[0].status == "cancelled"
+    assert slot_free() and remote_faces._prepare_slots()._value == get_settings().remote_faces_max_prepared
+
+
+def test_a_run_lost_while_waiting_for_the_upload_slot_is_never_spawned(world, monkeypatch):
+    item, job_id, usage_id = place_remote(world)
+
+    def taken():
+        with world.Session() as db:  # the run's reconcile fenced this holder out
+            r = db.get(Run, job_id)
+            r.holder, r.fence = "someone-else", r.fence + 1
+            db.commit()
+
+    slot_free = saturated_upload_slot(monkeypatch, taken)
+    assert run(world, usage_id) == "superseded"
+    assert world.fake.account(TOKEN_ID).spawned == []
+    usage = world.usage(usage_id)
+    assert (usage.actual_usd, usage.counts_toward_attempts, usage.provider_call_id) == (0, False, None)
+    assert slot_free()
+
+
+def test_the_upload_slot_wait_never_extends_the_call_past_the_runs_deadline(world, monkeypatch):
+    room = remote_faces.room_needed({}) + remote_faces.DEADLINE_MARGIN_SECONDS
+    seconds = room + 40
+    item, job_id, usage_id = place_remote(world, deadline_at=datetime.utcnow() + timedelta(seconds=seconds))
+    slot_free = saturated_upload_slot(monkeypatch, waited(monkeypatch, world, 30))
+    assert run(world, usage_id) == "succeeded"
+    usage = world.usage(usage_id)
+    window = (usage.deadline_at - usage.spawned_at).total_seconds()
+    # What was left of the run's deadline after the 30 s wait, not what was left before it
+    assert window <= seconds - 30 - remote_faces.DEADLINE_MARGIN_SECONDS + 1
+    request = world.fake.account(TOKEN_ID).spawned[0]
+    assert (datetime.utcfromtimestamp(request["deadline_unix"]) - usage.spawned_at).total_seconds() <= window
+    assert slot_free()
+
+
+def test_room_used_up_while_waiting_for_the_upload_slot_requeues_without_a_spawn(world, monkeypatch):
+    room = remote_faces.room_needed({}) + remote_faces.DEADLINE_MARGIN_SECONDS
+    item, job_id, usage_id = place_remote(world, deadline_at=datetime.utcnow() + timedelta(seconds=room + 20))
+    slot_free = saturated_upload_slot(monkeypatch, waited(monkeypatch, world, 30))
+    assert run(world, usage_id) == "failed:TRANSIENT"
+    assert world.fake.account(TOKEN_ID).spawned == []
+    usage = world.usage(usage_id)
+    assert usage.actual_usd == 0 and usage.counts_toward_attempts is False
+    assert faces_health(world) == (0, None)
+    assert world.item(item).state == "waiting"
+    assert run_of(world, job_id)[0].holder is None
+    assert slot_free()
+
+
 # --- the run ends with another report: the item is done, never requeued ------------------------------
 
 

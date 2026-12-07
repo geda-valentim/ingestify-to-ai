@@ -232,6 +232,59 @@ def test_execute_records_the_call_before_waiting_and_measures_usage():
     assert account.spawned[0]["deadline_unix"] == 1_300.0
 
 
+def test_at_spawn_sets_the_budget_inside_the_spawn_guard_after_its_wait():
+    clock = Clock(start=1_000.0)
+    a, fake = adapter(clock=clock)
+    account = fake.account(TOKEN_ID)
+    account.clock = clock
+    account.behaviour = lambda request: (0, response_for(request, started=1_031.0, cold=0.0, exec_seconds=1.0))
+    order = []
+
+    class Guard:  # the upload slots are taken: 30 s pass before this attempt gets one
+        def __enter__(self):
+            clock.now += 30
+            order.append("slot")
+
+        def __exit__(self, *exc):
+            order.append("free")
+
+    def at_spawn():
+        order.append("at_spawn")
+        return 50.0  # what is left of the caller's own deadline now
+
+    ctx, calls = context()
+    a.execute(media=b"audio", suffix=".mp3", options={}, ctx=ctx, budget_seconds=300, spawn_guard=Guard,
+              at_spawn=at_spawn)
+    assert order == ["slot", "at_spawn", "free"]
+    assert account.spawned[0]["deadline_unix"] == 1_080.0  # spawn (after the wait) + 50, never + 300
+    assert calls["recorded"][0][2] == datetime.utcfromtimestamp(1_080.0)
+
+
+def test_what_at_spawn_raises_passes_through_and_nothing_is_spawned():
+    a, fake = adapter()
+
+    class Ended(Exception):
+        pass
+
+    freed = []
+
+    class Guard:
+        def __enter__(self):
+            pass
+
+        def __exit__(self, *exc):
+            freed.append(exc[0])
+
+    def at_spawn():
+        raise Ended("the run ended while waiting")
+
+    ctx, calls = context()
+    with pytest.raises(Ended):
+        a.execute(media=lambda: pytest.fail("media loaded"), suffix=".mp3", options={}, ctx=ctx,
+                  budget_seconds=300, spawn_guard=Guard, at_spawn=at_spawn)
+    assert fake.account(TOKEN_ID).spawned == [] and calls["recorded"] == [] and freed == [Ended]
+
+
 def test_a_call_that_never_returns_is_cancelled_at_its_deadline():
     clock = Clock(start=1_000.0)
     a, fake = adapter(clock=clock)
