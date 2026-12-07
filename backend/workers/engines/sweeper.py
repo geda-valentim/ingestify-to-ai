@@ -221,12 +221,17 @@ def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: 
         limit = route.wait_limit_seconds
         expired = _waiting_before(db, route.feature, now - timedelta(seconds=limit))
         since = _waiting_since(db, expired) if expired else {}
-        for d in expired:
-            waited = (now - since[d.id]).total_seconds()
+        # The versions read with `since`: each commit below expires the rows, so a later
+        # `d.version` would be the refreshed one of an item requeued in between (its wait
+        # restarted) and the failure would pass against it. The selected version fails the CAS.
+        selected = [(d, d.id, d.version) for d in expired]
+        for d, dispatch_id, version in selected:
+            waited = (now - since[dispatch_id]).total_seconds()
             if waited < limit:
                 continue  # an attempt ended in between: waiting again
             message = error_catalog.describe(QUEUE_WAIT_EXCEEDED, limit=_duration(limit))[0]
-            change = ledger.fail_dispatch(db, d, QUEUE_WAIT_EXCEEDED, message, now, from_states=("probing", "waiting"))
+            change = ledger.fail_dispatch(db, d, QUEUE_WAIT_EXCEEDED, message, now,
+                                          from_states=("probing", "waiting"), version=version)
             db.commit()
             if change:
                 counts["wait_exceeded"] += 1

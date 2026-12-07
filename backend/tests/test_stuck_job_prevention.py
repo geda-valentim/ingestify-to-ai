@@ -316,6 +316,44 @@ def test_a_requeued_item_waits_from_the_end_of_its_last_attempt(world, no_alerts
     assert world.item(item).state == "waiting"
 
 
+def test_an_item_requeued_while_earlier_ones_fail_keeps_waiting(world, no_alerts, monkeypatch):
+    """
+    Codex P2 (PR #146): both items are selected past the limit; while the first one
+    fails, the second starts an attempt and is requeued (version bumped, wait restarted).
+    The commit after the first failure expires the selected rows, so the second one is
+    refreshed with its new version: the failure must use the version selected, not that one.
+    """
+    from shared.engines import ledger
+
+    world.set_route([LOCAL])
+    first = world.add_item(wait=8 * 3600)
+    second = world.add_item(wait=7 * 3600)
+    real_fail = ledger.fail_dispatch
+    raced = []
+
+    def fail_while_second_is_requeued(db, d, *args, **kwargs):
+        if not raced:
+            raced.append(d.id)
+            with world.Session() as other:  # the attempt: placed, ran, failed, requeued
+                row = other.get(JobDispatch, second)
+                other.add(EngineUsage(kind="job", engine_id=LOCAL, feature="transcription", subject_type="job",
+                                      subject_id=row.subject_id, attempt=1, job_id=row.job_id,
+                                      period_start=world.now.date(), status="settled", outcome="failed",
+                                      actual_usd=0, heartbeat_at=world.now,
+                                      created_at=world.now - timedelta(minutes=5), finished_at=world.now))
+                other.execute(update(JobDispatch).where(JobDispatch.id == second).values(
+                    version=JobDispatch.version + 2, placements=1, job_failures=1, priority=0))
+                other.commit()
+        return real_fail(db, d, *args, **kwargs)
+
+    monkeypatch.setattr(ledger, "fail_dispatch", fail_while_second_is_requeued)
+
+    assert _sweep(world)["wait_exceeded"] == 1
+    assert raced == [first]
+    assert world.item(first).error_code == "QUEUE_WAIT_EXCEEDED"
+    assert (world.item(second).state, world.item(second).error_code) == ("waiting", None)
+
+
 def test_reservations_released_unclaimed_never_reset_the_clock(world, no_alerts):
     # Placed, never claimed by a worker, released, placed again...: still waiting all along
     world.set_route([LOCAL])
