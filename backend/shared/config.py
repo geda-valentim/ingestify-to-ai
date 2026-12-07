@@ -419,7 +419,7 @@ class Settings(BaseSettings):
     remote_ctl_queue: str = "ingestify-remote-ctl"
     # Threads of worker-remote: each in-flight remote item holds one while it waits.
     # Sum of remote capacity in routes must stay <= this - 2 (control tasks)
-    remote_worker_concurrency: int = 16
+    remote_worker_concurrency: int = 24
     # Media sent at once (bytes go in the call: MinIO is not reachable from Modal)
     remote_max_concurrent_uploads: int = 4
     # True only in worker-remote: its embedded beat reconciles provider spend

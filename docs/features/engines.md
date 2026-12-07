@@ -310,7 +310,7 @@ desliga os bindings.
 Validação: motor sem binding para a feature, motor repetido, ou passo remoto com
 `remote_allowed_for=admins` sem passo local ⇒ 422; motor remoto não pronto (pausado, saúde ruim, sem
 orçamento, `needs_redeploy`), `worker-remote` sem heartbeat, ou capacidade remota acima de
-`REMOTE_WORKER_CONCURRENCY − 2` ⇒ 409. **`document_conversion` só aceita passos locais** (nenhum
+`REMOTE_WORKER_CONCURRENCY − 2` (padrão 24 − 2 = 22) ⇒ 409. **`document_conversion` só aceita passos locais** (nenhum
 adapter remoto roda Docling) ⇒ 422 com motor remoto. **`vision` aceita passos Modal** (app
 `ingestify-vision`), com três regras a mais (422): a rota precisa de passo local (o
 `/images/analyze` só roda local), um passo não mistura motor local e remoto, e um passo remoto

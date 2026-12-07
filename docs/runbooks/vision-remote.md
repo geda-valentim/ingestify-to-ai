@@ -50,7 +50,7 @@ Nada disto está ligado em produção. Sem rota de `vision`, as requisições se
 | Soma das capacidades remotas acima de `REMOTE_WORKER_CONCURRENCY − 2` | 409 |
 
 A capacidade remota soma **todas** as features das contas da rota. Com transcrição e visão em
-quatro contas, a soma é 8, e o limite com `REMOTE_WORKER_CONCURRENCY=16` é 14.
+quatro contas, a soma é 8, e o limite com `REMOTE_WORKER_CONCURRENCY=24` (o padrão) é 22.
 
 ## Pré-requisitos
 

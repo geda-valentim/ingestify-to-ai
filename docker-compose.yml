@@ -483,7 +483,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.remote
     profiles: ["engines"]
-    command: celery -A workers.celery_app worker --loglevel=info --pool=threads --concurrency=${REMOTE_WORKER_CONCURRENCY:-16} -Q ingestify-remote,ingestify-remote-ctl -n ingestify-remote@%h -B --schedule /tmp/celerybeat-remote
+    command: celery -A workers.celery_app worker --loglevel=info --pool=threads --concurrency=${REMOTE_WORKER_CONCURRENCY:-24} -Q ingestify-remote,ingestify-remote-ctl -n ingestify-remote@%h -B --schedule /tmp/celerybeat-remote
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_HOST=${REDIS_HOST:-redis}
@@ -525,7 +525,7 @@ services:
       - VISION_CAPTION_TASK=${VISION_CAPTION_TASK:-<MORE_DETAILED_CAPTION>}
       - MONITORING_ENABLED=false
       - ENGINES_REMOTE_BEAT=true
-      - REMOTE_WORKER_CONCURRENCY=${REMOTE_WORKER_CONCURRENCY:-16}
+      - REMOTE_WORKER_CONCURRENCY=${REMOTE_WORKER_CONCURRENCY:-24}
       - REMOTE_MAX_CONCURRENT_UPLOADS=${REMOTE_MAX_CONCURRENT_UPLOADS:-4}
       - ENGINE_SECRETS_PUBLIC_KEY=${ENGINE_SECRETS_PUBLIC_KEY:-}
       - ENGINE_ALERT_WEBHOOK_URL=${ENGINE_ALERT_WEBHOOK_URL:-}
@@ -544,7 +544,7 @@ services:
     # An attempt in flight holds its thread while it waits on the call; give it time
     # to record what it has (the next worker resumes the recorded call)
     stop_grace_period: 60s
-    mem_limit: ${REMOTE_WORKER_MEM_LIMIT:-3g}
+    mem_limit: ${REMOTE_WORKER_MEM_LIMIT:-4g}
     deploy:
       replicas: 1
     restart: unless-stopped
