@@ -622,6 +622,12 @@ class EngineFeatureState(Base):
     # Last time the dispatcher saw a live local worker of this feature; with none for
     # local_unhealthy_after_seconds the local binding is unhealthy (spec 0003, 4.6.7)
     workers_seen_at = Column(Micros)
+    # The feature's own health on a remote engine (shared.engines.feature_health): a
+    # feature other than transcription counts its failures and is blocked here, not
+    # on the engine row, so one app's trouble never takes the account off the other
+    consecutive_failures = Column(Integer, nullable=False, default=0)
+    unhealthy_until = Column(Micros)
+    unhealthy_reason = Column(String(1000))
     updated_at = Column(Micros, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 

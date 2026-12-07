@@ -235,6 +235,12 @@ def remote_problems(engine: Engine, feature: str, fingerprint_of=None, now: Opti
         problems.append("it is not active (POST /admin/engines/{id}/activate)")
     if engine.health in BAD_HEALTH and (engine.health_until is None or engine.health_until > now):
         problems.append(f"its health is {engine.health} ({engine.health_reason or 'no reason recorded'})")
+    from shared.engines import feature_health
+    from sqlalchemy.orm import object_session
+    db = object_session(engine)
+    blocked = feature_health.problem(db, engine.id, feature, now) if db is not None else None
+    if blocked:
+        problems.append(f"{feature} is unhealthy on it ({blocked})")
     if engine.limit_usd is None:
         problems.append("it has no budget (limit_usd)")
     binding = bindings(engine.config or {}).get(feature)

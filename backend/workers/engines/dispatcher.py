@@ -36,7 +36,7 @@ from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from shared.engines import budget, dispatch, ledger, pricing, routing, user_limits
+from shared.engines import budget, dispatch, feature_health, ledger, pricing, routing, user_limits
 from shared.engines.capacity import bindings, deploy_state
 from shared.engines.store import in_flight
 from shared.models import Engine, EngineFeatureState, EngineUsage, FeatureRoute, JobDispatch
@@ -86,6 +86,8 @@ class _Tick:
     alive: Callable[[str], Optional[int]]
     result: TickResult
     local_unhealthy: Dict[Tuple[str, str], bool] = field(default_factory=dict)
+    # A remote engine whose app of this feature is blocked (feature_health), read once per tick
+    feature_unhealthy: Dict[Tuple[str, str], bool] = field(default_factory=dict)
     # engines.remote.use of each item's user, decided at most once per tick (spec 0014 §4.6)
     remote_use: Dict[Optional[str], bool] = field(default_factory=dict)
     # users.remote_spend_limit_usd of each item's user, read at most once per tick
@@ -199,6 +201,9 @@ def _place_feature(tick: _Tick, route: routing.RouteSnapshot) -> None:
         for engine in engines.values():
             if engine.adapter_type == "local":
                 tick.local_unhealthy[(engine.id, route.feature)] = _local_health(tick, db, engine, route.feature)
+            else:
+                tick.feature_unhealthy[(engine.id, route.feature)] = bool(
+                    feature_health.problem(db, engine.id, route.feature, tick.now))
         candidates = _candidates(db, route.feature, tick.now, with_remote)
         if not candidates:
             return
@@ -261,7 +266,7 @@ def _ineligible(tick: _Tick, engine: Engine, cand: JobDispatch, feature: str, bl
              else deploy_state(engine.adapter_type, engine.deployments, feature, binding))
     if state in ("needs_redeploy", "not_deployed"):
         return "not_deployed"
-    if tick.local_unhealthy.get((engine.id, feature)):
+    if tick.local_unhealthy.get((engine.id, feature)) or tick.feature_unhealthy.get((engine.id, feature)):
         return "unhealthy"
     if _excluded(cand, engine.id, tick.now):
         return "excluded"

@@ -43,6 +43,9 @@ TICK_TASK = "workers.engines.tasks.dispatch_tick"
 SWEEP_TASK = "workers.engines.tasks.sweep_usage"
 KICK_KEY = "engines:kick"
 KICK_DEDUP_MS = 500
+# One trailing tick per dedup window: a kick that lands inside the window (a worker
+# that just freed its slot) is deferred to the window's end, never dropped
+KICK_PENDING_KEY = "engines:kick:pending"
 SEEN_CACHE_SECONDS = 5.0
 
 CONVERT_PAGE = "workers.tasks.convert_page_task"
@@ -358,17 +361,26 @@ def mark_published(session_factory, usage_id: int, now: Optional[datetime] = Non
 
 
 def kick(celery, redis_client=None) -> bool:
-    """Ask for a dispatcher tick now; deduplicated to one per 500 ms"""
+    """
+    Ask for a dispatcher tick now; deduplicated to one per 500 ms. A kick inside the
+    window is not lost: it schedules one trailing tick at the window's end (at most
+    one per window), so a slot freed just after a tick that found it busy is placed
+    within 500 ms instead of waiting for the 5 s beat.
+    """
+    countdown = None
     try:
         if redis_client is None:
             from shared.redis_client import get_redis_client
             redis_client = get_redis_client()
         if not redis_client.client.set(KICK_KEY, "1", nx=True, px=KICK_DEDUP_MS):
-            return False
+            if not redis_client.client.set(KICK_PENDING_KEY, "1", nx=True, px=KICK_DEDUP_MS):
+                return False  # a trailing tick is already scheduled for this window
+            countdown = KICK_DEDUP_MS / 1000
     except Exception:
         pass  # without Redis there is no broker either; the send below fails on its own
     try:
-        celery.send_task(TICK_TASK, queue=get_settings().dispatch_queue, expires=30)
+        extra = {"countdown": countdown} if countdown else {}
+        celery.send_task(TICK_TASK, queue=get_settings().dispatch_queue, expires=30, **extra)
         return True
     except Exception as e:
         logger.warning(f"[ENGINES] Could not kick the dispatcher: {e}")

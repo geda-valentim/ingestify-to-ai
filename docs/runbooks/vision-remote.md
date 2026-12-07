@@ -63,8 +63,8 @@ quatro contas, a soma é 8, e o limite com `REMOTE_WORKER_CONCURRENCY=16` é 14.
 4. `worker-faces` construído e rodando, se `FACE_ANALYSIS_ENABLED=true`. Ele é independente da rota.
    Antes de subir o serviço, combine os tetos com quem administra o host (`FACES_WORKER_CPUS`,
    padrão 1.0, e `FACES_WORKER_MEM_LIMIT`, padrão 2g). Sem ele, `/images/faces` responde 503
-   `FACE_UNAVAILABLE`. Para voltar ao comportamento anterior, defina
-   `FACES_QUEUE=ingestify-vision` na api e nos workers.
+   `FACE_UNAVAILABLE`. Para voltar ao comportamento anterior, veja
+   [Rollback do worker-faces](#rollback-do-worker-faces).
 
 Nos comandos abaixo:
 
@@ -107,21 +107,30 @@ $E list        # confira o estado do deploy de vision em cada conta
 
 Para uma conta só: `$R modal-deploy --engine modal_2 --feature vision`.
 
-## 3. Capacidade local (opcional, decisão do dono)
+## 3. Capacidade local (obrigatório antes da rota)
 
-Em produção, o binding local de `vision` está com `workers: 1`. Com backlog, cada item precisa de um
-placement do despachante. Declarar 2 deixa um item rodando e outro já publicado na fila. A VRAM é
-validada no comando:
+Em produção, o binding local de `vision` está com `workers: 1`. Com a rota ativa, cada item precisa
+de um placement do despachante, e o kick do despachante é deduplicado a um por 500 ms. Com
+capacidade 1, cerca de 1,7 requisições por segundo e 0,3 a 0,4 s por tarefa, a vaga fica parada
+entre um placement e o próximo, a vazão local fica abaixo da taxa de chegada e o backlog cresce.
+Então os pedidos `wait=true` de quem não é admin terminam em 504 depois de 60 s. Por isso declare
+**pelo menos 2** antes do passo 4. Com 2, um item roda e o próximo já está publicado na fila. Cada
+processo do Florence usa cerca de 1,2 GB de VRAM, e o comando valida a VRAM:
 
 ```bash
 $E set-capacity local vision --workers 2 --gpu-ref gpu0
+$E list        # confira: local vision workers=2
 ```
 
 O comando muda só a capacidade declarada. O `worker-vision` continua com 1 réplica. Com 1 réplica
 viva e 2 declaradas, o despachante registra um aviso
 (`vision: 1 local workers alive of 2 configured`) a cada tick, depois de 5 min. A saúde do motor
-não muda. Esta revisão não verificou se o controle de engines age sobre esse valor. Se ficar em
-dúvida, mantenha 1. O transbordo funciona igual, com um item a menos em voo localmente.
+não muda. O controle de engines não lê esse valor sozinho. Mas uma operação de controle aplicada à
+visão local (deploy, cooldown, drain) regrava o binding com o `binding.workers` do perfil. Depois de
+qualquer operação desse tipo, confira `$E list` e declare 2 de novo, se for preciso.
+
+Antes do passo 4, meça a fila sem a rota: `docker compose exec -T redis redis-cli llen ingestify-vision`
+algumas vezes num horário de pico. Se a fila já acumula com o tráfego direto, não ligue a rota.
 
 ## 4. Ligar a rota
 
@@ -159,3 +168,17 @@ $E routes delete vision     # 202: a rota drena; o backlog volta à fila ingesti
 Itens já colocados no Modal terminam normalmente. Não é preciso desfazer o deploy nem os bindings
 das contas. Sem rota, nada os consulta. Para tirar a visão de uma conta:
 `$E set-capacity modal_N vision --remove` (antes, tire a conta da rota).
+
+### Rollback do worker-faces
+
+Faça os dois passos juntos, no mesmo `up`: mude a fila e zere as réplicas do `worker-faces`.
+`docker compose stop` sozinho não basta, porque o próximo `docker compose up -d` sobe o serviço de
+novo.
+
+1. No `.env`: `FACES_QUEUE=ingestify-vision` e `FACES_WORKER_REPLICAS=0`.
+2. Recrie a api e os workers que leem `FACES_QUEUE` (`api`, `worker`, `worker-vision`, `worker-remote`, `beat`) e
+   aplique o zero ao `worker-faces`, num horário calmo.
+
+O `worker-faces` consome sempre a fila fixa `ingestify-faces`, e nunca a de `FACES_QUEUE`. Assim,
+mesmo se ele continuar no ar, não pega tarefas do Florence e não publica o heartbeat da visão. Mas
+ele fica parado à toa, então zere as réplicas.

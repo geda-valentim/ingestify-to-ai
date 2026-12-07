@@ -344,8 +344,9 @@ creates one.
   the sweep's one hour.
 - **Throughput note for the route.** Production runs about 1.7 vision tasks per
   second at 0.3-0.4 s each. With a backlog each item needs a placement, and the
-  dispatcher kick is deduplicated to one per 500 ms (the periodic tick is 5 s).
-  Give the local vision binding a capacity of at least 2 (one item running, one
+  dispatcher kick is deduplicated to one per 500 ms (the periodic tick is 5 s);
+  a kick inside the window schedules one trailing tick at its end instead of
+  being dropped. Give the local vision binding a capacity of at least 2 (one item running, one
   already published), and measure the queue before the route is made active.
 - **Not in this slice.** The remote gate stays closed: the dispatcher refuses a
   remote engine for an item without `media_seconds` (`not_probed`; F5 sizes
@@ -496,7 +497,10 @@ Decision 1 applied: standalone faces (`POST /images/faces`, profile
   it. `image-full-v2` keeps reading worker-vision's heartbeat. When no faces
   worker is running, the API answers 503 instead of queueing a job nobody
   consumes.
-- **Rollback.** Set `FACES_QUEUE=ingestify-vision` on the api and the workers.
-  Readiness then reads the vision heartbeat again. After that, stop
-  `worker-faces`.
+- **Rollback.** Set `FACES_QUEUE=ingestify-vision` on the api and the workers
+  and `FACES_WORKER_REPLICAS=0`, in the same `up` (a bare `docker compose stop`
+  does not survive the next `up -d`). Readiness then reads the vision heartbeat
+  again. worker-faces always consumes the fixed queue `ingestify-faces`, never
+  `FACES_QUEUE`, so even left running it cannot take Florence tasks or publish
+  the vision heartbeat.
 - **Tests.** `tests/test_faces_queue.py`.

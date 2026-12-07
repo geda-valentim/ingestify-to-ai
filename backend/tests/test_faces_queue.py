@@ -200,7 +200,8 @@ def test_compose_runs_faces_on_its_own_capped_cpu_worker():
     services = yaml.safe_load((ROOT / 'docker-compose.yml').read_text())['services']
     faces = services['worker-faces']
     command = faces['command']
-    assert '--concurrency=1' in command and '-Q ${FACES_QUEUE:-ingestify-faces}' in command
+    # A fixed queue: a rollback (FACES_QUEUE=ingestify-vision) never turns it into a Florence consumer
+    assert '--concurrency=1' in command and '-Q ingestify-faces ' in command and 'FACES_QUEUE' not in command
     assert 'DEVICE=cpu' in faces['environment']
     assert faces['mem_limit'] == faces['memswap_limit'] == '${FACES_WORKER_MEM_LIMIT:-2g}'
     assert faces['cpus'] == '${FACES_WORKER_CPUS:-1.0}'

@@ -604,3 +604,29 @@ def test_stuck_job_detection_ignores_the_backlog_and_live_attempts(world):
         db.commit()
     stuck = {j.id for j in get_stuck_jobs(threshold_minutes=30)}
     assert stuck == {dead} and queued not in stuck
+
+
+# --- kick: a kick inside the dedup window is deferred, never lost (vision-remote review) --
+
+
+class _Sends:
+    def __init__(self):
+        self.sent = []
+
+    def send_task(self, name, **options):
+        self.sent.append((name, options.get("countdown")))
+
+
+def test_a_kick_inside_the_dedup_window_schedules_one_trailing_tick(world):
+    world.redis.client.delete(dispatch.KICK_KEY, dispatch.KICK_PENDING_KEY)
+    celery = _Sends()
+    assert dispatch.kick(celery, world.redis)  # the submit's kick: a tick now
+    # A worker frees its slot 0.3 s later: before, this kick was dropped and the slot
+    # waited for the next submit or the 5 s beat
+    assert dispatch.kick(celery, world.redis)
+    assert not dispatch.kick(celery, world.redis)  # one trailing tick per window
+    assert celery.sent == [(dispatch.TICK_TASK, None), (dispatch.TICK_TASK, dispatch.KICK_DEDUP_MS / 1000)]
+
+    world.redis.client.delete(dispatch.KICK_KEY, dispatch.KICK_PENDING_KEY)  # the window ends
+    assert dispatch.kick(celery, world.redis)
+    assert celery.sent[-1] == (dispatch.TICK_TASK, None)

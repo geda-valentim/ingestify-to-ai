@@ -37,7 +37,9 @@ def test_facial_migrations_have_one_head_on_current_main_chain():
     # the describe-stage columns (describe_images / ocr_images) follow them as the single head.
     # the job completion-webhook columns follow them as the single head.
     # users.remote_spend_limit_usd (per-user remote spend cap) follows them as the single head.
-    assert scripts.get_heads() == ['f6d10027b8e4']
+    # engine_feature_state per-feature health (vision-remote) follows it as the single head.
+    assert scripts.get_heads() == ['a8e20028c9f5']
+    assert scripts.get_revision('a8e20028c9f5').down_revision == 'f6d10027b8e4'
     assert scripts.get_revision('f6d10027b8e4').down_revision == 'e5c90026a7d3'
     assert scripts.get_revision('e5c90026a7d3').down_revision == 'd4b80025f6c2'
     assert scripts.get_revision('d4b80025f6c2').down_revision == 'c3a70024e5b1'

@@ -19,7 +19,7 @@ from api import image_routes
 from shared.config import get_settings
 from shared.engines import dispatch, ledger, pricing, sealing
 from shared.engines.capacity import Binding
-from shared.models import Engine, EngineUsage, FeatureRoute, Job, JobDispatch, JobStatus
+from shared.models import Engine, EngineFeatureState, EngineUsage, FeatureRoute, Job, JobDispatch, JobStatus
 from tests._engines_world import ROOT, World
 from tests._fake_modal import Clock, FakeModal, vision_response_for
 from workers import vision_tasks
@@ -386,6 +386,7 @@ def test_a_generation_failure_fails_the_job_but_never_clears_the_engines_failure
     item, job_id, usage_id = place_remote(world)
     with world.Session() as db:
         db.get(Engine, MODAL).consecutive_failures = 2
+        db.add(EngineFeatureState(engine_id=MODAL, feature="vision", consecutive_failures=2, updated_at=world.now))
         db.commit()
     world.fake.account(TOKEN_ID).behaviour = lambda request: (
         0, vision_response_for(request, error=("VISION_INFERENCE_FAILED", "CUDA out of memory")))
@@ -394,3 +395,115 @@ def test_a_generation_failure_fails_the_job_but_never_clears_the_engines_failure
     assert (status["error_code"], status["http_status"]) == ("VISION_INFERENCE_FAILED", 500)
     with world.Session() as db:
         assert db.get(Engine, MODAL).consecutive_failures == 2
+        assert db.get(EngineFeatureState, (MODAL, "vision")).consecutive_failures == 2
+
+
+# --- health is per feature: the account's transcription is not vision's (review P2) ----------
+
+
+def feature_row(world, feature="vision"):
+    with world.Session() as db:
+        row = db.get(EngineFeatureState, (MODAL, feature))
+        if row is not None:
+            db.expunge(row)
+        return row
+
+
+def test_vision_timeouts_block_vision_on_the_account_but_never_the_accounts_transcription(world):
+    add_modal(world)
+    now = datetime.utcnow()
+    for _ in range(remote.UNHEALTHY_AFTER_FAILURES):
+        remote._mark_engine(world.Session, MODAL, "TIMEOUT", "deadline", now, feature="vision")
+    with world.Session() as db:
+        engine = db.get(Engine, MODAL)
+        assert engine.health == "healthy" and not engine.consecutive_failures
+    state = feature_row(world)
+    assert state.consecutive_failures == remote.UNHEALTHY_AFTER_FAILURES
+    assert state.unhealthy_until > now and state.unhealthy_reason.startswith("TIMEOUT")
+
+    # CHECK 2 refuses vision on the account, never transcription
+    with world.Session() as db:
+        engine = db.get(Engine, MODAL)
+        engine.limit_usd = None  # transcription's check then stops at the budget, past the health checks
+        assert remote.claim_check("vision", now)(db, None, engine) == "ENGINE_UNHEALTHY"
+        assert remote.claim_check("transcription", now)(db, None, engine) != "ENGINE_UNHEALTHY"
+        db.rollback()
+
+    # The dispatcher keeps vision items off it (they run locally) until the block ends
+    route(world, [MODAL], [LOCAL])
+    item, _ = add_vision_item(world)
+    assert world.tick().placed == [(item, "local", 2)]
+
+
+def test_a_missing_vision_app_blocks_only_vision_for_ten_minutes(world):
+    add_modal(world)
+    now = datetime.utcnow()
+    remote._mark_engine(world.Session, MODAL, "NOT_DEPLOYED", "ingestify-vision not found", now, feature="vision")
+    with world.Session() as db:
+        assert db.get(Engine, MODAL).health == "healthy"
+    state = feature_row(world)
+    assert state.unhealthy_until == now + timedelta(minutes=remote.UNHEALTHY_MINUTES)
+
+
+def test_vision_successes_never_reset_the_accounts_transcription_failure_count(world):
+    add_modal(world)
+    now = datetime.utcnow()
+    remote._mark_engine(world.Session, MODAL, "INTERNAL", "whisper broke", now, feature="transcription")
+    remote._mark_engine(world.Session, MODAL, None, "", now, feature="vision")
+    remote._mark_engine(world.Session, MODAL, "INTERNAL", "whisper broke", now, feature="transcription")
+    remote._mark_engine(world.Session, MODAL, None, "", now, feature="vision")
+    remote._mark_engine(world.Session, MODAL, "INTERNAL", "whisper broke", now, feature="transcription")
+    with world.Session() as db:
+        engine = db.get(Engine, MODAL)
+        # Three transcription failures in a row take the account out, as before the vision app existed
+        assert engine.consecutive_failures == 3 and engine.health == "unhealthy"
+
+
+def test_auth_and_quota_from_a_vision_call_still_mark_the_whole_account(world):
+    add_modal(world)
+    now = datetime.utcnow()
+    remote._mark_engine(world.Session, MODAL, "AUTH", "bad token", now, feature="vision")
+    with world.Session() as db:
+        engine = db.get(Engine, MODAL)
+        assert engine.health == "unhealthy" and engine.health_until is None
+
+
+def test_a_vision_success_clears_only_the_vision_counter(world):
+    add_modal(world)
+    now = datetime.utcnow()
+    with world.Session() as db:
+        db.get(Engine, MODAL).consecutive_failures = 2
+        db.commit()
+    remote._mark_engine(world.Session, MODAL, "INTERNAL", "x", now, feature="vision")
+    remote._mark_engine(world.Session, MODAL, None, "", now, feature="vision")
+    assert feature_row(world).consecutive_failures == 0
+    with world.Session() as db:
+        assert db.get(Engine, MODAL).consecutive_failures == 2
+
+
+def test_resetting_the_engines_health_clears_the_vision_block(world):
+    from shared.engines import store
+
+    add_modal(world)
+    now = datetime.utcnow()
+    remote._mark_engine(world.Session, MODAL, "COLD_START_FAILED", "boot", now, feature="vision")
+    with world.Session() as db:
+        store.reset_health(db, db.get(Engine, MODAL), actor_user_id=None, auth_method="cli")
+    state = feature_row(world)
+    assert state.unhealthy_until is None and state.consecutive_failures == 0
+
+
+def test_a_remote_vision_success_raises_no_cost_divergence_alert(world, monkeypatch):
+    from shared.engines import alerts
+    from workers.engines.base import Usage
+
+    sent = []
+    monkeypatch.setattr(alerts, "alert", lambda *args, **kwargs: sent.append(args))
+    item, job_id, usage_id = place_remote(world)
+    assert run(world, usage_id) == "succeeded"
+    usage = world.usage(usage_id)
+    assert float(usage.measured_seconds) > 1.3 * float(usage.reported_seconds)  # it would have diverged
+    assert sent == []
+    # Transcription keeps its check
+    remote._check_divergence(1, Usage(measured_seconds=11.0, reported_seconds=4.0))
+    assert [args[0] for args in sent] == [alerts.COST_DIVERGENCE]

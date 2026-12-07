@@ -43,7 +43,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from uuid import uuid4
 
 from shared.config import get_settings
-from shared.engines import alerts, budget, budget_watch, dispatch, ledger, pricing, speed
+from shared.engines import alerts, budget, budget_watch, dispatch, feature_health, ledger, pricing, speed
 from shared.engines.capacity import Binding, bindings, deploy_state
 from shared.engines.redact import redact, register_secret
 from shared.models import Engine, EngineUsage, Job, JobDispatch, JobStatus
@@ -208,6 +208,8 @@ def claim_check(feature: str, now: datetime) -> Callable:
             return "ENGINE_PAUSED"
         if engine.health in BAD_HEALTH and (engine.health_until is None or engine.health_until > now):
             return "ENGINE_UNHEALTHY"
+        if feature_health.problem(db, engine.id, feature, now):
+            return "ENGINE_UNHEALTHY"  # this feature's app on the account, not the account
         binding = bindings(engine.config or {}).get(feature)
         if binding is None or engine_deploy_state(engine, feature, binding) != "deployed":
             return "NEEDS_REDEPLOY"
@@ -242,10 +244,18 @@ def _resolve_media(job: Job, source: str) -> Path:
 
 
 def _mark_engine(session_factory, engine_id: str, code: Optional[str], detail: str, now: datetime,
-                 period_end: Optional[datetime] = None) -> None:
-    """The engine's health after an attempt (spec 0003, Appendix J); success clears the failure count"""
+                 period_end: Optional[datetime] = None, feature: Optional[str] = None) -> None:
+    """
+    The engine's health after an attempt (spec 0003, Appendix J); success clears the
+    failure count. AUTH and QUOTA_EXHAUSTED are the account's; anything else of a
+    feature with its own health (vision) is counted and blocked on that feature only
+    (shared.engines.feature_health), never on the account transcription relies on.
+    """
     def work(db):
         engine = db.query(Engine).filter(Engine.id == engine_id).with_for_update().one()
+        if feature_health.has_own_health(feature) and code not in (ErrorCode.AUTH, ErrorCode.QUOTA_EXHAUSTED):
+            _mark_feature(db, engine_id, feature, code, detail, now)
+            return
         if code is None:
             engine.consecutive_failures = 0
             if engine.health in ("unknown", "degraded") or (engine.health_until and engine.health_until <= now):
@@ -268,6 +278,23 @@ def _mark_engine(session_factory, engine_id: str, code: Optional[str], detail: s
         ledger.run_txn(session_factory, work)
     except Exception as e:
         logger.warning(f"[ENGINES] Could not record the health of engine {engine_id}: {e}")
+
+
+def _mark_feature(db, engine_id: str, feature: str, code: Optional[str], detail: str, now: datetime) -> None:
+    """The same rules as the account's, on the feature's own row (run under the engine's row lock)"""
+    state = feature_health.state_for_update(db, engine_id, feature, now)
+    if code is None:
+        state.consecutive_failures = 0
+        if state.unhealthy_until is not None and state.unhealthy_until <= now:
+            state.unhealthy_until, state.unhealthy_reason = None, None
+        return
+    reason = redact(f"{code}: {detail}")[:1000]
+    if code in (ErrorCode.NOT_DEPLOYED, ErrorCode.COLD_START_FAILED):
+        state.unhealthy_until, state.unhealthy_reason = now + timedelta(minutes=UNHEALTHY_MINUTES), reason
+    elif code in ErrorCode.COUNTED:
+        state.consecutive_failures = (state.consecutive_failures or 0) + 1
+        if state.consecutive_failures >= UNHEALTHY_AFTER_FAILURES:
+            state.unhealthy_until, state.unhealthy_reason = now + timedelta(minutes=UNHEALTHY_MINUTES), reason
 
 
 def _period_end(engine: Engine, now: datetime) -> datetime:
@@ -493,7 +520,10 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
                                 processing_seconds=round(result.usage.measured_seconds, 1),
                                 compute_type=result.usage.units.get("compute_type"), redis_client=redis_client,
                                 es_client=es_client)
-        _check_divergence(usage_id, result.usage)
+        if not vision:
+            # Vision's measured time is spawn -> result (boot, upload, RPC) against a
+            # reported exec of a fraction of a second: the ratio always "diverges"
+            _check_divergence(usage_id, result.usage)
         settled = ledger.settle_succeeded(
             usage_id, holder, measured_seconds=round(result.usage.measured_seconds, 3), session_factory=session_factory,
             actual_usd=actual, reported_seconds=round(result.usage.reported_seconds or 0, 3),
@@ -504,7 +534,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         )
         if not settled:
             logger.warning(f"[ENGINES] Usage {usage_id} was given up while running; its output is persisted anyway")
-        _mark_engine(session_factory, engine.id, None, "", clock())
+        _mark_engine(session_factory, engine.id, None, "", clock(), feature=feature)
         logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: succeeded, US$ {actual} "
                     f"(reported {result.usage.reported_seconds:.1f}s, measured {result.usage.measured_seconds:.1f}s)")
         return "succeeded"
@@ -540,7 +570,7 @@ def _settle_image_error(usage_id: int, engine: Engine, holder: str, image_error,
     # ledger's change ("CODE: message", no code) is not mirrored over it. A generation
     # failure may be the container's (GPU memory): it never clears the engine's failure count
     if code != remote_vision.INFERENCE_FAILED:
-        _mark_engine(session_factory, engine.id, None, "", clock())
+        _mark_engine(session_factory, engine.id, None, "", clock(), feature=pricing.VISION)
     logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: the image failed with {code}, US$ {actual}")
     return f"failed:{code}"
 
@@ -599,7 +629,8 @@ def _fail(usage: EngineUsage, engine: Engine, holder: str, error: EngineError, s
         exclude_minutes=exclude, session_factory=session_factory, now=now, actual_usd=actual,
         measured_seconds=round(measured, 3), container_id=error.usage.container_id,
     )
-    _mark_engine(session_factory, engine.id, error.code, detail, now, period_end=_period_end(engine, now))
+    _mark_engine(session_factory, engine.id, error.code, detail, now, period_end=_period_end(engine, now),
+                 feature=usage.feature)
     if error.code == ErrorCode.QUOTA_EXHAUSTED:
         budget_watch.quota_exhausted(engine.id, redact(detail), session_factory=session_factory, now=now)
     logger.warning(f"[ENGINES] Usage {usage.id} on {engine.slug}: {error.code} ({redact(detail)[:200]}); "
