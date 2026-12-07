@@ -2,6 +2,36 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: describe e OCR podem transbordar para o Modal; faces em fila própria (API 1.18.0)
+
+**Por que é minor:** `/images/describe` e `/images/ocr` ganham o parâmetro opcional `wait`, e as
+rotas de visão passam a aceitar passos remotos. Nada existente é removido; o padrão (`wait=true`)
+responde como antes.
+
+**Novo**
+- **`wait=false` em describe e OCR (#155):** a resposta é 202 com `job_id` na hora; o resultado
+  sai por `GET /jobs/{job_id}/result`. Com `wait=true` (padrão), passou do tempo limite, a
+  resposta continua 504 com `job_id`/`poll_url` e o job segue.
+- **Visão pelo backlog durável (#155):** com uma rota `vision` ativa, describe e OCR passam pelo
+  backlog como a transcrição. A rota exige um passo local; um passo Modal (modal_1..4) só recebe
+  itens quando o backlog local passa de `min_backlog` (padrão 15). Um app Modal separado,
+  `ingestify-vision` (T4, Florence-2-base-ft fixado), não mexe no app da transcrição.
+- **Saúde por funcionalidade:** falhas de visão numa conta Modal não tiram essa conta da
+  transcrição, e o contrário.
+- **Faces em fila própria:** `/images/faces` roda no serviço novo `worker-faces` (CPU), fora da
+  fila do Florence. Faces nunca vai para engine remota nesta versão.
+
+**Correções**
+- O perfil local do Florence reservava 3,8 GB de VRAM em vez de 1,8 GB.
+- `dispatch.kick` não descarta mais um aviso de vaga dentro da janela de 500 ms.
+
+**Rollout**
+- Colunas novas em `engine_feature_state` (saúde por funcionalidade), criadas no boot. Nunca
+  rodar `alembic upgrade` em produção. Alembic: `b2e20029d0a6`.
+- Rebuild de api, workers, worker-remote e worker-dispatch; subir o serviço novo `worker-faces`.
+- Sem redeploy do app Whisper. Para ligar a visão no Modal, seguir
+  `docs/runbooks/vision-remote.md` (deploy do `ingestify-vision` e rota `vision`).
+
 ## 2026-12: visão carrega o modelo uma vez só (API 1.17.1)
 
 **Por que é patch:** correção de um defeito, sem mudança na API.
