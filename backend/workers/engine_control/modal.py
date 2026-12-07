@@ -36,20 +36,17 @@ class ModalControlAdapter:
 
     def validate(self, engine, feature, p, db):
         p = common.validate(engine, feature, p, db)
-        if (engine.config or {}).get("whisperx_manifest"):
+        # The WhisperX manifest belongs to transcription; it never enters another app's deploy
+        if feature == "transcription" and (engine.config or {}).get("whisperx_manifest"):
             raise ValueError("WHISPERX_CONTROL_PROFILE_NOT_QUALIFIED")
         if p["provider_settings"]:
             raise ValueError("Unknown Modal provider settings")
         if not (engine.config or {}).get("control_identity"):
             raise ValueError("TEST_CONNECTION_FIRST")
-        from shared.engines.pricing import modal_decorator
+        from shared.engines.pricing import control_config, modal_decorator
 
         modal_decorator(
-            dict(
-                engine.config or {},
-                control_fingerprint_version=2,
-                control_memory_mb=p.get("memory_mb"),
-            ),
+            control_config(engine.config or {}, feature, p.get("memory_mb")),
             Binding(**p["binding"]),
             feature,
         )
@@ -93,15 +90,15 @@ class ModalControlAdapter:
             ).get(req.feature, {}).get("control_protocol"):
                 raise ValueError("CONTROL_REDEPLOY_REQUIRED")
             if req.type in ("deploy", "apply_profile", "restart"):
+                from shared.engines.pricing import control_config
                 from workers.engines.modal_apps.files import lock_is_hashed
 
-                if not lock_is_hashed():
+                # The feature's own app and lock: a vision deploy never reads Whisper's
+                if not lock_is_hashed(app_for(req.feature).lock_file):
                     raise ValueError("HASHED_MODEL_LOCK_REQUIRED")
                 from workers.engines.modal_apps.fingerprint import deploy_spec
 
-                config = dict(engine.config or {})
-                config["control_fingerprint_version"] = 2
-                config["control_memory_mb"] = p.get("memory_mb")
+                config = control_config(engine.config or {}, req.feature, p.get("memory_mb"))
                 base["artifact_fingerprint"] = deploy_spec(
                     req.feature, config, Binding(**p["binding"])
                 )["fingerprint"]
@@ -359,15 +356,28 @@ class ModalControlAdapter:
     def cancel(self, operation, context):
         return {"cancel_requested": True, "requires_observation": True}
 
+    @staticmethod
+    def _operation_feature(op_id, session_factory):
+        """The feature whose app an operation scaled (its plan); Whisper for older plans"""
+        from shared.engine_control.models import EngineOperation, OperationPlan
+
+        with session_factory() as db:
+            op = db.get(EngineOperation, op_id)
+            plan = db.get(OperationPlan, op.plan_id) if op is not None else None
+            feature = ((plan.body or {}) if plan is not None else {}).get("feature")
+        return feature if feature in APPS else "transcription"
+
     def expire_maintenance(self, engine, op_id, session_factory):
         from shared.engine_control.models import EngineOperation
 
-        adapter = self._adapter(engine)
+        # Scale down the app the operation warmed: a vision pool left at min > 0 bills a GPU
+        feature = self._operation_feature(op_id, session_factory)
+        adapter = self._adapter(engine, feature)
         obj = adapter._runner()
         obj.update_autoscaler(
             min_containers=0, max_containers=0, buffer_containers=0, scaledown_window=2
         )
-        count = pool_count(obj.transcribe.get_current_stats())
+        count = pool_count(self._method(obj, feature).get_current_stats())
         if count:
             raise RuntimeError("BUDGET_STOP_UNCONFIRMED")
         with session_factory() as db:

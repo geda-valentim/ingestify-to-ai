@@ -138,7 +138,8 @@ MODAL = dict(
     ],
     fields=COMMON,
     provider_fields=[],
-    features=["transcription"],
+    # vision: the ingestify-vision app (F3); routes still keep vision local until its executor ships
+    features=["transcription", "vision"],
     actions=[
         "test",
         "reconcile",

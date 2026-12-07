@@ -232,3 +232,61 @@ outside their bounds.
   resolves to float16 on CUDA, with 1024 new tokens, 3 beams and
   `<MORE_DETAILED_CAPTION>` as the default caption task. The remote call must
   send the same values.
+
+## F3: the Modal vision app, `ingestify-vision`
+
+Vision now has its own Modal app. Nothing is deployed by this slice; deploys
+are run by an operator (`scripts/engines.py modal-deploy --engine modal_N
+--feature vision`) or by engine control (`deploy` / `apply_profile` with the
+`vision-modal` profile).
+
+- **A second app, the Whisper app unchanged.** The vision files are new files
+  next to the Whisper ones: `vision_files.py` (what the image ships),
+  `vision_protocol.py` (the wire contract), `vision_runner.py` (what the
+  container does), `vision_image.py` (the image) and `vision_app.py` (the deploy
+  target). No file the Whisper app ships or hashes was edited, and
+  `expected_fingerprint("transcription", ...)` is identical before and after F3,
+  so no account goes to `needs_redeploy`.
+- **Model (owner decision).** The image downloads
+  `florence-community/Florence-2-base-ft` at commit
+  `0b03b6f15a4a211370fb204aee4e7dd48887ea37` (`florence_core.MODEL_ID` /
+  `MODEL_REVISION`, the local worker's) into a Hugging Face cache at build time.
+  The container loads it by repo id and revision with `local_files_only=True`
+  and `trust_remote_code=False`, in float16 on CUDA, like the local worker.
+  `tests/test_modal_vision_app.py` fails if the app, the deploy spec, the
+  weights command or the load call name another repo or commit.
+- **Weights in the image, not in a Modal Volume.** The plan said "a Modal
+  volume like the Whisper app does"; the Whisper app in fact bakes its weights
+  into the image, and the vision app does the same. A baked image is immutable
+  and covered by the fingerprint; a Volume would need a paid run to fill it
+  after every deploy and could drift from the deployed code.
+- **Dependencies.** `requirements-vision-modal.in` pins the local worker-vision
+  versions (torch 2.13.0+cu129, torchvision 0.28.0+cu129, transformers 5.24.1,
+  pillow 11.3.0, ...). `requirements-vision-modal.lock` holds every transitive
+  pin with its sha256, torch from the cu129 index; regenerate it with
+  `scripts/engines.py modal-lock --feature vision`. Only HTTP client libraries
+  pulled by huggingface_hub differ from the local image.
+- **GPU.** T4 by default (the binding's `gpu_type`), one input per container,
+  `min_containers=0` in the decorator, `retries=0`.
+- **Batching.** One call carries up to `max_images` images (default 10), each
+  with its own operation (`describe` or `ocr`), so one cold start is shared.
+  A bad image gets an error entry with the local error code
+  (`UNSUPPORTED_IMAGE_FORMAT`, `IMAGE_TOO_LARGE`, `UNSUPPORTED_TASK`,
+  `VISION_INFERENCE_FAILED`) and the other images are still processed. The
+  deadline and the cancel flag are checked between images. Usage counts the
+  images in `units.images`.
+- **Fingerprint version.** The vision deploy spec always uses fingerprint
+  version 2 (autoscaler settings are not hashed), so scaling a vision pool
+  never needs a redeploy.
+- **Engine control, per feature.** The Modal descriptor lists `transcription`
+  and `vision`; the catalog has a `vision-modal` profile (1.8 GB), approved
+  only while the local worker runs the same model and commit. Deploy, plan and
+  the budget-expiry scale-down use the feature's app, lock and runner method.
+  A control profile's `memory_mb` for vision goes into
+  `feature_settings.vision.memory_mb`, never into the engine-wide
+  `control_memory_mb` / `control_fingerprint_version` keys, which belong to
+  transcription (`pricing.control_config`).
+- **Not in this slice.** Vision routes still keep vision local
+  (`routing.REMOTE_ROUTABLE_FEATURES` is transcription only); the executor path
+  that sends vision items to the app, the overflow threshold, `wait=false` and
+  the faces queue come in later slices.

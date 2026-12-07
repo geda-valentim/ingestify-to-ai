@@ -1,8 +1,10 @@
 """
-Deploy the Whisper app to one Modal account, and verify it (spec 0003, 4.11).
+Deploy a feature's Modal app to one Modal account, and verify it (spec 0003, 4.11).
+Each feature has its own app (modal_apps/apps.py): `ingestify-whisper` for
+transcription, `ingestify-vision` for vision (vision-remote, F3).
 
-    python scripts/engines.py modal-deploy --engine modal_1 [--dry-run] [--allow-unhashed]
-    python scripts/engines.py modal-deploy --all [--dry-run]      every account with a binding, in turn
+    python scripts/engines.py modal-deploy --engine modal_1 [--feature vision] [--dry-run] [--allow-unhashed]
+    python scripts/engines.py modal-deploy --all [--feature vision] [--dry-run]   every account with a binding
 
 Run it where the private keys are - the worker-remote container:
 
@@ -36,7 +38,7 @@ from shared.engines.redact import redact
 from shared.models import Engine
 from workers.engines import remote
 from workers.engines.modal_apps.apps import app_for
-from workers.engines.modal_apps.files import ALLOW_UNHASHED_ENV, BACKEND_DIR, DEPLOY_ENV, LOCK_FILE, lock_is_hashed
+from workers.engines.modal_apps.files import ALLOW_UNHASHED_ENV, BACKEND_DIR, DEPLOY_ENV, lock_is_hashed
 from workers.engines.modal_apps.fingerprint import deploy_spec
 
 logger = logging.getLogger(__name__)
@@ -75,7 +77,8 @@ def plan(engine: Engine, feature: str) -> Dict[str, object]:
     validate_engine_config(engine.adapter_type, engine.config or {})
     spec = deploy_spec(feature, engine.config or {}, binding)
     return {"engine": engine.slug, "feature": feature, "binding": binding.model_dump(exclude_none=True),
-            "spec": spec, "hashed": lock_is_hashed(), "command": " ".join(deploy_command(feature)[1:])}
+            "spec": spec, "hashed": lock_is_hashed(app_for(feature).lock_file),
+            "command": " ".join(deploy_command(feature)[1:])}
 
 
 def deploy(
@@ -101,10 +104,10 @@ def deploy(
             from shared.engine_control.guards import before_write
             before_write(db, engine, runtime=True, auth_method="cli")
         if control_profile:
-            config = dict(engine.config or {})
+            from shared.engines.pricing import control_config
+
+            config = control_config(engine.config or {}, feature, control_profile.get('memory_mb'))
             config['features'] = dict(config.get('features') or {}, **{feature: control_profile['binding']})
-            config['control_fingerprint_version'] = 2
-            config['control_memory_mb'] = control_profile.get('memory_mb')
             engine.config = config
         p = plan(engine, feature)
         spec = p["spec"]
@@ -113,7 +116,8 @@ def deploy(
         out(f"Fingerprint {spec['fingerprint']}, protocol {spec['protocol']}, "
             f"model {app.model['repo']}@{app.model['revision'][:12]}")
         if not p["hashed"]:
-            message = f"{LOCK_FILE.name} is missing or not fully hashed (run `engines.py modal-lock`)"
+            message = (f"{app.lock_file.name} is missing or not fully hashed "
+                       f"(run `engines.py modal-lock --feature {feature}`)")
             if not allow_unhashed:
                 raise DeployError(message + "; or pass --allow-unhashed (recorded on the engine)")
             out(f"WARNING: {message}; installing the unhashed pins (--allow-unhashed)")

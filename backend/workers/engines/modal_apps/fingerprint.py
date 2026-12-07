@@ -29,7 +29,9 @@ def deploy_spec(feature: str, config: dict, binding: Binding) -> Dict[str, objec
         "model": dict(app.model),
         "decorator": pricing.modal_decorator(config, binding, feature),
     }
-    if config.get('control_fingerprint_version') == 2:
+    # Transcription switched to version 2 with engine control; every other app starts
+    # there, so an engine-wide key set by one feature never moves another's fingerprint
+    if config.get('control_fingerprint_version') == 2 or feature != pricing.TRANSCRIPTION:
         spec['fingerprint_version'] = 2
     if feature == "transcription" and config.get('whisperx_manifest'):
         manifest = config['whisperx_manifest']

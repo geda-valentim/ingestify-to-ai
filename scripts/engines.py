@@ -47,18 +47,21 @@ Manage execution engines (spec 0003) from the server shell.
   service holding the private keys:
     docker compose --profile engines run --rm worker-remote python scripts/engines.py ...
 
-    python scripts/engines.py modal-lock
-        Regenerate backend/workers/engines/modal_apps/requirements-whisper-modal.lock
-        (every pin with sha256 hashes) with `uv pip compile`. Talks to PyPI only.
+    python scripts/engines.py modal-lock [--feature vision]
+        Regenerate the feature's hashed lock (every pin with sha256 hashes) with
+        `uv pip compile`: requirements-whisper-modal.lock for transcription (the
+        default), requirements-vision-modal.lock for vision. Talks to the package
+        indexes only.
 
     python scripts/engines.py test --engine modal_1 [--spend]
         Open the engine's credentials and check them against Modal: auth,
         workspace, is the app deployed. Starts no container. --spend also reads the
         account's billing report for the current period (free).
 
-    python scripts/engines.py modal-deploy --engine modal_1 [--feature transcription] [--dry-run] [--allow-unhashed]
-        Build and deploy the Whisper app with the engine's binding, verify it with
-        the CPU-only meta() function, and record the fingerprint on the engine.
+    python scripts/engines.py modal-deploy --engine modal_1 [--feature transcription|vision] [--dry-run] [--allow-unhashed]
+        Build and deploy the feature's app (ingestify-whisper, or ingestify-vision
+        for vision) with the engine's binding, verify it with the CPU-only meta()
+        function, and record the fingerprint on the engine.
 
   Several accounts (slice 4c), each in turn - one failing never stops the next:
     python scripts/engines.py modal-deploy --all [--dry-run]
@@ -301,9 +304,15 @@ def _remote(args) -> int:
     if args.command == "modal-lock":
         import subprocess
 
-        from workers.engines.modal_apps.files import LOCK_FILE, REQUIREMENTS_IN
+        if args.feature == "vision":
+            from workers.engines.modal_apps.vision_files import LOCK_FILE, REQUIREMENTS_IN
+            # torch comes from the cu129 index named in the .in; the lock keeps the index lines
+            extra = ["--emit-index-url", "--index-strategy", "unsafe-best-match"]
+        else:
+            from workers.engines.modal_apps.files import LOCK_FILE, REQUIREMENTS_IN
+            extra = []
         command = ["uv", "pip", "compile", str(REQUIREMENTS_IN), "--generate-hashes", "--python-version", "3.13",
-                   "--python-platform", "x86_64-manylinux_2_28", "--no-header", "-o", str(LOCK_FILE)]
+                   "--python-platform", "x86_64-manylinux_2_28", "--no-header", *extra, "-o", str(LOCK_FILE)]
         print("Running: " + " ".join(command))
         try:
             return subprocess.run(command, env={"PATH": __import__("os").environ.get("PATH", "/usr/bin:/bin"),
@@ -484,12 +493,13 @@ def main(argv=None) -> int:
         life = sub.add_parser(name, help=f"{name} an engine")
         life.add_argument("engine")
 
-    sub.add_parser("modal-lock", help="regenerate the hashed requirements lock of the Modal image")
+    lock_p = sub.add_parser("modal-lock", help="regenerate the hashed requirements lock of a Modal image")
+    lock_p.add_argument("--feature", default="transcription", choices=("transcription", "vision"))
     test = sub.add_parser("test", help="check a remote engine's credentials and deployment (no GPU)")
     test.add_argument("--engine", help="slug, e.g. modal_1")
     test.add_argument("--all", action="store_true", help="every remote engine with credentials, in turn")
     test.add_argument("--spend", action="store_true", help="also read the account's billing report")
-    deploy_p = sub.add_parser("modal-deploy", help="deploy the Whisper app to an engine's Modal account")
+    deploy_p = sub.add_parser("modal-deploy", help="deploy a feature's Modal app to an engine's Modal account")
     deploy_p.add_argument("--engine", help="slug, e.g. modal_1")
     deploy_p.add_argument("--all", action="store_true",
                           help="every Modal engine with credentials and a binding, one after the other")

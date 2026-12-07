@@ -1,0 +1,26 @@
+# Inputs of the Modal vision image, app ingestify-vision (vision-remote, F3).
+# Same versions as the local worker-vision image (requirements-vision-cuda.txt,
+# resolved), so an image described on either engine runs the same Florence-2
+# code at the same precision (float16 on CUDA). Torch comes from the cu129 index,
+# like the local CUDA build (see requirements-cuda.txt); a T4 is sm_75.
+#
+# The image installs requirements-vision-modal.lock - every transitive pin WITH
+# sha256 hashes (pip --require-hashes --no-deps). Regenerate it after changing this
+# file, on a machine that can reach PyPI and the torch index (it never talks to Modal):
+#
+#     python scripts/engines.py modal-lock --feature vision
+#
+# which runs: uv pip compile requirements-vision-modal.in --generate-hashes
+#             --python-version 3.13 --python-platform x86_64-manylinux_2_28
+#             --emit-index-url --index-strategy unsafe-best-match
+--index-url https://download.pytorch.org/whl/cu129
+--extra-index-url https://pypi.org/simple
+
+torch==2.13.0+cu129
+torchvision==0.28.0+cu129
+transformers==5.24.1
+tokenizers==0.23.3
+safetensors==0.8.0
+huggingface_hub==1.33.0
+pillow==11.3.0
+numpy==2.5.5

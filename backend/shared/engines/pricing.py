@@ -115,6 +115,27 @@ def validate_feature_settings(config: dict) -> None:
                 raise ValueError(f"feature_settings.{feature}.{key} must be a number in [{low:g}, {high:g}]")
 
 
+def control_config(config: dict, feature: str, memory_mb) -> dict:
+    """
+    The engine config a control-profile deploy of `feature` is priced and
+    fingerprinted with (and, once applied, stored). Transcription keeps its
+    engine-wide keys (control_fingerprint_version, control_memory_mb), exactly as
+    before; another feature puts the profile's memory in its own section, so a
+    vision deploy never changes the Whisper app's expected fingerprint.
+    """
+    _check_feature(feature)
+    config = dict(config or {})
+    if feature == TRANSCRIPTION:
+        config["control_fingerprint_version"] = 2
+        config["control_memory_mb"] = memory_mb
+        return config
+    if memory_mb is not None:
+        sections = dict(config.get("feature_settings") or {})
+        sections[feature] = dict(sections.get(feature) or {}, memory_mb=memory_mb)
+        config["feature_settings"] = sections
+    return config
+
+
 def cpu_for(binding) -> float:
     """cpu of the decorator: the binding's, or 1 + E (spec 0003, R20)"""
     return float(binding.cpu) if binding.cpu else float(1 + binding.executions_per_worker)

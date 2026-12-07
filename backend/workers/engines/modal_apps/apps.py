@@ -15,7 +15,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Dict, List, Optional
 
-from workers.engines.modal_apps import files, protocol
+from workers.engines.modal_apps import files, protocol, vision_files, vision_protocol
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,8 @@ class ModalApp:
     capabilities: tuple = ()  # what meta() announces, unless the deploy spec says more (WhisperX)
     meta_function: str = "meta"
     deployment_key: str = "deployment"
+    # The hashed requirements lock the image installs (a deploy refuses an unhashed one)
+    lock_file: Optional[Path] = None
 
 
 def _whisper_units(result: Dict[str, Any], reported: Dict[str, Any]) -> Dict[str, Any]:
@@ -58,10 +60,36 @@ WHISPER = ModalApp(
     capabilities=("faster-whisper",),
     meta_function=protocol.META_FUNCTION,
     deployment_key=protocol.DEPLOYMENT_KEY,
+    lock_file=files.LOCK_FILE,
 )
 
-# The vision app ("ingestify-vision", T4) is registered here by the slice that ships it
-APPS: Dict[str, ModalApp] = {WHISPER.feature: WHISPER}
+
+def _vision_units(result: Dict[str, Any], reported: Dict[str, Any]) -> Dict[str, Any]:
+    return {"images": len(result["images"]), "gpu": reported["gpu"], "model": reported["model"],
+            "compute_type": reported["compute_type"], "fingerprint": reported["fingerprint"]}
+
+
+# Florence-2 describe/OCR on a T4 by default (F3); its own image, protocol and fingerprint
+VISION = ModalApp(
+    feature="vision",
+    app_name=vision_protocol.APP_NAME,
+    cls_name=vision_protocol.CLS_NAME,
+    method=vision_protocol.METHOD,
+    module="workers.engines.modal_apps.vision_app",
+    protocol=vision_protocol,
+    state_dict=vision_protocol.STATE_DICT,
+    live_queue=None,
+    model={"repo": vision_protocol.MODEL_REPO, "revision": vision_protocol.MODEL_REVISION,
+           "compute_type": vision_protocol.COMPUTE_TYPE},
+    fingerprint_files=list(vision_files.SOURCE_FILES) + [vision_files.REQUIREMENTS_IN, vision_files.LOCK_FILE],
+    units=_vision_units,
+    capabilities=("florence-2",),
+    meta_function=vision_protocol.META_FUNCTION,
+    deployment_key=vision_protocol.DEPLOYMENT_KEY,
+    lock_file=vision_files.LOCK_FILE,
+)
+
+APPS: Dict[str, ModalApp] = {WHISPER.feature: WHISPER, VISION.feature: VISION}
 
 
 def app_for(feature: str) -> ModalApp:

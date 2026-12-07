@@ -123,14 +123,14 @@ def test_vision_settings_never_change_the_whisper_deploy():
 
 
 def test_a_feature_without_an_app_is_refused_everywhere():
-    with pytest.raises(ValueError, match="No Modal app serves 'vision'"):
-        apps.app_for("vision")
+    with pytest.raises(ValueError, match="No Modal app serves 'document_conversion'"):
+        apps.app_for("document_conversion")
     with pytest.raises(ValueError, match="No Modal app"):
-        fingerprint.deploy_spec("vision", {}, T4)
+        fingerprint.deploy_spec("document_conversion", {}, T4)
     a = ModalAdapter({"slug": "modal_1"}, {"token_id": "t", "token_secret": "s"}, modal_module=object())
     assert a.for_feature("transcription") is a
     with pytest.raises(ValueError):
-        a.for_feature("vision")
+        a.for_feature("document_conversion")
 
 
 class _Recorder:
@@ -304,13 +304,14 @@ def test_malformed_feature_settings_are_refused(settings, message):
         validate_engine_config("modal", config)
 
 
-def test_valid_feature_settings_pass_and_modal_still_runs_transcription_only():
+def test_valid_feature_settings_pass_and_modal_runs_transcription_and_vision_only():
     config = {"features": {"transcription": L4.model_dump(exclude_none=True)},
               "feature_settings": {"vision": {"cold_start_seconds": 45, "image_seconds": 4, "memory_mb": 4096}}}
     validate_engine_config("modal", config)
-    # Vision on Modal is switched on by the slice that ships its app, not by F1
-    with pytest.raises(CapacityError, match="cannot run vision"):
-        validate_engine_config("modal", {"features": {"vision": T4.model_dump(exclude_none=True)}})
+    # Vision on Modal is switched on by F3, which ships the ingestify-vision app
+    validate_engine_config("modal", {"features": {"vision": T4.model_dump(exclude_none=True)}})
+    with pytest.raises(CapacityError, match="cannot run document_conversion"):
+        validate_engine_config("modal", {"features": {"document_conversion": T4.model_dump(exclude_none=True)}})
 
 
 # --- the Florence footprint (catalog) ------------------------------------------------------------
