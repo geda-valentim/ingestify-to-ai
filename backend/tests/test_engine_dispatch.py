@@ -315,7 +315,9 @@ def test_a_superseded_leader_places_nothing(world, monkeypatch):
     def publish_then_lose_the_lease(celery, feature, payload, usage_id):
         real_publish(celery, feature, payload, usage_id)
         with world.Session() as db:  # the watchdog takes over in the middle of the tick
-            db.get(DispatcherLease, 1).epoch += 1
+            row = db.get(DispatcherLease, 1)
+            row.epoch += 1
+            row.holder, row.holder_kind = "watchdog:api-1", "watchdog"
             db.commit()
 
     monkeypatch.setattr(dispatch, "publish_local", publish_then_lose_the_lease)

@@ -89,10 +89,14 @@ def on_modal(world):  # noqa: F811
 
 
 def saturate_local(world):  # noqa: F811
-    """The local vision worker (capacity 1) busy with one request"""
-    first = describe(world)
-    assert tick(world).placed == [(item_of(world, first["job_id"]).id, "local", 1)]
-    assert world.in_flight(LOCAL) == 1
+    """
+    The local vision worker (capacity 1) busy with one request and one more waiting
+    on its queue (queue-ahead 1 per worker): local is full only past running + queued
+    """
+    first, second = describe(world), describe(world)
+    assert tick(world).placed == [(item_of(world, first["job_id"]).id, "local", 1),
+                                  (item_of(world, second["job_id"]).id, "local", 1)]
+    assert world.in_flight(LOCAL) == 2
     return first["job_id"]
 
 
@@ -249,8 +253,9 @@ def test_a_waiting_describe_gets_its_result_from_modal(world, api, monkeypatch):
 def test_a_user_without_remote_use_never_overflows(world, api):  # noqa: F811
     save_route(world, "local", "modal_1")
     first = describe(world, user=ALICE)
+    describe(world, user=ALICE)
     tick(world)
-    assert world.in_flight(LOCAL) == 1
+    assert world.in_flight(LOCAL) == 2  # running + queue-ahead
 
     queued = [describe(world, user=ALICE) for _ in range(THRESHOLD + 2)]
     assert item_of(world, queued[0]["job_id"]).remote_allowed is False

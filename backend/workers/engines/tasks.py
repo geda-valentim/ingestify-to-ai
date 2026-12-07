@@ -9,7 +9,8 @@ install without routes.
     refresh_speed()           learned speed/cost per (engine, feature, gpu, E) -> Redis, 1 h
 
 Ticks come from kicks (submit's probe, settles, requeues; deduplicated to one per
-500 ms) and from worker-dispatch's own beat every 5 s; the sweeper every 30 s.
+100 ms) and from worker-dispatch's own beat every 5 s; the sweeper every 30 s. The
+container runs one tick at a time (dispatcher.run_serialized).
 """
 
 import logging
@@ -95,9 +96,9 @@ def probe_media(dispatch_id: int):
 
 @celery_app.task(name="workers.engines.tasks.dispatch_tick", soft_time_limit=50, time_limit=60)
 def dispatch_tick():
-    result = dispatcher.run_tick(celery=celery_app)
-    return {"led": result.led, "epoch": result.epoch, "placed": len(result.placed),
-            "failed": len(result.failed), "drained": len(result.drained)}
+    result = dispatcher.run_serialized(celery=celery_app)
+    return {"led": result.led, "epoch": result.epoch, "rounds": result.rounds, "deferred": result.deferred,
+            "placed": result.placed, "failed": result.failed, "drained": result.drained}
 
 
 @celery_app.task(name="workers.engines.tasks.sweep_usage", soft_time_limit=50, time_limit=60)
