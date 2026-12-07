@@ -625,14 +625,16 @@ REFUSED = "refused"  # claim_remote: the engine can no longer take it; released 
 
 
 def claim_remote(usage_id: int, holder: str, attempt_key: str, check: Callable[[Session, EngineUsage, object], Optional[str]],
-                 *, session_factory=None, now: Optional[datetime] = None) -> Tuple[str, Optional[str], Optional[JobChange]]:
+                 *, session_factory=None, now: Optional[datetime] = None,
+                 local_only: Iterable[str] = ()) -> Tuple[str, Optional[str], Optional[JobChange]]:
     """
     Take a remote reservation: reserved -> spawning with a fresh attempt_key, under
     the engine's row lock, and re-check the engine (CHECK 2: paused, unhealthy,
     redeploy pending, or the budget formula no longer holding with this very
     reservation). A refusal releases the reservation and puts the subject back at
-    the head of the backlog in the same transaction. Returns (outcome, refusal
-    reason, job change to mirror).
+    the head of the backlog in the same transaction; a reason in `local_only` (the
+    item can never run on a remote engine) also takes it off every remote engine.
+    Returns (outcome, refusal reason, job change to mirror).
     """
     from shared.models import Engine
 
@@ -675,7 +677,8 @@ def claim_remote(usage_id: int, holder: str, attempt_key: str, check: Callable[[
             db.execute(update(EngineUsage).where(EngineUsage.id == usage_id)
                        .values(status="released", finished_at=now, error_code=reason[:32], actual_usd=0)
                        .execution_options(synchronize_session=False))
-            return REFUSED, reason, requeue(db, d, ("assigned",), now, job_failures=d.job_failures)
+            return REFUSED, reason, requeue(db, d, ("assigned",), now, job_failures=d.job_failures,
+                                            remote_allowed=False if reason in set(local_only) else None)
         if not cas_dispatch(db, d, ("assigned",), now, state="running"):
             db.rollback()
             return LOST, None, None

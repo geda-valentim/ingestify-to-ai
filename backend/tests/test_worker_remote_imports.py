@@ -14,7 +14,7 @@ BACKEND = Path(__file__).resolve().parent.parent
 SCRIPT = r"""
 import importlib.abc, sys
 BLOCKED = ("docling", "torch", "torchvision", "transformers", "faster_whisper", "ctranslate2", "av",
-           "playwright", "modal", "PyPDF2", "pypdf")
+           "playwright", "modal", "PyPDF2", "pypdf", "mediapipe", "onnxruntime", "cv2", "numpy")
 
 class Block(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path=None, target=None):
@@ -33,6 +33,12 @@ import shared.vision_capabilities
 # A remote document page (docling-remote D4) and what it loads lazily when it publishes
 import workers.engines.remote_docling, workers.engines.page_pipeline
 import shared.error_catalog, shared.job_source, shared.elasticsearch_client, shared.minio_client
+# A standalone faces run (faces-remote FC5) and what it loads lazily: the run's lifecycle,
+# its source preparation and step loop, the report, the datalake export and Pillow
+import workers.engines.remote_faces, workers.image_full_tasks, workers.engines.faces_core
+import shared.image_analysis, shared.image_full, shared.face_analysis, shared.datalake.service, shared.schemas
+import workers.engines.modal_apps.faces_protocol, workers.engines.modal_apps.apps
+import PIL.Image, PIL.ImageOps
 import workers.engines.modal_deploy
 import workers.engines.pipeline
 import workers.engines.adapters.modal

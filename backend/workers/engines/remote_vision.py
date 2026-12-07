@@ -16,7 +16,8 @@ ledger, engine health); this module keeps the image and the job:
     release      the handoff directory goes once the item is settled for good, never
                  when it goes back to the backlog (the next attempt may run locally)
 
-Imports nothing heavy: worker-remote has no torch, transformers or PIL.
+Imports nothing heavy: worker-remote has no torch or transformers (its only image library,
+Pillow, is for standalone faces: remote_faces.py).
 """
 
 import re

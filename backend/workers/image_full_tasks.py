@@ -36,8 +36,15 @@ class DeadlineRequest(Request):
 
 
 class Control:
-    def __init__(self, job_id, holder, fence):
+    """
+    The run's lease, checked between steps and renewed every 5 s by a daemon thread.
+    The thread also beats the attempt's accounting claim: the run's own usage_id
+    (local attempts), or `beat` when the attempt keeps its claim elsewhere (a remote
+    faces attempt: workers/engines/remote_faces.py).
+    """
+    def __init__(self, job_id, holder, fence, session_factory=None, beat=None):
         self.job_id, self.holder, self.fence = job_id, holder, fence
+        self.session_factory, self.beat = session_factory, beat
         self.reason = None
         self.last = 0
         self.stop = threading.Event()
@@ -48,7 +55,7 @@ class Control:
             return False
         if force or time.monotonic()-self.last > .5:
             try:
-                guard(self.job_id, self.holder, self.fence)
+                guard(self.job_id, self.holder, self.fence, self.session_factory)
                 self.last = time.monotonic()
             except LostLease as exc:
                 self.reason = str(exc)
@@ -60,7 +67,16 @@ class Control:
         while not self.stop.wait(5):
             if not self.check(True):
                 return
-            with SessionLocal() as db:
+            if self.beat is not None:
+                try:
+                    beating = self.beat()
+                except Exception:  # noqa: BLE001 - the next beat retries; the lease is what counts
+                    beating = True
+                if not beating:
+                    self.reason = 'accounting_claim_lost'
+                    return
+                continue
+            with (self.session_factory or SessionLocal)() as db:
                 run = db.get(Run, self.job_id)
                 usage_id = run.usage_id if run else None
             if usage_id:
@@ -68,6 +84,145 @@ class Control:
                 if not ledger.heartbeat(usage_id, self.holder):
                     self.reason = 'accounting_claim_lost'
                     return
+
+
+class SourceUnavailable(RuntimeError):
+    """The run's durable source could not be read (storage down): nothing is wrong with the image"""
+
+
+class Source:
+    """What prepare_source() leaves for the steps: the normalized bitmap and its persisted preview"""
+    def __init__(self, bitmap, width, height, preview_path, preview_png, native_prepared):
+        self.bitmap, self.width, self.height = bitmap, width, height
+        self.preview_path, self.preview_png, self.native_prepared = preview_path, preview_png, native_prepared
+
+
+def prepare_source(job_id, holder, fence, options, source, storage, *, model=None, check=None, path=None,
+                   session_factory=None):
+    """
+    Download the run's durable source, verify its checksum, decode the normalized bitmap
+    (EXIF-transposed RGB, the pixel limit checked) and persist it as the run's preview,
+    under the lease. Raises LostLease with the run's reason code for an image the run can
+    never analyse (source_checksum_mismatch, image_pixel_limit) or a lost lease, and
+    SourceUnavailable when the source cannot be read. `path` (the local worker) keeps a
+    copy on disk for the Florence model; without it nothing is written to disk.
+    """
+    factory = session_factory or SessionLocal
+    settings = get_settings()
+    try:
+        raw = storage.download_file(storage.bucket_results, source)
+    except Exception as exc:
+        raise SourceUnavailable(type(exc).__name__) from None
+    with factory() as db:
+        job = db.get(Job, job_id)
+        expected = job.file_checksum if job else None
+    if not expected or hashlib.sha256(raw).hexdigest() != expected:
+        raise LostLease('source_checksum_mismatch')
+    native_prepared = False
+    if path is not None:
+        path.write_bytes(raw)
+    if facial.profile(options) == 'image-full-v1' and hasattr(model, 'prepare_full'):
+        bitmap, width, height = model.prepare_full(path, check)
+        native_prepared = True
+    else:
+        from PIL import Image, ImageOps
+        with Image.open(path if path is not None else io.BytesIO(raw)) as opened:
+            bitmap = ImageOps.exif_transpose(opened).convert('RGB')
+        width, height = bitmap.size
+        if width * height > settings.vision_max_image_pixels:
+            bitmap.close()
+            raise LostLease('image_pixel_limit')
+    del raw
+    try:
+        preview = io.BytesIO()
+        bitmap.save(preview, format='PNG')
+        preview_data = preview.getvalue()
+        preview_path = f'images/{job_id}/preview/{fence}-{hashlib.sha256(preview_data).hexdigest()}.png'
+        if not storage.upload_file(bucket_name=storage.bucket_results, object_name=preview_path, file_data=preview_data, content_type='image/png'):
+            raise RuntimeError('Preview persistence unavailable')
+        _publish_preview(job_id, holder, fence, options, storage, model, width, height, preview_path, factory)
+    except BaseException:
+        if not native_prepared:  # a prepared model owns its bitmap (close_full)
+            bitmap.close()
+        raise
+    return Source(bitmap, width, height, preview_path, preview_data, native_prepared)
+
+
+def _publish_preview(job_id, holder, fence, options, storage, model, width, height, preview_path, factory):
+    with factory() as db:
+        job, run = locked(db, job_id)
+        from shared.image_analysis import check as check_lease, discard_object
+        try:
+            check_lease(db, job, run, holder, fence)
+        except LostLease:
+            # Fenced out (or the job settled and may have purged already): this
+            # full-size copy of the original is nobody's preview, never keep it
+            db.rollback()
+            discard_object(storage, preview_path)
+            raise
+        run.width, run.height = width, height
+        run.preview_path = preview_path
+        run.options = {**run.options, 'model': model.info() if model else options['model']}
+        db.commit()
+
+
+def drive_steps(job_id, holder, fence, storage, control, run_step, *, session_factory=None):
+    """
+    The run's step loop: freeze the faces once detection is in, take the next pending
+    step, run it (`run_step(item)` -> {output..., duration_ms}, or raises with an
+    `error_code`) and checkpoint it, until nothing is pending. A failed step is saved
+    with its code and the loop goes on; a lost lease stops it (LostLease).
+    """
+    while True:
+        if not control.check(True):
+            raise LostLease(control.reason)
+        resolve_faces(job_id, holder, fence, storage, session_factory)
+        item = next_step(job_id, holder, fence, session_factory)
+        if item == 'limit':
+            continue
+        if item is None:
+            if resolve(job_id, holder, fence, storage, session_factory):
+                continue
+            break
+        step_started = time.monotonic()
+        try:
+            output = run_step(item)
+            if not control.check(True):
+                raise LostLease(control.reason)
+            save_step(job_id, holder, fence, item, output, storage, session_factory=session_factory)
+        except LostLease:
+            raise
+        except Exception as exc:
+            # Preserve other independent outputs, without exposing exception internals.
+            logger.warning('Full vision step failed: job=%s task=%s type=%s', job_id, item['task'], type(exc).__name__)
+            duration = getattr(exc, 'replayed_duration_ms', None)  # a remote step's own time
+            if duration is None:
+                duration = round((time.monotonic()-step_started)*1000)
+            save_step(job_id, holder, fence, item, {'duration_ms': duration}, storage,
+                      reason=getattr(exc, 'error_code', 'inference_failed'), session_factory=session_factory)
+
+
+def clean_after_holder(job_id, preview_path, storage, session_factory=None):
+    """
+    A holder is done with the run (whatever happened): a deleted job loses every object,
+    a purged source its previews, and a preview this holder wrote that the run does not
+    select is discarded.
+    """
+    with (session_factory or SessionLocal)() as db:
+        job = db.get(Job, job_id)
+        deleted = job is None
+        purged = job is not None and job.source_deleted_at is not None
+        run = db.get(Run, job_id)
+        stale_preview = bool(preview_path and run is not None and run.preview_path != preview_path)
+    if deleted:
+        storage.delete_folder(storage.bucket_results, f'images/{job_id}/')
+    elif purged:
+        # The original was deleted (purge_source / DELETE /jobs/{id}/source) while
+        # this holder still ran: whatever preview it wrote must go too
+        storage.delete_folder(storage.bucket_results, f'images/{job_id}/preview/')
+    elif stale_preview:
+        from shared.image_analysis import discard_object
+        discard_object(storage, preview_path)
 
 
 @celery_app.task(bind=True, max_retries=0, name='workers.vision_tasks.run_full_image_task',
@@ -122,98 +277,44 @@ def run_full_image_task(self, job_id, usage_id=None):
         # The durable source, not a vanished handoff, is the authority.
         path = Path(settings.temp_storage_path) / 'images' / job_id / holder / 'full-source'
         path.parent.mkdir(parents=True, exist_ok=True)
-        raw = storage.download_file(storage.bucket_results, source)
-        with SessionLocal() as db:
-            job = db.get(Job, job_id)
-            expected = job.file_checksum if job else None
-        if not expected or hashlib.sha256(raw).hexdigest() != expected:
-            raise LostLease('source_checksum_mismatch')
-        path.write_bytes(raw)
-        if facial.profile(options) == 'image-full-v1' and hasattr(model, 'prepare_full'):
-            bitmap, width, height = model.prepare_full(path, control.check)
-            native_prepared = True
-        else:
-            from PIL import Image, ImageOps
-            with Image.open(path) as opened:
-                bitmap = ImageOps.exif_transpose(opened).convert('RGB')
-            width, height = bitmap.size
-            if width * height > settings.vision_max_image_pixels:
-                bitmap.close()
-                raise LostLease('image_pixel_limit')
-        preview = io.BytesIO()
-        bitmap.save(preview, format='PNG')
-        preview_data = preview.getvalue()
-        preview_path = f'images/{job_id}/preview/{fence}-{__import__("hashlib").sha256(preview_data).hexdigest()}.png'
-        if not storage.upload_file(bucket_name=storage.bucket_results, object_name=preview_path, file_data=preview_data, content_type='image/png'):
-            raise RuntimeError('Preview persistence unavailable')
-        with SessionLocal() as db:
-            job, run = locked(db, job_id)
-            from shared.image_analysis import check, discard_object
-            try:
-                check(db, job, run, holder, fence)
-            except LostLease:
-                # Fenced out (or the job settled and may have purged already): this
-                # full-size copy of the original is nobody's preview, never keep it
-                db.rollback()
-                discard_object(storage, preview_path)
-                raise
-            run.width, run.height = width, height
-            run.preview_path = preview_path
-            run.options = {**run.options, 'model': model.info() if model else options['model']}
-            db.commit()
+        prepared = prepare_source(job_id, holder, fence, options, source, storage, model=model, check=control.check,
+                                  path=path)
+        bitmap, preview_path, native_prepared = prepared.bitmap, prepared.preview_path, prepared.native_prepared
         if facial.profile(options) != 'image-full-v1':
             from workers.vision.faces import FacePipeline
             try:
                 face_pipeline = FacePipeline(facial.face_options(options), options['face_models'])
             except Exception as exc:
                 face_error = getattr(exc, 'error_code', 'face_provider_unavailable')
-        while True:
-            if not control.check(True):
-                raise LostLease(control.reason)
-            resolve_faces(job_id, holder, fence, storage)
-            item = next_step(job_id, holder, fence)
-            if item == 'limit':
-                continue
-            if item is None:
-                if resolve(job_id, holder, fence, storage):
-                    continue
-                break
+
+        def run_step(item):
+            nonlocal native_error, native_prepared
+            if item['task'] in facial.FACIAL_TASKS:
+                if face_error:
+                    from workers.vision.faces import FaceFailure
+                    raise FaceFailure(face_error)
+                return face_pipeline.analyze(bitmap, item)
             native = {'task': item['task'], 'generation': options.get('full_options', {}).get('generation', {})}
             native.update({key: item['input'][key] for key in ('text_input', 'region') if key in item['input']})
-            step_started = time.monotonic()
-            try:
-                if item['task'] in facial.FACIAL_TASKS:
-                    if face_error:
-                        from workers.vision.faces import FaceFailure
-                        raise FaceFailure(face_error)
-                    output = face_pipeline.analyze(bitmap, item)
-                else:
-                    if native_error:
-                        from workers.vision.faces import FaceFailure
-                        raise FaceFailure(native_error)
-                    if not native_prepared and hasattr(model, 'prepare_full'):
-                        try:
-                            model.prepare_full(path, control.check, bitmap=bitmap)
-                        except Exception:
-                            native_error = 'vision_provider_unavailable'
-                            raise
-                        native_prepared = True
-                        with SessionLocal() as db:
-                            job, run = locked(db, job_id)
-                            from shared.image_analysis import check
-                            check(db, job, run, holder, fence)
-                            run.options = {**run.options, 'model': model.info()}
-                            db.commit()
-                    output = model.analyze(path, native)
-                if not control.check(True):
-                    raise LostLease(control.reason)
-                save_step(job_id, holder, fence, item, output, storage)
-            except LostLease:
-                raise
-            except Exception as exc:
-                # Preserve other independent outputs, without exposing exception internals.
-                logger.warning('Full vision step failed: job=%s task=%s type=%s', job_id, item['task'], type(exc).__name__)
-                save_step(job_id, holder, fence, item, {'duration_ms': round((time.monotonic()-step_started)*1000)}, storage, reason=getattr(exc, 'error_code', 'inference_failed'))
+            if native_error:
+                from workers.vision.faces import FaceFailure
+                raise FaceFailure(native_error)
+            if not native_prepared and hasattr(model, 'prepare_full'):
+                try:
+                    model.prepare_full(path, control.check, bitmap=bitmap)
+                except Exception:
+                    native_error = 'vision_provider_unavailable'
+                    raise
+                native_prepared = True
+                with SessionLocal() as db:
+                    job, run = locked(db, job_id)
+                    from shared.image_analysis import check
+                    check(db, job, run, holder, fence)
+                    run.options = {**run.options, 'model': model.info()}
+                    db.commit()
+            return model.analyze(path, native)
+
+        drive_steps(job_id, holder, fence, storage, control, run_step)
         payload = finish(job_id, holder, fence, storage)
         return {'job_id': job_id, 'status': payload['image']['analysis_status'] if payload else 'unknown'}
     except BaseException as exc:
@@ -281,22 +382,7 @@ def run_full_image_task(self, job_id, usage_id=None):
                     _kick()
         if path:
             shutil.rmtree(path.parent, ignore_errors=True)
-        # A deleted job has no selected objects; clean this holder's late writes.
-        with SessionLocal() as db:
-            job = db.get(Job, job_id)
-            deleted = job is None
-            purged = job is not None and job.source_deleted_at is not None
-            run = db.get(Run, job_id)
-            stale_preview = bool(preview_path and run is not None and run.preview_path != preview_path)
-        if deleted:
-            storage.delete_folder(storage.bucket_results, f'images/{job_id}/')
-        elif purged:
-            # The original was deleted (purge_source / DELETE /jobs/{id}/source) while
-            # this holder still ran: whatever preview it wrote must go too
-            storage.delete_folder(storage.bucket_results, f'images/{job_id}/preview/')
-        elif stale_preview:
-            from shared.image_analysis import discard_object
-            discard_object(storage, preview_path)
+        clean_after_holder(job_id, preview_path, storage)
 
 
 def full_queue(faces_only):

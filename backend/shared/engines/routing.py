@@ -291,6 +291,11 @@ def remote_problems(engine: Engine, feature: str, fingerprint_of=None, now: Opti
             if mismatch:
                 problems.append(f"{mismatch} (engines.py modal-deploy --engine {engine.slug} "
                                 f"--feature document_conversion)")
+        elif feature == "faces" and engine.adapter_type in REMOTE_ADAPTERS:
+            from workers.engines import remote_faces
+            mismatch = remote_faces.version_problem(engine)
+            if mismatch:
+                problems.append(f"{mismatch} (engines.py modal-deploy --engine {engine.slug} --feature faces)")
     return problems
 
 
