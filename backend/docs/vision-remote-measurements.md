@@ -345,7 +345,7 @@ creates one.
 - **Throughput note for the route.** Production runs about 1.7 vision tasks per
   second at 0.3-0.4 s each. With a backlog each item needs a placement, and the
   dispatcher kick is deduplicated to one per 500 ms (the periodic tick is 5 s);
-  a kick inside the window schedules one trailing tick at its end instead of
+  a kick inside the window schedules one trailing tick 500 ms later instead of
   being dropped. Give the local vision binding a capacity of at least 2 (one item running, one
   already published), and measure the queue before the route is made active.
 - **Not in this slice.** The remote gate stays closed: the dispatcher refuses a

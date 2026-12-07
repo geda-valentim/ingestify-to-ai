@@ -269,6 +269,10 @@ def test_a_call_that_never_returns_is_cancelled_at_its_deadline_and_the_image_ke
     d = world.item(item)
     assert d.state == "waiting" and d.job_failures == 1 and d.not_before is not None
     assert image_dir(world, job_id).is_dir() and world.purged == []  # the next attempt needs it
+    # The timeout counts against vision on this account, never against the account's transcription
+    with world.Session() as db:
+        assert not db.get(Engine, MODAL).consecutive_failures
+        assert db.get(EngineFeatureState, (MODAL, "vision")).consecutive_failures == 1
 
 
 def test_a_request_the_wire_format_refuses_fails_the_job_at_once(world):
@@ -500,7 +504,12 @@ def test_a_remote_vision_success_raises_no_cost_divergence_alert(world, monkeypa
     sent = []
     monkeypatch.setattr(alerts, "alert", lambda *args, **kwargs: sent.append(args))
     item, job_id, usage_id = place_remote(world)
+    with world.Session() as db:
+        db.get(Engine, MODAL).consecutive_failures = 2  # transcription's
+        db.commit()
     assert run(world, usage_id) == "succeeded"
+    with world.Session() as db:
+        assert db.get(Engine, MODAL).consecutive_failures == 2  # a vision success does not reset it
     usage = world.usage(usage_id)
     assert float(usage.measured_seconds) > 1.3 * float(usage.reported_seconds)  # it would have diverged
     assert sent == []

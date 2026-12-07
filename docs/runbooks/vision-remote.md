@@ -125,9 +125,9 @@ $E list        # confira: local vision workers=2
 O comando muda só a capacidade declarada. O `worker-vision` continua com 1 réplica. Com 1 réplica
 viva e 2 declaradas, o despachante registra um aviso
 (`vision: 1 local workers alive of 2 configured`) a cada tick, depois de 5 min. A saúde do motor
-não muda. O controle de engines não lê esse valor sozinho. Mas uma operação de controle aplicada à
-visão local (deploy, cooldown, drain) regrava o binding com o `binding.workers` do perfil. Depois de
-qualquer operação desse tipo, confira `$E list` e declare 2 de novo, se for preciso.
+não muda. Uma operação de controle de engines aplicada à visão local (deploy, cooldown, drain)
+regrava o binding com o `binding.workers` do perfil. Depois de qualquer operação desse tipo, confira
+`$E list` e declare 2 de novo, se for preciso.
 
 Antes do passo 4, meça a fila sem a rota: `docker compose exec -T redis redis-cli llen ingestify-vision`
 algumas vezes num horário de pico. Se a fila já acumula com o tráfego direto, não ligue a rota.
