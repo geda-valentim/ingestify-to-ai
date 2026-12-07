@@ -34,7 +34,14 @@ VISION = Feature(
     "docker compose up -d --scale worker-vision={workers} worker-vision",
 )
 
-FEATURES: Dict[str, Feature] = {f.name: f for f in (TRANSCRIPTION, DOCUMENT_CONVERSION, VISION)}
+# Standalone faces (POST /images/faces, profile image-faces-v1): MediaPipe + EmotiEffLib
+# on CPU, so no GPU memory; its own lane since the faces worker split (FACES_QUEUE)
+FACES = Feature(
+    "faces", "Faces (MediaPipe + EmotiEffLib)", 0.0, "worker-faces", "faces_queue",
+    "FACES_WORKER_REPLICAS={workers} docker compose up -d worker-faces",
+)
+
+FEATURES: Dict[str, Feature] = {f.name: f for f in (TRANSCRIPTION, DOCUMENT_CONVERSION, VISION, FACES)}
 
 # Florence-2-large needs about twice the base model (docs/GPU.md)
 VISION_LARGE_VRAM_GB = 3.8
@@ -54,9 +61,25 @@ def default_vram_gb(feature: str, vision_model_id: Optional[str] = None) -> floa
     return get_feature(feature).vram_per_execution_gb
 
 
+def has_own_lane(feature: str, settings) -> bool:
+    """
+    False for faces while FACES_QUEUE equals VISION_QUEUE (the rollback of the faces
+    worker split): faces then runs on the vision workers and has no lane of its own.
+    """
+    if feature != FACES.name:
+        return True
+    return getattr(settings, FACES.local_queue_setting, None) != getattr(settings, VISION.local_queue_setting, None)
+
+
 def feature_for_queue(queue: str, settings) -> Optional[str]:
-    """The feature whose local lane is this Celery queue (None for other queues)"""
+    """
+    The feature whose local lane is this Celery queue (None for other queues). In the
+    faces rollback (FACES_QUEUE == VISION_QUEUE) that queue is vision's, never faces':
+    worker-vision must not announce a faces lane.
+    """
     for feature in FEATURES.values():
+        if not has_own_lane(feature.name, settings):
+            continue
         if getattr(settings, feature.local_queue_setting, None) == queue:
             return feature.name
     return None

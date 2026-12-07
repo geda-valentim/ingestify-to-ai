@@ -2822,7 +2822,8 @@
                   "enum": [
                     "transcription",
                     "document_conversion",
-                    "vision"
+                    "vision",
+                    "faces"
                   ],
                   "type": "string"
                 },
@@ -2940,7 +2941,8 @@
                   "enum": [
                     "transcription",
                     "document_conversion",
-                    "vision"
+                    "vision",
+                    "faces"
                   ],
                   "type": "string"
                 },

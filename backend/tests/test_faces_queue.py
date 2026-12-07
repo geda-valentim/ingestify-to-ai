@@ -41,13 +41,68 @@ def vision_route(monkeypatch):
     return placements
 
 
-def test_the_faces_queue_is_its_own_and_is_no_engine_lane():
-    from shared.engines.features import feature_for_queue
+def test_the_faces_queue_is_the_faces_engine_lane():
+    """faces-remote FC3: worker-faces is the local lane of the faces feature (heartbeat, capacity)"""
+    from shared.engines.features import feature_for_queue, has_own_lane
+    from shared.engines.dispatch import local_queue
     settings = get_settings()
     assert settings.faces_queue == 'ingestify-faces'
     assert settings.faces_queue != settings.vision_queue
-    # worker-faces never counts as vision (or any) engine capacity
-    assert feature_for_queue(settings.faces_queue, settings) is None
+    assert feature_for_queue(settings.faces_queue, settings) == 'faces'
+    assert feature_for_queue(settings.vision_queue, settings) == 'vision'
+    assert has_own_lane('faces', settings) and local_queue('faces') == settings.faces_queue
+
+
+def test_in_the_rollback_the_shared_queue_is_vision_and_faces_has_no_lane(monkeypatch):
+    """FACES_QUEUE=VISION_QUEUE: worker-vision never announces a faces lane, whatever the order"""
+    from shared.engines import features
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'faces_queue', settings.vision_queue)
+    assert features.has_own_lane('faces', settings) is False
+    assert features.feature_for_queue(settings.vision_queue, settings) == 'vision'
+    # faces listed before vision changes nothing
+    reordered = {'faces': features.FACES, **{k: v for k, v in features.FEATURES.items() if k != 'faces'}}
+    monkeypatch.setattr(features, 'FEATURES', reordered)
+    assert features.feature_for_queue(settings.vision_queue, settings) == 'vision'
+    assert features.feature_for_queue('ingestify-faces', settings) is None
+
+
+def test_the_faces_heartbeat_lane_is_published_by_worker_faces_only():
+    from shared.engines.features import feature_for_queue
+    settings = get_settings()
+    lanes = lambda queues: sorted({f for f in (feature_for_queue(q, settings) for q in queues) if f})
+    assert lanes(['ingestify-faces']) == ['faces']
+    assert lanes([settings.vision_queue]) == ['vision']
+
+
+def test_a_faces_usage_is_admitted_on_the_faces_lane(monkeypatch):
+    """run_full_image_task carries a vision_tasks name; a faces attempt is admitted as faces"""
+    from shared.engine_control import admission
+    from shared.engine_control.local_services import admission_services
+    from workers.engine_control import task_base
+    from workers.image_full_tasks import run_full_image_task
+    import shared.database as database
+    acquired = []
+    monkeypatch.setattr(get_settings(), 'engine_control_enabled', True)
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, model, key):
+            return SimpleNamespace(engine_id='local-1', feature='faces')
+    monkeypatch.setattr(database, 'SessionLocal', lambda: Session())
+    monkeypatch.setattr(admission, 'acquire', lambda feature, holder, engine_id: acquired.append((feature, engine_id)) or [])
+    monkeypatch.setattr(admission, 'release', lambda tickets: None)
+    monkeypatch.setattr('workers.engine_control.readiness.ensure', lambda: None)
+    monkeypatch.setattr(task_base.orphan_tickets, 'task_holder', lambda *a: 'h')
+    monkeypatch.setattr(run_full_image_task, 'run', lambda job_id, usage_id=None: 'ran')
+    assert run_full_image_task(job_id='j', usage_id=7) == 'ran'
+    assert acquired == [('faces', 'local-1')]
+    assert admission_services('faces') == {'worker-faces'}
 
 
 @pytest.mark.parametrize('profile', ['faces', 'full-v1', 'full-v2'])

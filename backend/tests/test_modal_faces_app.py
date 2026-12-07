@@ -704,12 +704,15 @@ def test_a_faces_binding_is_cpu_only_and_waits_for_the_engine_feature(faces_feat
         validate_engine_config("modal", {"features": {FEATURE: T4.model_dump(exclude_none=True)}})
 
 
-def test_without_the_engine_feature_a_faces_binding_is_refused(monkeypatch):
-    """Until FC3 makes faces an engine feature, a binding (and so a deploy or a placement) is refused"""
-    if FEATURE in features.FEATURES:
-        pytest.skip("faces is an engine feature (FC3)")
-    with pytest.raises(ValueError, match="Unknown feature 'faces'"):
-        validate_engine_config("modal", {"features": {FEATURE: {"workers": 1}}})
+def test_faces_is_an_engine_feature_and_a_cpu_binding_validates_on_both_adapters():
+    """FC3: faces is an engine feature (VRAM 0, worker-faces, FACES_QUEUE); its bindings name no GPU"""
+    assert features.get_feature(FEATURE) is features.FACES
+    assert features.default_vram_gb(FEATURE) == 0.0
+    validate_engine_config("modal", {"features": {FEATURE: {"workers": 1}}})
+    validate_engine_config("local", {"features": {FEATURE: {"workers": 2}}})
+    with pytest.raises(CapacityError, match="faces runs on CPU only"):
+        validate_engine_config("local", {"gpus": [{"ref": "gpu0", "vram_gb": 16}],
+                                         "features": {FEATURE: {"workers": 1, "gpu_ref": "gpu0"}}})
 
 
 def test_the_adapter_runs_an_image_on_the_faces_app():
@@ -816,22 +819,23 @@ def test_the_lock_command_compiles_the_faces_lock_from_pypi(monkeypatch):
 # --- engine control, the catalog and the seed ----------------------------------------------------
 
 
-def test_the_catalog_offers_no_faces_profile_before_faces_is_an_engine_feature(monkeypatch):
-    """Production runs FACE_ANALYSIS_ENABLED=true: the boot seed must not plan a binding FC3 has not enabled"""
+def test_the_catalog_approves_faces_modal_only_where_face_analysis_is_enabled(monkeypatch):
+    """FC3 made faces an engine feature: the boot seed plans the CPU profile only with FACE_ANALYSIS_ENABLED"""
     from shared.access import seed
     from shared.engine_control import catalog
 
-    if FEATURE in features.FEATURES:
-        pytest.skip("faces is an engine feature (FC3)")
-    monkeypatch.setattr(get_settings(), "face_analysis_enabled", True)
-    with pytest.raises(ValueError, match="MODEL_PROFILE_UNAVAILABLE"):
-        catalog.get("faces-modal", "modal", FEATURE)
     monkeypatch.setattr(seed, "installation_environment", lambda: "production")
     monkeypatch.setattr(seed, "_provider_settings", lambda db, adapter, report, key, feature: {})
+    monkeypatch.setattr(get_settings(), "face_analysis_enabled", False)
+    with pytest.raises(ValueError, match="MODEL_PROFILE_UNAVAILABLE"):
+        catalog.get("faces-modal", "modal", FEATURE)
     skipped = []
     plans = seed.catalog_plans(None, SimpleNamespace(skip=lambda key, code: skipped.append((key, code))))
     assert ("catalog:faces-modal:modal", "MODEL_NOT_APPROVED") in skipped
     assert "catalog:faces-modal:modal" not in {p["key"] for p in plans}
+    monkeypatch.setattr(get_settings(), "face_analysis_enabled", True)
+    plans = seed.catalog_plans(None, SimpleNamespace(skip=lambda key, code: None))
+    assert "catalog:faces-modal:modal" in {p["key"] for p in plans}
 
 
 def test_the_modal_descriptor_catalog_and_seed_offer_faces_on_cpu(monkeypatch, faces_feature):
