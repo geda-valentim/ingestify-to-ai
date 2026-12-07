@@ -24,7 +24,8 @@ several features with different cold starts, timeouts and memory:
     timeout = max_unit_seconds x max_units + 300
     memory  = memory_mb, at least the spec's min_memory_gib
 
-(vision: unit_seconds = image_seconds, max_units = max_images, min 4 GiB).
+(vision: unit_seconds = image_seconds, max_units = max_images, min 4 GiB;
+document_conversion: page_seconds, max_pages = 1, min 6 GiB, cold start 90 s).
 
 Pure arithmetic on Decimal: no database, no provider, importable anywhere.
 """
@@ -54,6 +55,7 @@ MICRO = Decimal("0.000001")
 
 TRANSCRIPTION = "transcription"
 VISION = "vision"
+DOCUMENT_CONVERSION = "document_conversion"
 
 # Vision defaults (Florence-2-base on a T4; backend/docs/vision-remote-measurements.md)
 DEFAULT_VISION_IMAGE_SECONDS = 4.0  # slow end per image, for the hold and the deadline
@@ -61,6 +63,15 @@ DEFAULT_VISION_MAX_IMAGE_SECONDS = 30.0  # worst single image (dense OCR), for t
 DEFAULT_VISION_MAX_IMAGES = 10  # images per call
 DEFAULT_VISION_COLD_START_SECONDS = 45.0
 VISION_MIN_MEMORY_GIB = 4.0
+
+# Docling defaults (one page per call on a T4; docling-remote X0 measurements: 0.53-0.70 s
+# per page locally on an RTX 5060 Ti, a T4 is slower and `quality` adds OCR). None of
+# these is measured on Modal yet: they are the slow end, for the hold and the deadline.
+DEFAULT_DOCLING_PAGE_SECONDS = 5.0  # per page, for the hold and the deadline
+DEFAULT_DOCLING_MAX_PAGE_SECONDS = 120.0  # worst single page (OCR, dense tables), for the function timeout
+DEFAULT_DOCLING_MAX_PAGES = 1  # the unit of remote work is one page of a split PDF
+DEFAULT_DOCLING_COLD_START_SECONDS = 90.0  # container + docling import + model load + warm-up page
+DOCLING_MIN_MEMORY_GIB = 6.0  # the local worker reached 6.1 GB RSS at its 6 GiB limit
 ENGINE_WIDE_KEYS = ("prices", "prices_as_of", "margin", "scaledown_window")
 
 
@@ -111,6 +122,18 @@ FEATURE_SPECS: Dict[str, FeatureSpec] = {
         default_max_units=DEFAULT_VISION_MAX_IMAGES,
         default_cold_start_seconds=DEFAULT_VISION_COLD_START_SECONDS,
         min_memory_gib=VISION_MIN_MEMORY_GIB,
+    ),
+    DOCUMENT_CONVERSION: FeatureSpec(
+        DOCUMENT_CONVERSION, "pages",
+        keys={"cold_start_seconds": (1, 600), "page_seconds": (0.05, 600), "max_page_seconds": (1, 3600),
+              "max_pages": (1, 1000), "memory_mb": (1024, 65536), "scaledown_window": (2, 3600),
+              "margin": (0, 5)},
+        unit_seconds_key="page_seconds", max_unit_seconds_key="max_page_seconds", max_units_key="max_pages",
+        default_unit_seconds=DEFAULT_DOCLING_PAGE_SECONDS,
+        default_max_unit_seconds=DEFAULT_DOCLING_MAX_PAGE_SECONDS,
+        default_max_units=DEFAULT_DOCLING_MAX_PAGES,
+        default_cold_start_seconds=DEFAULT_DOCLING_COLD_START_SECONDS,
+        min_memory_gib=DOCLING_MIN_MEMORY_GIB,
     ),
 }
 

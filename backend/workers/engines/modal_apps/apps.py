@@ -15,7 +15,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Dict, List, Optional
 
-from workers.engines.modal_apps import files, protocol, vision_files, vision_protocol
+from workers.engines.modal_apps import docling_files, docling_protocol, files, protocol, vision_files, vision_protocol
 
 
 @dataclass(frozen=True)
@@ -38,6 +38,10 @@ class ModalApp:
     deployment_key: str = "deployment"
     # The hashed requirements lock the image installs (a deploy refuses an unhashed one)
     lock_file: Optional[Path] = None
+    # meta() keys a deploy must find with exactly these values (else it is not recorded)
+    meta_expect: Dict[str, Any] = field(default_factory=dict)
+    # meta() keys copied into the engine's deployment entry (what later checks compare)
+    meta_record: tuple = ()
 
 
 def _whisper_units(result: Dict[str, Any], reported: Dict[str, Any]) -> Dict[str, Any]:
@@ -89,7 +93,36 @@ VISION = ModalApp(
     lock_file=vision_files.LOCK_FILE,
 )
 
-APPS: Dict[str, ModalApp] = {WHISPER.feature: WHISPER, VISION.feature: VISION}
+def _docling_units(result: Dict[str, Any], reported: Dict[str, Any]) -> Dict[str, Any]:
+    return {"pages": result["page_count"], "gpu": reported["gpu"], "model": reported["model"],
+            "compute_type": reported["compute_type"], "fingerprint": reported["fingerprint"],
+            "docling_version": reported["docling_version"]}
+
+
+# Docling (the local worker's version and models) on a T4 by default (docling-remote, D3)
+DOCLING = ModalApp(
+    feature="document_conversion",
+    app_name=docling_protocol.APP_NAME,
+    cls_name=docling_protocol.CLS_NAME,
+    method=docling_protocol.METHOD,
+    module="workers.engines.modal_apps.docling_app",
+    protocol=docling_protocol,
+    state_dict=docling_protocol.STATE_DICT,
+    live_queue=None,
+    model={"repo": docling_protocol.MODEL_REPO, "revision": docling_protocol.MODEL_REVISION,
+           "compute_type": docling_protocol.COMPUTE_TYPE, "docling_version": docling_protocol.DOCLING_VERSION,
+           "tableformer": f"{docling_protocol.MODELS[1]['repo']}@{docling_protocol.MODELS[1]['revision']}"},
+    fingerprint_files=list(docling_files.SOURCE_FILES) + [docling_files.REQUIREMENTS_IN, docling_files.LOCK_FILE],
+    units=_docling_units,
+    capabilities=("docling",),
+    meta_function=docling_protocol.META_FUNCTION,
+    deployment_key=docling_protocol.DEPLOYMENT_KEY,
+    lock_file=docling_files.LOCK_FILE,
+    meta_expect={"docling_version": docling_protocol.DOCLING_VERSION},
+    meta_record=("docling_version", "versions", "models"),
+)
+
+APPS: Dict[str, ModalApp] = {WHISPER.feature: WHISPER, VISION.feature: VISION, DOCLING.feature: DOCLING}
 
 
 def app_for(feature: str) -> ModalApp:

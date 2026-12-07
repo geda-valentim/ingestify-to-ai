@@ -1,0 +1,51 @@
+# Inputs of the Modal Docling image, app ingestify-docling (docling-remote, D3).
+# The same versions as the local worker image (requirements-base.txt for the four
+# docling packages, requirements-cuda.txt for torch/torchvision, and the worker's
+# resolved set for the rest), so a page converted on either engine runs the same
+# docling code with the same layout/table models. Torch comes from the cu129
+# index, like the local CUDA build; a T4 is sm_75.
+#
+# The pins below the docling packages are what the worker image resolved
+# (`pip freeze` in ingestify-to-ai-worker, 2026-12-07); without them a fresh
+# resolve takes newer pydantic/httpx than the worker runs.
+#
+# The image installs requirements-docling-modal.lock - every transitive pin WITH
+# sha256 hashes (pip --require-hashes --no-deps). RapidOCR's ONNX models ship in
+# the rapidocr wheel, so the lock's hashes cover them too. Regenerate the lock
+# after changing this file, on a machine that can reach PyPI and the torch index
+# (it never talks to Modal):
+#
+#     python scripts/engines.py modal-lock --feature document_conversion
+#
+# which runs: uv pip compile requirements-docling-modal.in --generate-hashes
+#             --python-version 3.13 --python-platform x86_64-manylinux_2_28
+#             --emit-index-url --index-strategy unsafe-best-match
+--index-url https://download.pytorch.org/whl/cu129
+--extra-index-url https://pypi.org/simple
+
+docling==2.156.0
+docling-slim==2.156.0
+docling-core==2.109.0
+docling-parse==7.28.0
+docling-ibm-models==4.0.5
+torch==2.13.0+cu129
+torchvision==0.28.0+cu129
+huggingface_hub==1.33.0
+transformers==5.24.1
+tokenizers==0.23.3
+safetensors==0.8.0
+accelerate==1.16.0
+pillow==11.3.0
+numpy==2.5.5
+scipy==1.18.1
+onnxruntime==1.32.0
+rapidocr==3.10.0
+opencv-python-headless==5.1.0.95
+pypdfium2==5.15.2
+pydantic==2.13.5
+pydantic-core==2.46.5
+pydantic-settings==2.15.0
+httpx==0.28.1
+packaging==26.3
+python-dotenv==1.0.0
+websockets==17.2

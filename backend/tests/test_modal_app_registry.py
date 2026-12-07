@@ -123,14 +123,15 @@ def test_vision_settings_never_change_the_whisper_deploy():
 
 
 def test_a_feature_without_an_app_is_refused_everywhere():
-    with pytest.raises(ValueError, match="No Modal app serves 'document_conversion'"):
-        apps.app_for("document_conversion")
+    # document_conversion has its app since docling-remote D3; live-transcription never had one
+    with pytest.raises(ValueError, match="No Modal app serves 'live-transcription'"):
+        apps.app_for("live-transcription")
     with pytest.raises(ValueError, match="No Modal app"):
-        fingerprint.deploy_spec("document_conversion", {}, T4)
+        fingerprint.deploy_spec("live-transcription", {}, T4)
     a = ModalAdapter({"slug": "modal_1"}, {"token_id": "t", "token_secret": "s"}, modal_module=object())
     assert a.for_feature("transcription") is a
     with pytest.raises(ValueError):
-        a.for_feature("document_conversion")
+        a.for_feature("live-transcription")
 
 
 class _Recorder:
@@ -244,7 +245,7 @@ def test_vision_is_priced_per_image_with_its_own_cold_start_memory_and_timeout()
     assert pricing.deadline_seconds(hold, rate) == pytest.approx(76.8, abs=0.01)
     assert pricing.hold_usd({}, T4, 10, feature="vision") == pricing.round_up(
         Decimal(str(40 + 15 + 45)) * rate * Decimal("1.2"))
-    assert pricing.UNITS == {"transcription": "media_seconds", "vision": "images"}
+    assert pricing.UNITS == {"transcription": "media_seconds", "vision": "images", "document_conversion": "pages"}
 
 
 @pytest.mark.parametrize("images", [None, 0, -1, 1.5, True, 11])
@@ -272,7 +273,7 @@ def test_vision_reads_its_section_and_the_engine_wide_keys_only():
     with pytest.raises(ValueError, match="at least 4096 MiB"):
         pricing.memory_gib({"feature_settings": {"vision": {"memory_mb": 2048}}}, T4, "vision")
     with pytest.raises(ValueError, match="No remote pricing"):
-        pricing.rate_usd_per_s({}, T4, "document_conversion")
+        pricing.rate_usd_per_s({}, T4, "live-transcription")
 
 
 def test_the_executor_reserves_in_the_items_unit():
@@ -304,12 +305,18 @@ def test_malformed_feature_settings_are_refused(settings, message):
         validate_engine_config("modal", config)
 
 
-def test_valid_feature_settings_pass_and_modal_runs_transcription_and_vision_only():
+def test_valid_feature_settings_pass_and_modal_runs_transcription_and_vision_only(monkeypatch):
     config = {"features": {"transcription": L4.model_dump(exclude_none=True)},
               "feature_settings": {"vision": {"cold_start_seconds": 45, "image_seconds": 4, "memory_mb": 4096}}}
     validate_engine_config("modal", config)
-    # Vision on Modal is switched on by F3, which ships the ingestify-vision app
+    # Vision on Modal is switched on by F3, which ships the ingestify-vision app, and
+    # document_conversion by docling-remote D3 (ingestify-docling)
     validate_engine_config("modal", {"features": {"vision": T4.model_dump(exclude_none=True)}})
+    validate_engine_config("modal", {"features": {"document_conversion": T4.model_dump(exclude_none=True)}})
+    # What the Modal descriptor does not list stays refused
+    from shared.engine_control import registry
+    narrowed = dict(registry.descriptor("modal"), features=["transcription", "vision"])
+    monkeypatch.setitem(registry._registry, ("modal", 1), (narrowed, registry._registry[("modal", 1)][1]))
     with pytest.raises(CapacityError, match="cannot run document_conversion"):
         validate_engine_config("modal", {"features": {"document_conversion": T4.model_dump(exclude_none=True)}})
 

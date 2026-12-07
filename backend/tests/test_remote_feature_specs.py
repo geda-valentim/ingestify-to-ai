@@ -68,7 +68,9 @@ def test_whisper_and_vision_fingerprints_and_holds_are_unchanged(feature, config
 
 def test_vision_spec_keeps_the_legacy_names_and_values():
     spec = pricing.FEATURE_SPECS["vision"]
-    assert pricing.UNITS == {"transcription": "media_seconds", "vision": "images"}
+    # docling-remote D3 adds document_conversion; the two older units are unchanged
+    assert {k: pricing.UNITS[k] for k in ("transcription", "vision")} == {"transcription": "media_seconds",
+                                                                          "vision": "images"}
     assert spec.sectioned and not spec.cpu_only and spec.min_memory_gib == pricing.VISION_MIN_MEMORY_GIB == 4.0
     assert pricing.VISION_KEYS is spec.keys
     assert (spec.default_unit_seconds, spec.default_max_unit_seconds, spec.default_max_units,
@@ -80,7 +82,7 @@ def test_vision_spec_keeps_the_legacy_names_and_values():
     with pytest.raises(ValueError, match="11 images exceed max_images of the vision function"):
         pricing.hold_usd({}, T4, 11, feature="vision")
     with pytest.raises(ValueError, match="No remote pricing"):
-        pricing.spec_for("document_conversion")
+        pricing.spec_for("live-transcription")  # document_conversion is priced since docling-remote D3
     # an extension adapter's feature keeps the engine-wide control keys
     assert pricing.control_config({}, "custom", 5000) == {"control_fingerprint_version": 2,
                                                           "control_memory_mb": 5000}

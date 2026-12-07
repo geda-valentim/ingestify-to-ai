@@ -116,7 +116,11 @@ class RemoteExecutor:
 
     def estimate(self, engine: Engine, binding: Binding, item: JobDispatch, db=None) -> Decimal:
         strategy = REMOTE_FEATURES.get(item.feature)
-        if strategy is None:  # no remote strategy: pricing refuses the feature
+        if strategy is None:
+            if item.feature in pricing.FEATURE_SPECS:
+                # Priced (its Modal app exists) but no executor yet: never placed remotely
+                raise ValueError(f"No remote executor for {item.feature!r} yet; it runs on local engines only")
+            # no remote strategy: pricing refuses the feature
             return pricing.hold_usd(engine.config or {}, binding, units_of(item), feature=item.feature)
         return strategy.estimate(engine, binding, item, db)
 

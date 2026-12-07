@@ -686,7 +686,7 @@ def test_a_vision_deploy_dry_run_and_a_plan_name_the_vision_lock(deploy_world, m
 def test_the_modal_descriptor_and_catalog_offer_vision_with_the_pinned_model(monkeypatch):
     from shared.engine_control import catalog, registry
 
-    assert registry.descriptor("modal")["features"] == ["transcription", "vision"]
+    assert registry.descriptor("modal")["features"][:2] == ["transcription", "vision"]
     monkeypatch.setattr(get_settings(), "vision_provider", "florence2")
     monkeypatch.setattr(get_settings(), "enable_image_description", True)
     profile = catalog.get("vision-modal", "modal", "vision")

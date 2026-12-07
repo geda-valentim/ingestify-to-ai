@@ -96,9 +96,15 @@ def test_modal_gpu_must_be_offered_and_within_the_account_limit():
     validate_engine_config("modal", {"account_max_gpus": 12, "features": {"transcription": {"gpu_type": "T4", "workers": 11}}})
 
 
-def test_modal_runs_only_what_its_adapter_supports():
-    # Transcription and, since vision-remote F3, vision (the ingestify-vision app)
+def test_modal_runs_only_what_its_adapter_supports(monkeypatch):
+    # Transcription, since vision-remote F3 vision (ingestify-vision), and since
+    # docling-remote D3 document_conversion (ingestify-docling)
     validate_engine_config("modal", {"features": {"vision": {"gpu_type": "L4", "workers": 1}}})
+    validate_engine_config("modal", {"features": {"document_conversion": {"gpu_type": "T4", "workers": 1}}})
+    # A feature the Modal descriptor does not list is still refused
+    from shared.engine_control import registry
+    narrowed = dict(registry.descriptor("modal"), features=["transcription", "vision"])
+    monkeypatch.setitem(registry._registry, ("modal", 1), (narrowed, registry._registry[("modal", 1)][1]))
     with pytest.raises(CapacityError, match="cannot run document_conversion"):
         validate_engine_config("modal", {"features": {"document_conversion": {"gpu_type": "L4", "workers": 1}}})
 

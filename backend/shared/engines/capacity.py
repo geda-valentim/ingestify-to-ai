@@ -25,7 +25,7 @@ LOCAL_GPU_MAX_E = 1
 
 ADAPTER_FEATURES = {
     "local": set(FEATURES),
-    "modal": {"transcription", "vision"},
+    "modal": {"transcription", "vision", "document_conversion"},
 }
 
 

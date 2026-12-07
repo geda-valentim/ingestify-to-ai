@@ -1,7 +1,8 @@
 """
 Deploy a feature's Modal app to one Modal account, and verify it (spec 0003, 4.11).
 Each feature has its own app (modal_apps/apps.py): `ingestify-whisper` for
-transcription, `ingestify-vision` for vision (vision-remote, F3).
+transcription, `ingestify-vision` for vision (vision-remote, F3), `ingestify-docling`
+for document_conversion (docling-remote, D3).
 
     python scripts/engines.py modal-deploy --engine modal_1 [--feature vision] [--dry-run] [--allow-unhashed]
     python scripts/engines.py modal-deploy --all [--feature vision] [--dry-run]   every account with a binding
@@ -168,10 +169,15 @@ def deploy(
                 or meta.get("protocol") != app.protocol.PROTOCOL_VERSION:
             raise DeployError(f"The account does not serve what was deployed: meta() answered "
                               f"{redact(json.dumps(meta, default=str))[:300]}")
+        for key, expected in app.meta_expect.items():
+            if meta.get(key) != expected:
+                raise DeployError(f"The account serves {key} {str(meta.get(key))[:64]!r}, expected {expected!r}: "
+                                  f"not recorded")
         verified_at = datetime.utcnow().isoformat()
         entry = {"fingerprint": spec["fingerprint"], "protocol": app.protocol.PROTOCOL_VERSION,
                  "binding": p["binding"], "verified_at": verified_at, "app": app.app_name,
                  "decorator": spec["decorator"], "hashed": p["hashed"], "capabilities": meta.get("capabilities", [])}
+        entry.update({key: meta.get(key) for key in app.meta_record})
         if control_profile:
             entry['control_protocol'] = 1
         if cli_admission:
@@ -179,7 +185,8 @@ def deploy(
         elif operation_id and effect_admission:
             effect_admission("deploy:record")
         adapter.record_deployment({"fingerprint": spec["fingerprint"], "protocol": app.protocol.PROTOCOL_VERSION,
-                                   "verified_at": verified_at, "capabilities": meta.get("capabilities", [])})
+                                   "verified_at": verified_at, "capabilities": meta.get("capabilities", []),
+                                   **{key: meta.get(key) for key in app.meta_record}})
         if not operation_id:
             if cli_admission:
                 legacy.confirm_cli_deploy(db, engine, cli_admission, original_version)

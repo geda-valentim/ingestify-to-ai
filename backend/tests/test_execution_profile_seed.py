@@ -195,7 +195,8 @@ def test_every_approved_catalog_model_gets_a_published_default_profile(Session):
                 assert s["provider_settings"] == {"host_id": "host-1"}
             else:
                 assert s["provider_settings"] == {}
-                assert s["binding"]["gpu_type"] == "L4"
+                # L4 unless the feature's model fits a T4 (vision, document_conversion)
+                assert s["binding"]["gpu_type"] == seed.MODAL_FEATURE_GPU.get(m["feature"], "L4")
     unapproved = {f"catalog:{m['id']}:{a}" for m in catalog.profiles() if not m["approved"] for a in m["adapters"]}
     assert unapproved  # live-local with live transcription off
     assert {r["key"] for r in report.skipped if r["reason"] == "MODEL_NOT_APPROVED"} == unapproved
