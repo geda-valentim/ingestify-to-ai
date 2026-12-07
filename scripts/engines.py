@@ -28,7 +28,7 @@ Manage execution engines (spec 0003) from the server shell.
     python scripts/engines.py routes set transcription --step local [--step "modal_1,modal_2 fill_first min_wait=600"]
         [--max-attempts 3] [--fallback local_direct|hold] [--on-no-engine hold|fail --fail-after 3600]
         [--max-wait 21600]
-    python scripts/engines.py routes set document_conversion --step local
+    python scripts/engines.py routes set document_conversion --step local [--step "modal_1,modal_2,modal_3,modal_4 min_backlog=260"] [--user-limit-usd 5]
     python scripts/engines.py routes set vision --step local [--step "modal_1,modal_2,modal_3,modal_4 min_backlog=15"]
     python scripts/engines.py routes delete transcription
         Feature routes (spec 0003): with a route, the feature's items queue in the
@@ -37,10 +37,11 @@ Manage execution engines (spec 0003) from the server shell.
         PDF page, vision per /images/describe|ocr request (/images/analyze is placed
         inline by the API, on local engines only). Deleting a route drains its
         backlog back to the default path. A remote step needs its engines active and
-        deployed, and a running worker-remote; document_conversion takes local steps
-        only. A vision route with a remote step needs a local step, cannot mix local
-        and remote engines in one step, and its remote steps overflow: without
-        min_wait/min_backlog they get min_backlog=15 (docs/runbooks/vision-remote.md).
+        deployed, and a running worker-remote. A vision or document_conversion route
+        with a remote step needs a local step, cannot mix local and remote engines in
+        one step, and its remote steps overflow: without min_wait/min_backlog they get
+        min_backlog=15 for vision (docs/runbooks/vision-remote.md) and min_backlog=260
+        for pages (docs/runbooks/docling-remote.md).
 
     python scripts/engines.py budget modal_1 --limit-usd 30 [--min-remaining-usd 0.5] [--tz UTC] [--anchor-day 1]
     python scripts/engines.py activate modal_1 | pause modal_1
@@ -51,21 +52,24 @@ Manage execution engines (spec 0003) from the server shell.
   service holding the private keys:
     docker compose --profile engines run --rm worker-remote python scripts/engines.py ...
 
-    python scripts/engines.py modal-lock [--feature vision]
+    python scripts/engines.py modal-lock [--feature vision|document_conversion]
         Regenerate the feature's hashed lock (every pin with sha256 hashes) with
         `uv pip compile`: requirements-whisper-modal.lock for transcription (the
-        default), requirements-vision-modal.lock for vision. Talks to the package
-        indexes only.
+        default), requirements-vision-modal.lock for vision,
+        requirements-docling-modal.lock for document_conversion. Talks to the
+        package indexes only.
 
     python scripts/engines.py test --engine modal_1 [--spend]
         Open the engine's credentials and check them against Modal: auth,
         workspace, is the app deployed. Starts no container. --spend also reads the
         account's billing report for the current period (free).
 
-    python scripts/engines.py modal-deploy --engine modal_1 [--feature transcription|vision] [--dry-run] [--allow-unhashed]
-        Build and deploy the feature's app (ingestify-whisper, or ingestify-vision
-        for vision) with the engine's binding, verify it with the CPU-only meta()
-        function, and record the fingerprint on the engine.
+    python scripts/engines.py modal-deploy --engine modal_1 [--feature transcription|vision|document_conversion] [--dry-run] [--allow-unhashed]
+        Build and deploy the feature's app (ingestify-whisper, ingestify-vision for
+        vision, ingestify-docling for document_conversion) with the engine's
+        binding, verify it with the CPU-only meta() function, and record the
+        fingerprint on the engine (document_conversion also records the deployed
+        docling version and model manifest).
 
   Several accounts (slice 4c), each in turn - one failing never stops the next:
     python scripts/engines.py modal-deploy --all [--dry-run]
@@ -310,8 +314,11 @@ def _remote(args) -> int:
     if args.command == "modal-lock":
         import subprocess
 
-        if args.feature == "vision":
-            from workers.engines.modal_apps.vision_files import LOCK_FILE, REQUIREMENTS_IN
+        if args.feature in ("vision", "document_conversion"):
+            if args.feature == "vision":
+                from workers.engines.modal_apps.vision_files import LOCK_FILE, REQUIREMENTS_IN
+            else:
+                from workers.engines.modal_apps.docling_files import LOCK_FILE, REQUIREMENTS_IN
             # torch comes from the cu129 index named in the .in; the lock keeps the index lines
             extra = ["--emit-index-url", "--index-strategy", "unsafe-best-match"]
         else:
@@ -503,7 +510,7 @@ def main(argv=None) -> int:
         life.add_argument("engine")
 
     lock_p = sub.add_parser("modal-lock", help="regenerate the hashed requirements lock of a Modal image")
-    lock_p.add_argument("--feature", default="transcription", choices=("transcription", "vision"))
+    lock_p.add_argument("--feature", default="transcription", choices=("transcription", "vision", "document_conversion"))
     test = sub.add_parser("test", help="check a remote engine's credentials and deployment (no GPU)")
     test.add_argument("--engine", help="slug, e.g. modal_1")
     test.add_argument("--all", action="store_true", help="every remote engine with credentials, in turn")

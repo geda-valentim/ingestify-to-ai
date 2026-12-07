@@ -138,8 +138,9 @@ MODAL = dict(
     ],
     fields=COMMON,
     provider_fields=[],
-    # vision: the ingestify-vision app (F3); routes still keep vision local until its executor ships
-    features=["transcription", "vision"],
+    # vision: the ingestify-vision app (F3); document_conversion: the ingestify-docling app
+    # (docling-remote D3) - routes keep Docling local until its remote executor ships
+    features=["transcription", "vision", "document_conversion"],
     actions=[
         "test",
         "reconcile",

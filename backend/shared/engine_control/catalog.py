@@ -6,7 +6,7 @@ from shared.engines.features import default_vram_gb
 
 def profiles():
     s = get_settings()
-    from workers.engines.modal_apps import protocol, vision_protocol
+    from workers.engines.modal_apps import docling_protocol, protocol, vision_protocol
 
     builtins = [
         dict(
@@ -74,6 +74,22 @@ def profiles():
             and s.enable_image_description
             and s.vision_model_id == vision_protocol.MODEL_REPO
             and s.vision_model_revision == vision_protocol.MODEL_REVISION,
+        ),
+        dict(
+            # The Modal app pins the local worker's docling version and model snapshots
+            # (docling_protocol, checked against requirements-base.txt by the tests); a
+            # T4 holds the layout and table models with room to spare
+            id="docling-modal",
+            title=f"Docling {docling_protocol.DOCLING_VERSION} / Modal",
+            feature="document_conversion",
+            adapters=["modal"],
+            backend="docling",
+            model=docling_protocol.MODEL_REPO,
+            revision=docling_protocol.MODEL_REVISION,
+            compute_type=docling_protocol.COMPUTE_TYPE,
+            footprint_gb=default_vram_gb("document_conversion"),
+            device="cuda",
+            approved=True,
         ),
         dict(
             id="live-local",

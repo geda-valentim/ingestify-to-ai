@@ -441,6 +441,9 @@ def _ineligible(tick: _Tick, engine: Engine, cand: JobDispatch, feature: str, bl
             return "local_only"
         if not cand.remote_allowed:
             return "not_remote_allowed"
+        refusal = dispatch.remote_refusal(feature, cand.payload, cand.media_bytes)
+        if refusal:
+            return refusal  # a page that only the local worker can run (assets, page retry)
         if _unprobed(cand):
             return "not_probed"
         if cand.solo and binding.executions_per_worker > 1:
@@ -761,7 +764,8 @@ def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: En
     binding = bindings(engine.config or {}).get(route.feature)
     if step is None or executor is None or binding is None:
         return False
-    if executor.remote and (not cand.remote_allowed or _unprobed(cand)):
+    if executor.remote and (not cand.remote_allowed or _unprobed(cand)
+                            or dispatch.remote_refusal(route.feature, cand.payload, cand.media_bytes)):
         return False
     if _remote(engine, executor) and not _may_use_remote(tick, db, route, cand):
         return False  # it could never run there: passing it over is not a skip

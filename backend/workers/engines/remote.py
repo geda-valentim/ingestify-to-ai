@@ -21,10 +21,18 @@ worker-remote side - run(usage_id), one thread per in-flight item:
              requeue at the head of the backlog off this engine (engine errors do not
              count toward max_attempts)
 
-A vision item (vision-remote, F5) takes the same path on the ingestify-vision app:
-remote_vision.py reads its image, builds the batch and ends the job like the local
-vision task; an image the container reports with a Florence code fails the job with
-that code, settled without blaming the engine.
+What differs per feature is a RemoteFeature strategy (REMOTE_FEATURES): where the
+input comes from, what the request carries, how a result ends the job, whether
+the input is released once settled, and whether an item error blames the engine.
+The money (claim, deadline, settle, ledger, health) is the same for all of them.
+A vision item (vision-remote, F5) runs on the ingestify-vision app: remote_vision.py
+reads its image, builds the batch and ends the job like the local vision task; an
+image the container reports with a Florence code fails the job with that code,
+settled without blaming the engine. A document page (docling-remote, D4) runs on the
+ingestify-docling app: remote_docling.py checks that the page may leave (no image
+assets, a split page file) and that the deployed docling is the local workers', and
+publishes the page through page_pipeline like the local task; the MAIN job's own
+status is never touched (the backlog subject is the page, job_id its parent).
 
 A redelivered or republished message finds its row out of `reserved`: with a live
 holder it is acknowledged; with a dead one it is taken over and the recorded call
@@ -36,6 +44,7 @@ import functools
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -47,7 +56,7 @@ from shared.engines import alerts, budget, budget_watch, dispatch, feature_healt
 from shared.engines.capacity import Binding, bindings, deploy_state
 from shared.engines.redact import redact, register_secret
 from shared.models import Engine, EngineUsage, Job, JobDispatch, JobStatus
-from workers.engines import remote_vision
+from workers.engines import remote_docling, remote_vision
 from workers.engines.base import EngineError, ErrorCode, ExecutionContext
 
 logger = logging.getLogger(__name__)
@@ -99,9 +108,17 @@ def expected_fingerprint(engine: Engine, feature: str, binding: Binding) -> str:
 
 
 def engine_deploy_state(engine: Engine, feature: str, binding: Binding) -> str:
-    """deployed | not_deployed | needs_redeploy - binding and code both as recorded by the last deploy"""
-    return deploy_state(engine.adapter_type, engine.deployments, feature, binding,
-                        expected_fingerprint=expected_fingerprint(engine, feature, binding))
+    """
+    deployed | not_deployed | needs_redeploy - binding and code both as recorded by the
+    last deploy. A Docling app whose recorded docling differs from the local workers'
+    needs a redeploy too (remote_docling.version_problem), so the dispatcher never
+    places a page there.
+    """
+    state = deploy_state(engine.adapter_type, engine.deployments, feature, binding,
+                         expected_fingerprint=expected_fingerprint(engine, feature, binding))
+    if state == "deployed" and feature == pricing.DOCUMENT_CONVERSION and remote_docling.version_problem(engine):
+        return "needs_redeploy"
+    return state
 
 
 class RemoteExecutor:
@@ -111,17 +128,14 @@ class RemoteExecutor:
     wants_db = True  # the estimate reads the key's learned speed (shared/engines/speed.py)
 
     def estimate(self, engine: Engine, binding: Binding, item: JobDispatch, db=None) -> Decimal:
-        if item.feature != pricing.TRANSCRIPTION:
-            # Units per feature (pricing.UNITS); vision has no learned speed yet: the worst case
+        strategy = REMOTE_FEATURES.get(item.feature)
+        if strategy is None:
+            if item.feature in pricing.FEATURE_SPECS:
+                # Priced (its Modal app exists) but no executor yet: never placed remotely
+                raise ValueError(f"No remote executor for {item.feature!r} yet; it runs on local engines only")
+            # no remote strategy: pricing refuses the feature
             return pricing.hold_usd(engine.config or {}, binding, units_of(item), feature=item.feature)
-        stats = None
-        profile = ((((item.payload or {}).get('kwargs') or {}).get('options') or {}).get('transcription_profile') or {})
-        if db is not None and profile.get('provider') != 'whisperx':
-            try:
-                stats = speed.get_stats(db, engine.id, item.feature, binding.gpu_type, binding.executions_per_worker)
-            except Exception as e:  # never block placement on the cache: the defaults are the worst case
-                logger.warning(f"[ENGINES] Speed of {engine.slug} unavailable, using the defaults: {type(e).__name__}")
-        return pricing.hold_usd(engine.config or {}, binding, float(item.media_seconds), stats)
+        return strategy.estimate(engine, binding, item, db)
 
     def reservation_values(self, engine: Engine, binding: Binding, feature: str) -> Dict[str, Any]:
         config = engine.config or {}
@@ -152,6 +166,258 @@ def for_feature(adapter, feature: str):
     """The adapter's view of `feature`'s app; adapters with one app (and test fakes) are used as they are"""
     view = getattr(adapter, "for_feature", None)
     return view(feature) if view is not None else adapter
+
+
+# --- per-feature strategy ----------------------------------------------------------------
+
+
+class Attempt:
+    """What a strategy knows about the attempt in flight (one per _execute)"""
+
+    def __init__(self, *, usage: EngineUsage, engine: Engine, item: JobDispatch, holder: str, rate: Decimal,
+                 session_factory, redis_client, es_client, finish: Optional[Callable], celery=None):
+        self.usage, self.engine, self.item, self.holder, self.rate = usage, engine, item, holder, rate
+        self.usage_id, self.job_id, self.payload = usage.id, usage.job_id, item.payload
+        self.kwargs = self.payload.get("kwargs") or {}
+        self.options = self.kwargs.get("options") or {}
+        self.session_factory, self.redis_client, self.es_client, self.finish = (
+            session_factory, redis_client, es_client, finish)
+        self.celery = celery
+        self.operation: Optional[str] = None  # vision: describe | ocr
+        self.page: Optional[remote_docling.PageItem] = None  # document_conversion
+
+    def budget_seconds(self) -> float:
+        return pricing.deadline_seconds(self.usage.reserved_usd, self.rate)
+
+
+class RemoteFeature:
+    """
+    How one feature's item runs on a remote engine; remote._execute keeps the money.
+    The default is a feature priced per unit (pricing.FEATURE_SPECS) at its worst case.
+    """
+    feature: str = ""
+    releases_input = False  # the input goes once the item is settled for good (never when it is requeued)
+    check_divergence = True  # compare the executor's clock with the container's (E = 1)
+    # finish() already wrote the item's failure to Redis (vision); False: the ledger's change is mirrored
+    mirrors_item_error = True
+
+    def estimate(self, engine: Engine, binding: Binding, item: JobDispatch, db=None) -> Decimal:
+        # Units per feature (pricing.UNITS); no learned speed yet: the worst case
+        return pricing.hold_usd(engine.config or {}, binding, units_of(item), feature=item.feature)
+
+    def begin(self, a: Attempt, ctx: ExecutionContext) -> None:
+        """Read the request and wire progress, before the job is loaded"""
+
+    def with_job(self, a: Attempt, ctx: ExecutionContext, job_row: Job) -> None:
+        """Adjust the request with what the job row says (profile...)"""
+
+    def resolve_input(self, a: Attempt, job_row: Job) -> Path:
+        raise NotImplementedError
+
+    def mark_processing(self, a: Attempt) -> None:
+        """The subject is being worked on (the job row and its Redis status), once its input is resolved"""
+        _set_processing(a.session_factory, a.redis_client, a.job_id)
+
+    def deadline_seconds(self, a: Attempt) -> float:
+        """How long the attempt may run: the reservation (E = 1)"""
+        return a.budget_seconds()
+
+    def before_spawn(self, a: Attempt) -> None:
+        """A fresh spawn is about to go out"""
+
+    def media(self, a: Attempt, path: Path):
+        """The bytes sent with the spawn, or a callable loading them inside the upload slot"""
+        return path.read_bytes
+
+    def options(self, a: Attempt) -> Dict[str, Any]:
+        return dict(a.options)
+
+    def spawn_extra(self, a: Attempt) -> Dict[str, Any]:
+        """Extra keyword arguments of adapter.execute"""
+        return {}
+
+    def finish(self, a: Attempt, path: Path, result) -> Optional[Tuple[str, str]]:
+        """End the job with the result: None when it completed, (code, message) when the item itself failed"""
+        raise NotImplementedError
+
+    def release(self, job_id: str) -> None:
+        """The item settled for good: its input goes (never raises)"""
+
+    def blames_engine(self, code: str) -> bool:
+        """Can an item error with this code be the container's fault (then it never clears the failure count)?"""
+        return False
+
+    def item_error_policy(self, code: str) -> "ItemErrorPolicy":
+        """What an item error with this code does to the backlog row (default: the item fails for good)"""
+        return ITEM_ERROR_TERMINAL
+
+
+@dataclass(frozen=True)
+class ItemErrorPolicy:
+    """settle_failed's arguments for an item the container reported with an error code"""
+    counts: bool = False  # toward the route's max_attempts
+    terminal: bool = True  # the item fails now
+    exclude_minutes: Optional[int] = None  # keep it off this engine (when requeued)
+    remote_allowed: Optional[bool] = None  # False: requeued for the local step only
+
+
+ITEM_ERROR_TERMINAL = ItemErrorPolicy()
+
+
+class TranscriptionRemote(RemoteFeature):
+    """Whisper on the ingestify-whisper app: the media, live captions, finish_transcription"""
+    feature = pricing.TRANSCRIPTION
+
+    def estimate(self, engine: Engine, binding: Binding, item: JobDispatch, db=None) -> Decimal:
+        stats = None
+        profile = ((((item.payload or {}).get('kwargs') or {}).get('options') or {}).get('transcription_profile') or {})
+        if db is not None and profile.get('provider') != 'whisperx':
+            try:
+                stats = speed.get_stats(db, engine.id, item.feature, binding.gpu_type, binding.executions_per_worker)
+            except Exception as e:  # never block placement on the cache: the defaults are the worst case
+                logger.warning(f"[ENGINES] Speed of {engine.slug} unavailable, using the defaults: {type(e).__name__}")
+        return pricing.hold_usd(engine.config or {}, binding, float(item.media_seconds), stats)
+
+    def begin(self, a: Attempt, ctx: ExecutionContext) -> None:
+        expected = float(a.item.media_seconds or 0) / float((a.engine.config or {}).get("default_speed") or
+                                     pricing.DEFAULT_SPEED) + pricing.DEFAULT_COLD_START_SECONDS
+        ctx.on_progress = _progress(a.redis_client, a.job_id, expected)
+        ctx.on_segments = _live_captions(a.redis_client, a.job_id)
+
+    def with_job(self, a: Attempt, ctx: ExecutionContext, job_row: Job) -> None:
+        job_id, options = a.job_id, a.options
+        if isinstance(getattr(job_row, 'transcription_profile', None), dict):
+            from shared.transcription import options_from_profile
+            options = options_from_profile(job_row.transcription_profile, options)
+        if options.get('transcriber_provider') == 'whisperx':
+            from workers.engines.pipeline import begin_transcription_attempt
+            options = dict(options, _usage_id=a.usage_id, _usage_holder=a.holder)
+            # Provider idempotency survives takeover; publication ownership does
+            # not. Each holder writes a fresh immutable object prefix so an old
+            # holder's cleanup cannot delete a resumed holder's successful output.
+            begin_transcription_attempt(job_id, options, session_factory=a.session_factory)
+            from workers.engines.pipeline import with_transcription_attempt
+            raw_progress, raw_segments = ctx.on_progress, ctx.on_segments
+            ctx.on_progress = lambda *args: with_transcription_attempt(job_id, options,
+                lambda: raw_progress(*args), session_factory=a.session_factory)
+            ctx.on_segments = lambda *args: with_transcription_attempt(job_id, options,
+                lambda: raw_segments(*args), session_factory=a.session_factory)
+        a.options = options
+
+    def resolve_input(self, a: Attempt, job_row: Job) -> Path:
+        return _resolve_media(job_row, a.kwargs.get("source"))
+
+    def before_spawn(self, a: Attempt) -> None:
+        # A fresh spawn: whatever live text an earlier attempt left is not this one's
+        _drop_live_text(a.redis_client, a.job_id)
+
+    def options(self, a: Attempt) -> Dict[str, Any]:
+        # The configured duration limit travels with the request (whisper_core enforces it while decoding)
+        return {**a.options, "max_audio_seconds": get_settings().max_audio_duration_seconds}
+
+    def spawn_extra(self, a: Attempt) -> Dict[str, Any]:
+        max_bytes = int((a.engine.config or {}).get("max_input_bytes") or 0) or None
+        return {"max_media_bytes": max_bytes} if max_bytes else {}
+
+    def finish(self, a: Attempt, path: Path, result) -> Optional[Tuple[str, str]]:
+        (a.finish or _finish)(a.job_id, result.output, options=a.options, file_path=path,
+                              processing_seconds=round(result.usage.measured_seconds, 1),
+                              compute_type=result.usage.units.get("compute_type"), redis_client=a.redis_client,
+                              es_client=a.es_client)
+        return None
+
+
+class VisionRemote(RemoteFeature):
+    """Florence-2 on the ingestify-vision app: remote_vision.py reads the image and ends the job"""
+    feature = pricing.VISION
+    releases_input = True
+    # Vision's measured time is spawn -> result (boot, upload, RPC) against a
+    # reported exec of a fraction of a second: the ratio always "diverges"
+    check_divergence = False
+
+    def begin(self, a: Attempt, ctx: ExecutionContext) -> None:
+        a.operation = remote_vision.operation_of(a.payload)
+        # No live text: the vision app refuses live requests
+        ctx.on_progress = _progress(a.redis_client, a.job_id, a.budget_seconds())
+
+    def resolve_input(self, a: Attempt, job_row: Job) -> Path:
+        return remote_vision.resolve_image(a.job_id, a.payload)
+
+    def media(self, a: Attempt, path: Path):
+        return remote_vision.media(a.job_id, a.operation, path)
+
+    def options(self, a: Attempt) -> Dict[str, Any]:
+        return remote_vision.request_options(a.operation, a.payload)
+
+    def finish(self, a: Attempt, path: Path, result) -> Optional[Tuple[str, str]]:
+        return remote_vision.finish(a.job_id, a.operation, path, result.output, result.usage.units)
+
+    def release(self, job_id: str) -> None:
+        remote_vision.release(job_id)  # before the change: purge_source runs once the image is gone
+
+    def blames_engine(self, code: str) -> bool:
+        # A generation failure may be the container's (GPU memory)
+        return code == remote_vision.INFERENCE_FAILED
+
+
+class DocumentConversionRemote(RemoteFeature):
+    """One PDF page on the ingestify-docling app: remote_docling.py checks, sends and publishes it"""
+    feature = pricing.DOCUMENT_CONVERSION
+    # The page files belong to the split: the merge removes them
+    releases_input = False
+    # The measured time is spawn -> result (boot, upload, RPC) against a reported exec
+    # of about half a second per page: the ratio always "diverges"
+    check_divergence = False
+    mirrors_item_error = False  # the page's failure reaches Redis through the ledger's change
+
+    def begin(self, a: Attempt, ctx: ExecutionContext) -> None:
+        a.page = remote_docling.page_of(a.payload)
+        # No progress estimate: the MAIN job's progress is the pages' count (publish_page)
+
+    def resolve_input(self, a: Attempt, job_row: Job) -> Path:
+        return remote_docling.resolve_page(a.page, a.session_factory)
+
+    def mark_processing(self, a: Attempt) -> None:
+        remote_docling.begin(a.page, session_factory=a.session_factory, redis_client=a.redis_client)
+
+    def deadline_seconds(self, a: Attempt) -> float:
+        return remote_docling.deadline_seconds(a.budget_seconds())
+
+    def media(self, a: Attempt, path: Path):
+        return remote_docling.media(path)
+
+    def options(self, a: Attempt) -> Dict[str, Any]:
+        return remote_docling.request_options(a.page)
+
+    def spawn_extra(self, a: Attempt) -> Dict[str, Any]:
+        return remote_docling.spawn_extra(a.engine)
+
+    def blames_engine(self, code: str) -> bool:
+        # docling failed inside the container: the page may be fine (the local worker
+        # retries it), so it never clears the feature's failure count
+        return code in remote_docling.RETRIED_LOCALLY
+
+    def item_error_policy(self, code: str) -> ItemErrorPolicy:
+        if code in remote_docling.RETRIED_LOCALLY:
+            # As a local conversion failure: counted, not terminal, and back to the local
+            # step only (every remote engine runs the same image)
+            return ItemErrorPolicy(counts=True, terminal=False,
+                                   exclude_minutes=remote_docling.FAILED_PAGE_EXCLUDE_MINUTES, remote_allowed=False)
+        return ITEM_ERROR_TERMINAL
+
+    def finish(self, a: Attempt, path: Path, result) -> Optional[Tuple[str, str]]:
+        stores = remote_docling.stores(celery=a.celery, session_factory=a.session_factory,
+                                       redis_client=a.redis_client, es_client=a.es_client)
+        return remote_docling.finish(a.page, result.output, stores)
+
+
+REMOTE_FEATURES: Dict[str, RemoteFeature] = {
+    s.feature: s for s in (TranscriptionRemote(), VisionRemote(), DocumentConversionRemote())}
+
+
+def strategy_for(feature: str) -> RemoteFeature:
+    """The feature's strategy; a feature without one (an extension adapter's) runs the transcription path"""
+    return REMOTE_FEATURES.get(feature) or REMOTE_FEATURES[pricing.TRANSCRIPTION]
 
 
 # --- worker-remote ------------------------------------------------------------------------
@@ -210,6 +476,12 @@ def claim_check(feature: str, now: datetime) -> Callable:
             return "ENGINE_UNHEALTHY"
         if feature_health.problem(db, engine.id, feature, now):
             return "ENGINE_UNHEALTHY"  # this feature's app on the account, not the account
+        if feature == pricing.DOCUMENT_CONVERSION:
+            d = ledger.dispatch_of(db, usage)
+            if d is None or remote_docling.refusal(d.payload, d.media_bytes):
+                return remote_docling.REFUSED_LOCAL_ONLY  # image assets, a page retry: the local worker's
+            if remote_docling.version_problem(engine):
+                return remote_docling.REFUSED_VERSION
         binding = bindings(engine.config or {}).get(feature)
         if binding is None or engine_deploy_state(engine, feature, binding) != "deployed":
             return "NEEDS_REDEPLOY"
@@ -408,8 +680,8 @@ def run(usage_id: int, *, session_factory=None, celery=None, redis_client=None, 
 def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holder: str, mode: str, *,
              session_factory, celery, redis_client, es_client, finish, clock) -> str:
     usage_id, job_id, feature = usage.id, usage.job_id, usage.feature
-    vision = feature == pricing.VISION  # remote_vision.py: the image and the job; the money is the same
-    released = False  # a vision item settled for good here: its image goes
+    strategy = strategy_for(feature)  # the input and the job; the money is the same for every feature
+    released = False  # settled for good here: an input the strategy releases goes
     binding = bindings(engine.config or {}).get(feature)
     rate = Decimal(str(usage.rate_usd_per_s or 0))
     if rate <= 0 and binding is not None:
@@ -417,11 +689,13 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
     spawned_at: Optional[datetime] = usage.spawned_at
     started = time.monotonic()
     change = None
+    result = None
     try:
         if d is None or not d.payload:
             raise EngineError(ErrorCode.INTERNAL, "the backlog row of this attempt is gone")
-        kwargs = d.payload.get("kwargs") or {}
-        options = kwargs.get("options") or {}
+        attempt = Attempt(usage=usage, engine=engine, item=d, holder=holder, rate=rate,
+                          session_factory=session_factory, redis_client=redis_client, es_client=es_client,
+                          finish=finish, celery=celery)
         adapter = for_feature(adapter_factory(engine, open_credentials(engine)), feature)
 
         def record(call_id: str, at: datetime, deadline_at: datetime) -> None:
@@ -435,45 +709,21 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
             heartbeat=lambda: ledger.heartbeat(usage_id, holder, session_factory=session_factory),
             deadline_at=usage.deadline_at,
         )
-        if vision:
-            operation = remote_vision.operation_of(d.payload)
-            # No live text: the vision app refuses live requests
-            ctx.on_progress = _progress(redis_client, job_id, pricing.deadline_seconds(usage.reserved_usd, rate))
-        else:
-            expected = float(d.media_seconds or 0) / float((engine.config or {}).get("default_speed") or
-                                                           pricing.DEFAULT_SPEED) + pricing.DEFAULT_COLD_START_SECONDS
-            ctx.on_progress = _progress(redis_client, job_id, expected)
-            ctx.on_segments = _live_captions(redis_client, job_id)
+        strategy.begin(attempt, ctx)
 
         job_row = ledger.run_txn(session_factory, lambda db: _detached(db, Job, job_id))
         if job_row is None:
             raise EngineError(ErrorCode.INTERNAL, "the job is gone")
-        if not vision and isinstance(getattr(job_row, 'transcription_profile', None), dict):
-            from shared.transcription import options_from_profile
-            options = options_from_profile(job_row.transcription_profile, options)
-        if not vision and options.get('transcriber_provider') == 'whisperx':
-            from workers.engines.pipeline import begin_transcription_attempt
-            options = dict(options, _usage_id=usage_id, _usage_holder=holder)
-            # Provider idempotency survives takeover; publication ownership does
-            # not. Each holder writes a fresh immutable object prefix so an old
-            # holder's cleanup cannot delete a resumed holder's successful output.
-            begin_transcription_attempt(job_id, options, session_factory=session_factory)
-            from workers.engines.pipeline import with_transcription_attempt
-            raw_progress, raw_segments = ctx.on_progress, ctx.on_segments
-            ctx.on_progress = lambda *args: with_transcription_attempt(job_id, options,
-                lambda: raw_progress(*args), session_factory=session_factory)
-            ctx.on_segments = lambda *args: with_transcription_attempt(job_id, options,
-                lambda: raw_segments(*args), session_factory=session_factory)
-        file_path = remote_vision.resolve_image(job_id, d.payload) if vision else \
-            _resolve_media(job_row, kwargs.get("source"))
-        _set_processing(session_factory, redis_client, job_id)
+        strategy.with_job(attempt, ctx, job_row)
+        file_path = strategy.resolve_input(attempt, job_row)
+        strategy.mark_processing(attempt)
 
         if mode == "respawn":
             entry = adapter.lookup_attempt(usage.attempt_key) or {}
             if entry.get("call_id"):
                 mode = "resume"
                 spawned_at = datetime.utcfromtimestamp(float(entry.get("started_unix") or time.time()))
-                deadline = spawned_at + timedelta(seconds=pricing.deadline_seconds(usage.reserved_usd, rate))
+                deadline = spawned_at + timedelta(seconds=strategy.deadline_seconds(attempt))
                 record(entry["call_id"], spawned_at, deadline)
                 ctx.deadline_at = deadline
                 usage.provider_call_id = entry["call_id"]
@@ -481,48 +731,30 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
             if ctx.deadline_at is not None and clock() > ctx.deadline_at:
                 adapter.cancel(usage.provider_call_id, usage.attempt_key)
             result = adapter.resume(usage.provider_call_id, ctx, spawned_at or clock())
-        elif vision:
-            # The deadline is the reservation (pricing.vision_hold_usd: the configured cold start included)
-            result = adapter.execute(media=remote_vision.media(job_id, operation, file_path),
-                                     suffix=file_path.suffix.lower(),
-                                     options=remote_vision.request_options(operation, d.payload), ctx=ctx,
-                                     budget_seconds=pricing.deadline_seconds(usage.reserved_usd, rate),
-                                     spawn_guard=_upload_slot)
         else:
-            # A fresh spawn: whatever live text an earlier attempt left is not this one's
-            _drop_live_text(redis_client, job_id)
-            budget_seconds = pricing.deadline_seconds(usage.reserved_usd, rate)
-            max_bytes = int((engine.config or {}).get("max_input_bytes") or 0) or None
-            extra = {"max_media_bytes": max_bytes} if max_bytes else {}
-            # The configured duration limit travels with the request (whisper_core enforces it while decoding)
-            result = adapter.execute(media=file_path.read_bytes, suffix=file_path.suffix.lower(),
-                                     options={**options, "max_audio_seconds": get_settings().max_audio_duration_seconds},
-                                     ctx=ctx, budget_seconds=budget_seconds, spawn_guard=_upload_slot, **extra)
+            strategy.before_spawn(attempt)
+            # The deadline is the reservation (pricing.hold_usd: the configured cold start included)
+            result = adapter.execute(media=strategy.media(attempt, file_path), suffix=file_path.suffix.lower(),
+                                     options=strategy.options(attempt), ctx=ctx,
+                                     budget_seconds=strategy.deadline_seconds(attempt), spawn_guard=_upload_slot,
+                                     **strategy.spawn_extra(attempt))
 
         actual = pricing.settle_usd(result.usage.reported_seconds, result.usage.measured_seconds, rate)
         if not _job_open(session_factory, job_id):
-            logger.warning(f"[MAIN JOB {job_id}] The job is no longer open; the remote transcript is discarded")
+            logger.warning(f"[MAIN JOB {job_id}] The job is no longer open; the remote result is discarded")
             ledger.settle_failed(usage_id, holder, error_code="CANCELLED", detail="job no longer open", counts=False,
                                  terminal=True, outcome="cancelled", session_factory=session_factory,
                                  actual_usd=actual, container_id=result.usage.container_id,
                                  measured_seconds=result.usage.measured_seconds)
-            released = vision
+            released = True
             return "cancelled"
 
-        if vision:
-            image_error = remote_vision.finish(job_id, operation, file_path, result.output, result.usage.units)
-            released = True
-            if image_error is not None:
-                return _settle_image_error(usage_id, engine, holder, image_error, actual, result.usage,
-                                           session_factory, clock)
-        else:
-            (finish or _finish)(job_id, result.output, options=options, file_path=file_path,
-                                processing_seconds=round(result.usage.measured_seconds, 1),
-                                compute_type=result.usage.units.get("compute_type"), redis_client=redis_client,
-                                es_client=es_client)
-        if not vision:
-            # Vision's measured time is spawn -> result (boot, upload, RPC) against a
-            # reported exec of a fraction of a second: the ratio always "diverges"
+        item_error = strategy.finish(attempt, file_path, result)
+        released = True
+        if item_error is not None:
+            return _settle_item_error(usage_id, engine, holder, item_error, actual, result.usage, strategy,
+                                      session_factory, clock, redis_client=redis_client)
+        if strategy.check_divergence:
             _check_divergence(usage_id, result.usage)
         settled = ledger.settle_succeeded(
             usage_id, holder, measured_seconds=round(result.usage.measured_seconds, 3), session_factory=session_factory,
@@ -538,6 +770,26 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: succeeded, US$ {actual} "
                     f"(reported {result.usage.reported_seconds:.1f}s, measured {result.usage.measured_seconds:.1f}s)")
         return "succeeded"
+    except remote_docling.Superseded:
+        # A page retry replaced this attempt (before the spawn, or while the call ran):
+        # nothing was published; what ran is still charged
+        if result is None and usage.provider_call_id:
+            try:  # a taken-over call of the replaced attempt may still be running
+                adapter.cancel(usage.provider_call_id, usage.attempt_key)
+            except Exception as e:  # noqa: BLE001 - its deadline stops it anyway
+                logger.warning(f"[ENGINES] Usage {usage_id}: could not cancel the superseded call: {e}")
+        if result is not None:  # the call finished: what it reported, as every settle
+            measured, reported = result.usage.measured_seconds, result.usage.reported_seconds
+        else:  # before the spawn (nothing), or a resumed call cancelled above (until now)
+            measured, reported = (clock() - spawned_at).total_seconds() if spawned_at else 0.0, None
+        actual = pricing.settle_usd(reported, measured, rate) if (spawned_at or result is not None) else Decimal("0")
+        ledger.settle_superseded(usage_id, holder, session_factory=session_factory, actual_usd=actual,
+                                 measured_seconds=round(measured, 3),
+                                 reported_seconds=round(reported or 0, 3),
+                                 container_id=result.usage.container_id if result is not None else None)
+        released = True
+        logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: superseded by a page retry, US$ {actual}")
+        return "superseded"
     except Exception as exc:
         error = exc if isinstance(exc, EngineError) else EngineError(ErrorCode.INTERNAL, f"{type(exc).__name__}: {exc}")
         if not isinstance(exc, EngineError):
@@ -545,34 +797,48 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         change = _fail(usage, engine, holder, error, spawned_at, rate, started, session_factory, clock)
         return f"failed:{error.code}"
     finally:
-        if vision and (released or (change is not None and change.status == "failed")):
-            remote_vision.release(job_id)  # before the change: purge_source runs once the image is gone
+        if strategy.releases_input and (released or (change is not None and change.status == "failed")):
+            strategy.release(job_id)
         ledger.apply_job_change(redis_client, change)
         budget_watch.check(engine.id, session_factory=session_factory, now=clock())  # soft/hard alerts, exhausted
         if celery is not None:
             dispatch.kick(celery, redis_client)
 
 
-def _settle_image_error(usage_id: int, engine: Engine, holder: str, image_error, actual: Decimal, usage,
-                        session_factory, clock) -> str:
+def _settle_item_error(usage_id: int, engine: Engine, holder: str, item_error, actual: Decimal, usage,
+                       strategy: RemoteFeature, session_factory, clock, redis_client=None) -> str:
     """
-    The vision call worked but the container reported the image with a Florence code
-    (remote_vision.finish already failed the job with it, as the local worker does):
-    terminal for the item, not counted, charged what ran, and not the engine's fault.
+    The call worked but the container reported the item itself with an error code
+    (a vision image with a Florence code; strategy.finish already failed the job with
+    it, as the local worker does; a document page docling could not convert).
+    strategy.item_error_policy decides: by default terminal for the item, not
+    counted; a page docling failed on goes back to the local step, counted. Charged
+    what ran either way, and not the engine's fault.
     """
-    code, message = image_error
-    ledger.settle_failed(usage_id, holder, error_code=code[:32], detail=message, counts=False, terminal=True,
-                         session_factory=session_factory, actual_usd=actual,
-                         measured_seconds=round(usage.measured_seconds, 3),
-                         reported_seconds=round(usage.reported_seconds or 0, 3), container_id=usage.container_id,
-                         cold_start_seconds=usage.cold_start_seconds, units=usage.units)
-    # The job's typed failure (code, HTTP status, bare message) is already in Redis: the
-    # ledger's change ("CODE: message", no code) is not mirrored over it. A generation
-    # failure may be the container's (GPU memory): it never clears the engine's failure count
-    if code != remote_vision.INFERENCE_FAILED:
-        _mark_engine(session_factory, engine.id, None, "", clock(), feature=pricing.VISION)
-    logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: the image failed with {code}, US$ {actual}")
+    code, message = item_error
+    policy = strategy.item_error_policy(code)
+    _, change = ledger.settle_failed(usage_id, holder, error_code=code[:32], detail=message, counts=policy.counts,
+                                     terminal=policy.terminal, exclude_minutes=policy.exclude_minutes,
+                                     remote_allowed=policy.remote_allowed,
+                                     session_factory=session_factory, actual_usd=actual,
+                                     measured_seconds=round(usage.measured_seconds, 3),
+                                     reported_seconds=round(usage.reported_seconds or 0, 3),
+                                     container_id=usage.container_id, cold_start_seconds=usage.cold_start_seconds,
+                                     units=usage.units)
+    if not strategy.mirrors_item_error:
+        # A page: the ledger failed it (MySQL, parent recount); its Redis status follows
+        ledger.apply_job_change(redis_client, change)
+    # Vision: the job's typed failure (code, HTTP status, bare message) is already in Redis:
+    # the ledger's change ("CODE: message", no code) is not mirrored over it. An error that
+    # may be the container's (strategy.blames_engine) never clears the engine's failure count
+    if not strategy.blames_engine(code):
+        _mark_engine(session_factory, engine.id, None, "", clock(), feature=strategy.feature)
+    logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: the item failed with {code}, US$ {actual}"
+                + ("" if policy.terminal else " (back in the backlog)"))
     return f"failed:{code}"
+
+
+_settle_image_error = _settle_item_error  # the name the vision slices used
 
 
 def _detached(db, model, key):

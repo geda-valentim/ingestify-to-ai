@@ -1993,7 +1993,7 @@ const COMPUTE_COPY = {
     health:
       "Um worker vivo pode estar ocupado ou com modelo ainda frio. A tela compara workers configurados e vivos; a confirmação de dispositivo e aquecimento vem dos logs e resultados. /health verifica a aplicação, enquanto o status Compute detalha a execução.",
     privacy:
-      "O local de processamento depende da configuração: a transcrição pode executar no worker ou enviar o áudio à API externa selecionada. O rótulo local informa qual executor atendeu. O orçamento Compute cobre as contas de processamento remoto; cobranças da API externa de transcrição ficam fora dele. PDF e imagem têm rotas somente locais no adapter atual.",
+      "O local de processamento depende da configuração: a transcrição pode executar no worker ou enviar o áudio à API externa selecionada. O rótulo local informa qual executor atendeu. O orçamento Compute cobre as contas de processamento remoto; cobranças da API externa de transcrição ficam fora dele. Páginas de PDF e descrições de imagem só vão para contas de processamento remoto quando os workers locais estão com fila; páginas que precisam das imagens extraídas sempre rodam no local.",
     security:
       "Engines, perfis e controle exigem sessão JWT; o servidor valida papéis e escopos também antes dos efeitos. Credenciais de processamento remoto são somente escrita e exigem senha atual, com acesso explícito de bootstrap ou connection_manager. API keys não dão acesso ao controlador.",
     guide: "Setup, chaves, limites, deploy e benchmark no guia do operador",
@@ -2026,7 +2026,7 @@ const COMPUTE_COPY = {
     health:
       "A live worker may be busy or have a cold model. The screen compares configured and live workers; logs and results confirm the device and model warmup. /health checks the application, while Compute status details execution.",
     privacy:
-      "Processing location depends on configuration: transcription can run on a worker or send audio to the selected external API. The local label identifies the executor. Compute budgets cover remote processing accounts; external transcription API charges are outside those budgets. The current adapter supports only local routes for PDFs and images.",
+      "Processing location depends on configuration: transcription can run on a worker or send audio to the selected external API. The local label identifies the executor. Compute budgets cover remote processing accounts; external transcription API charges are outside those budgets. PDF pages and image descriptions can overflow to remote processing accounts only when the local workers are backed up; pages that need extracted images always run locally.",
     security:
       "Engine, profile and control APIs require a JWT session; roles and scopes are checked again before effects. Remote processing credentials are write-only and require the current password plus bootstrap or connection_manager permission. API keys do not grant controller access.",
     guide:

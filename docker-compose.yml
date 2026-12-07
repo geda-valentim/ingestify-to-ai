@@ -486,7 +486,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.remote
     profiles: ["engines"]
-    command: celery -A workers.celery_app worker --loglevel=info --pool=threads --concurrency=${REMOTE_WORKER_CONCURRENCY:-16} -Q ingestify-remote,ingestify-remote-ctl -n ingestify-remote@%h -B --schedule /tmp/celerybeat-remote
+    command: celery -A workers.celery_app worker --loglevel=info --pool=threads --concurrency=${REMOTE_WORKER_CONCURRENCY:-24} -Q ingestify-remote,ingestify-remote-ctl -n ingestify-remote@%h -B --schedule /tmp/celerybeat-remote
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_HOST=${REDIS_HOST:-redis}
@@ -521,6 +521,12 @@ services:
       - MINIO_BUCKET_UPLOADS=ingestify-uploads
       - MINIO_BUCKET_AUDIO=ingestify-audio
       - MINIO_BUCKET_RESULTS=ingestify-results
+      # A page run on Modal (remote_docling.py): its file may come back from the pages bucket,
+      # the container gets the worker's thread count, and the call's deadline never passes
+      # the worker's soft time limit (CONVERSION_TIMEOUT_SECONDS - 30)
+      - MINIO_BUCKET_PAGES=ingestify-pages
+      - DOCLING_NUM_THREADS=${DOCLING_NUM_THREADS:-4}
+      - CONVERSION_TIMEOUT_SECONDS=600
       # A vision item run on Modal uses worker-vision's Florence-2 settings (remote_vision.py)
       - VISION_MAX_IMAGE_PIXELS=${VISION_MAX_IMAGE_PIXELS:-50000000}
       - VISION_MAX_NEW_TOKENS=${VISION_MAX_NEW_TOKENS:-1024}
@@ -528,7 +534,7 @@ services:
       - VISION_CAPTION_TASK=${VISION_CAPTION_TASK:-<MORE_DETAILED_CAPTION>}
       - MONITORING_ENABLED=false
       - ENGINES_REMOTE_BEAT=true
-      - REMOTE_WORKER_CONCURRENCY=${REMOTE_WORKER_CONCURRENCY:-16}
+      - REMOTE_WORKER_CONCURRENCY=${REMOTE_WORKER_CONCURRENCY:-24}
       - REMOTE_MAX_CONCURRENT_UPLOADS=${REMOTE_MAX_CONCURRENT_UPLOADS:-4}
       - ENGINE_SECRETS_PUBLIC_KEY=${ENGINE_SECRETS_PUBLIC_KEY:-}
       - ENGINE_ALERT_WEBHOOK_URL=${ENGINE_ALERT_WEBHOOK_URL:-}
@@ -547,7 +553,7 @@ services:
     # An attempt in flight holds its thread while it waits on the call; give it time
     # to record what it has (the next worker resumes the recorded call)
     stop_grace_period: 60s
-    mem_limit: ${REMOTE_WORKER_MEM_LIMIT:-3g}
+    mem_limit: ${REMOTE_WORKER_MEM_LIMIT:-4g}
     deploy:
       replicas: 1
     restart: unless-stopped

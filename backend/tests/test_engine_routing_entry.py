@@ -523,8 +523,8 @@ def test_a_route_needs_capacity_on_its_engines(world):
     assert exc.value.status_code == 422 and "no capacity" in exc.value.detail["technical"] and exc.value.detail["code"] == "ROUTE_REJECTED"
 
 
-def test_document_pages_and_vision_can_be_routed_on_local_engines_only(world, monkeypatch):
-    """Slice 8: every feature has a routed entry; Docling takes local steps only (vision-remote F6 opened vision)"""
+def test_document_pages_and_vision_can_be_routed_and_take_remote_steps_only_when_ready(world, monkeypatch):
+    """Slice 8: every feature has a routed entry; docling-remote D5 opened remote steps for pages (as F6 for vision)"""
     from shared.models import Engine
     monkeypatch.setattr(admin, "_alive_by_feature", lambda: {})
     with world.Session() as db:
@@ -539,7 +539,11 @@ def test_document_pages_and_vision_can_be_routed_on_local_engines_only(world, mo
     world.add_remote("fake_1", config={"features": {"document_conversion": {"gpu_type": "L4", "workers": 1}}})
     with pytest.raises(HTTPException) as exc:
         put(world, feature="document_conversion", steps=[{"engine_ids": ["local"]}, {"engine_ids": ["fake_1"]}])
-    assert exc.value.status_code == 422 and "local engines only" in exc.value.detail["technical"]
+    # The gate is open: what refuses it now is the engine (never deployed), not the feature
+    assert exc.value.status_code == 409 and "document_conversion is not_deployed" in exc.value.detail["technical"]
+    with pytest.raises(HTTPException) as exc:
+        put(world, feature="document_conversion", steps=[{"engine_ids": ["local", "fake_1"]}])
+    assert exc.value.status_code == 422 and "cannot mix local and remote" in exc.value.detail["technical"]
 
 
 def test_opening_remote_work_to_everyone_needs_the_password(world):

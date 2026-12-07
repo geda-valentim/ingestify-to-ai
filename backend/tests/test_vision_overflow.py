@@ -151,14 +151,15 @@ def test_a_modal_account_with_only_a_transcription_binding_is_refused(world, api
         save_route(world, "local", "modal_1")
 
 
-def test_document_conversion_still_takes_local_steps_only(world, api):  # noqa: F811
+def test_a_document_conversion_route_follows_the_same_overflow_rules(world, api):  # noqa: F811
+    # docling-remote D5 opened remote steps for pages, with vision's rules (tests/test_docling_overflow.py)
     with world.Session() as db:
         engine = db.get(Engine, MODAL)
         engine.config = {"features": {**engine.config["features"],
                                       "document_conversion": {"gpu_type": "T4", "workers": 1}}}
         db.commit()
     spec = routing.RouteSpec(steps=[{"engine_ids": ["modal_1"]}])
-    with world.Session() as db, pytest.raises(routing.RouteError, match="local engines only"):
+    with world.Session() as db, pytest.raises(routing.RouteError, match="needs a local step"):
         routing.validate(db, "document_conversion", spec, remote_worker_alive=lambda: True)
 
 

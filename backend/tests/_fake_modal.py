@@ -9,7 +9,7 @@ flag and calls; a call's behaviour is scripted by `account.behaviour(request)`.
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
 
-from workers.engines.modal_apps import protocol, vision_protocol
+from workers.engines.modal_apps import docling_protocol, protocol, vision_protocol
 
 
 class _Exc:
@@ -71,6 +71,27 @@ def vision_response_for(request, *, exec_seconds=3.0, cold=2.0, container="ta-vi
              "compute_type": "float16", "fingerprint": "v" * 64, "images": len(images),
              "protocol": vision_protocol.PROTOCOL_VERSION}
     return vision_protocol.build_response(result, usage)
+
+
+def docling_response_for(request, *, exec_seconds=0.6, cold=0.0, container="ta-docling-1", started=None,
+                         error=None, markdown=None, version=docling_protocol.DOCLING_VERSION):
+    """A finished ingestify-docling call for the request's page; `error` = (code, message)"""
+    started = started if started is not None else 1_000.0
+    parsed = docling_protocol.parse_request(request)
+    title = parsed["options"]["filename"][:-len(".pdf")]
+    if error is not None:
+        result = {"ok": False, "page_count": 1, "docling_version": version,
+                  "error": {"code": error[0], "message": error[1]}}
+    else:
+        text = markdown if markdown is not None else f"## {title}\n\nHello from Modal"
+        result = {"ok": True, "page_count": 1, "docling_version": version, "markdown": text,
+                  "metadata": {"pages": None, "words": len(text.split()), "format": "pdf",
+                               "size_bytes": len(parsed["pdf"]), "title": title, "author": None}}
+    usage = {"exec_started_unix": started, "exec_ended_unix": started + exec_seconds, "exec_seconds": exec_seconds,
+             "cold_start_seconds": cold, "container_id": container, "gpu": "T4", "model": docling_protocol.MODEL_NAME,
+             "compute_type": docling_protocol.COMPUTE_TYPE, "fingerprint": "d" * 64, "docling_version": version,
+             "pages": 1, "protocol": docling_protocol.PROTOCOL_VERSION}
+    return docling_protocol.build_response(result, usage)
 
 
 class Account:
@@ -224,6 +245,8 @@ class FakeModal:
             def from_name(app, name, *, environment_name=None, client=None):
                 if app == vision_protocol.APP_NAME:
                     return lambda: SimpleNamespace(run=_Method(client, vision_protocol))
+                if app == docling_protocol.APP_NAME:
+                    return lambda: SimpleNamespace(run=_Method(client, docling_protocol))
                 return lambda: SimpleNamespace(transcribe=_Method(client))
 
         class _Function:

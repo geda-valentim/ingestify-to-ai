@@ -35,6 +35,7 @@ from shared.pdf_splitter import PDFSplitter, should_split_pdf
 from shared.engines.media import AUDIO_EXTENSIONS
 from shared import conversion_assets
 # Moved to workers.engines.pipeline; the old names stay importable from here
+from workers.engines import page_pipeline
 from workers.engines.pipeline import (  # noqa: F401
     finish_transcription,
     purge_audio_source as _purge_audio_source,
@@ -1245,6 +1246,34 @@ def _page_route():
     return route if route is not None and route.active else None
 
 
+def _page_wants_assets(job, options: dict) -> bool:
+    """
+    Does this page need image assets or figure texts (the message's options or the
+    job's stored configuration)? Such a page never runs remotely (docling-remote D4):
+    anything unreadable counts as yes.
+    """
+    try:
+        if job is None:
+            return True
+        stored = conversion_assets.job_options(job)
+        return any(want(o) for want in (conversion_assets.wants_assets, conversion_assets.wants_figures)
+                   for o in (options or {}, stored))
+    except Exception as e:  # noqa: BLE001 - fail closed: the page stays local
+        logger.warning(f"[JOB {getattr(job, 'id', None)}] Could not read the image options of a page: {e}")
+        return True
+
+
+def _page_flags(options: dict) -> dict:
+    """The docling flags get_converter() would use for this page: its preset, else this worker's settings"""
+    from workers.engines.docling_pipeline_core import PRESET_FLAGS
+
+    flags = PRESET_FLAGS.get((options or {}).get("docling_preset"))
+    if flags is None:
+        flags = (settings.docling_enable_ocr, settings.docling_enable_images, settings.docling_enable_table_structure)
+    ocr, images, tables = flags
+    return {"ocr": bool(ocr), "tables": bool(tables), "images": bool(images)}
+
+
 def _submit_page(page_job_id: str, parent_job_id: str, page_number: int, options: dict, *,
                  page_file_path: str = None, source_pdf_path: str = None, today=None) -> str:
     """Hand one PDF page to the document_conversion route (subject_type=page)"""
@@ -1255,13 +1284,14 @@ def _submit_page(page_job_id: str, parent_job_id: str, page_number: int, options
     try:
         job = db.query(Job).filter(Job.id == parent_job_id).first()
         user_id = job.user_id if job else None
+        assets = _page_wants_assets(job, options)
         remote_use = remote_use_of(user_id, session_factory=SessionLocal)  # decided only on 'admins' routes
     finally:
         db.close()
     payload = engine_dispatch.page_payload(
         page_job_id=page_job_id, parent_job_id=parent_job_id, page_number=page_number, options=options,
         page_file_path=page_file_path, source_pdf_path=source_pdf_path,
-        today_queue=settings.celery_task_default_queue,
+        today_queue=settings.celery_task_default_queue, assets=assets, flags=_page_flags(options),
     )
     if today is None:
         def today():
@@ -1292,54 +1322,31 @@ def _recount_parent_pages(db, parent_job_id: str) -> bool:
     return settled
 
 
-def _attempt_rows(db, parent_job_id: str, page_number: int, page_job_id: str, lock: bool = False):
+def _page_stores(redis_client=None, es_client=None, *, with_es: bool = True):
     """
-    (rows this attempt owns, whether it was superseded) for one page.
+    The page pipeline's stores, resolved from this module's globals at call time
+    (tests and callers patch tasks.SessionLocal, tasks.get_*_client, tasks.merge_pages_task...).
+    """
+    return page_pipeline.PageStores(
+        session_factory=SessionLocal,
+        redis_client=redis_client if redis_client is not None else get_redis_client(),
+        es_client=es_client if es_client is not None or not with_es else get_es_client(),
+        minio_factory=get_minio_client,
+        recount=lambda db, parent_job_id: _recount_parent_pages(db, parent_job_id),
+        purge_source=lambda job_id: _purge_source_if_requested(job_id),
+        trigger_merge=lambda merge_job_id, parent_job_id: merge_pages_task.delay(
+            merge_job_id=merge_job_id, parent_job_id=parent_job_id),
+    )
 
-    A page retry swaps the Page row's page_job_id for a new attempt's. Only the
-    attempt named by the row may write the page's outcome: a late result (or failure)
-    of the superseded one is ignored, it must not overwrite the live attempt.
-    A row without a page_job_id yet belongs to whoever starts first.
-    """
-    query = db.query(Page).filter(Page.job_id == parent_job_id, Page.page_number == page_number)
-    if lock:
-        # the parent's lock first, the page after: the order page retry, the ledger and the recount take
-        db.query(Job.id).filter(Job.id == parent_job_id).with_for_update().first()
-        query = query.with_for_update().populate_existing()
-    rows = query.all()
-    mine = [r for r in rows if not r.page_job_id or r.page_job_id == page_job_id]
-    return mine, bool(rows) and not mine
+
+# Moved to workers.engines.page_pipeline; the old names stay importable from here
+_attempt_rows = page_pipeline.attempt_rows
+_all_pages_completed = page_pipeline.all_pages_completed
 
 
 def _page_counts(parent_job_id: str):
     """(total_pages, pages completed) of a split job from its MySQL rows; (None, 0) when unreadable"""
-    db = SessionLocal()
-    try:
-        job = db.query(Job).filter(Job.id == parent_job_id).first()
-        total = job.total_pages if job else None
-        done = db.query(Page).filter(Page.job_id == parent_job_id, Page.status == JobStatus.COMPLETED).count()
-        return (total or None), done
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"Could not count the pages of job {parent_job_id}: {e}")
-        return None, 0
-    finally:
-        db.close()
-
-
-def _all_pages_completed(db, parent_job_id: str) -> Optional[bool]:
-    """
-    Every page number of the split job has a COMPLETED row. None when MySQL cannot say
-    (no job, or total_pages never stored): the caller falls back to the cache.
-    """
-    from sqlalchemy import func
-
-    job = db.query(Job).filter(Job.id == parent_job_id).first()
-    total = (job.total_pages if job else None) or 0
-    if not total:
-        return None
-    done = db.query(func.count(func.distinct(Page.page_number))).filter(
-        Page.job_id == parent_job_id, Page.status == JobStatus.COMPLETED).scalar() or 0
-    return done >= total
+    return page_pipeline.page_counts(parent_job_id, session_factory=SessionLocal)
 
 
 def _live_pages(parent_job_id: str):
@@ -1401,14 +1408,7 @@ def _fail_unrecoverable_pages(parent_job_id: str, page_numbers) -> None:
 
 
 def _attempt_superseded(parent_job_id: str, page_number: int, page_job_id: str) -> bool:
-    db = SessionLocal()
-    try:
-        return _attempt_rows(db, parent_job_id, page_number, page_job_id)[1]
-    except Exception as e:  # noqa: BLE001 - the authoritative check is the one under the write
-        logger.warning(f"Could not check whether page job {page_job_id} was superseded: {e}")
-        return False
-    finally:
-        db.close()
+    return page_pipeline.attempt_superseded(parent_job_id, page_number, page_job_id, session_factory=SessionLocal)
 
 
 def _mark_page_failed(
@@ -1419,52 +1419,53 @@ def _mark_page_failed(
     error_msg: str,
     retrying: bool = False,
 ):
+    """Record a page failure in Redis and MySQL (page_pipeline.mark_page_failed)."""
+    page_pipeline.mark_page_failed(log_prefix, page_job_id, parent_job_id, page_number, error_msg,
+                                   stores=_page_stores(with_es=False), retrying=retrying)
+
+
+def _convert_page(page_job_id: str, parent_job_id: str, page_number: int, options: dict, redis_client, *,
+                  page_file_path: str = None, source_pdf_path: str = None, extracted: list) -> dict:
     """
-    Record a page failure in Redis and MySQL.
-
-    `retrying`: Celery will run the page again, so it waits as PENDING (queued)
-    with the error instead of FAILED; the MAIN job is not settled and its original
-    cannot be deleted meanwhile. The last attempt marks it FAILED, and once every
-    page is terminal the MAIN job becomes PARTIAL (ledger.recount_parent_pages).
+    Convert one PDF page with the local docling: the page's public result (no figure
+    markers). A page this call extracts from `source_pdf_path` is appended to
+    `extracted` as soon as it exists, for the caller to delete whatever happens.
     """
-    redis_client = get_redis_client()
+    log_prefix = f"[PAGE JOB {page_job_id}]"
+    # Inside the caller's try: a converter that cannot be built (a GPU lost by the
+    # container, a model that fails to load) must fail and retry the page like
+    # any other error, not escape and leave it PENDING until the stuck monitor
+    # fails the whole job half an hour later.
+    # Page assets are stored under the MAIN job, with the absolute page number
+    collector = _asset_collector(parent_job_id, options, page_number)
+    figures = _figure_collector(parent_job_id, options, page_number)
+    converter = _converter_for(options, collector, figures)
 
-    redis_client.set_job_status(
-        job_id=page_job_id,
-        job_type="page",
-        status="queued" if retrying else "failed",
-        parent_job_id=parent_job_id,
-        page_number=page_number,
-        error=error_msg,
-        completed_at=None if retrying else datetime.utcnow(),
-    )
+    # Mark page job as processing in Redis
+    page_pipeline.mark_page_processing(redis_client, page_job_id, parent_job_id, page_number)
 
-    db = SessionLocal()
-    try:
-        from shared.models import Page as PageModel
-        # Every row of this page (uq_pages_job_page keeps it to one; a database
-        # not migrated yet may still hold an old split retry's duplicate)
-        pages, superseded = _attempt_rows(db, parent_job_id, page_number, page_job_id, lock=True)
-        if superseded:
-            # Nothing to write, and no recount: page -> job is the inverse of the lock order
-            # page retry and the ledger take (job -> page)
-            db.rollback()
-            logger.info(f"{log_prefix} Page {page_number} failure ignored: a newer attempt replaced this one")
-            return
-        for page in pages:
-            page.status = JobStatus.PENDING if retrying else JobStatus.FAILED
-            page.error_message = error_msg
-        if pages:
-            db.commit()
+    if page_file_path:
+        page_path = Path(page_file_path)
+    else:
+        temp_dir = Path(settings.temp_storage_path) / parent_job_id / "retry_pages"
+        temp_dir.mkdir(parents=True, exist_ok=True)
 
-        _recount_parent_pages(db, parent_job_id)
-    except Exception as e:
-        logger.error(f"{log_prefix} MySQL failure update error: {e}")
-    finally:
-        db.close()
-    if not retrying:
-        # The last page to settle may have made the MAIN job PARTIAL
-        _purge_source_if_requested(parent_job_id)
+        splitter = PDFSplitter(temp_dir)
+        # extract_single_page returns (local_page_path, minio_path)
+        page_path, _page_minio_path = splitter.extract_single_page(
+            Path(source_pdf_path), page_number
+        )
+        extracted.append(page_path)
+
+        logger.info(f"{log_prefix} Extracted page {page_number} to {page_path}")
+
+    # Convert page
+    result = _convert(converter, page_path, options, collector, figures)
+    if figures is not None:
+        from shared.figure_descriptions import page_outputs
+
+        result = page_outputs(result)  # public outputs never carry figure markers
+    return result
 
 
 def _run_page_conversion(
@@ -1483,6 +1484,9 @@ def _run_page_conversion(
     already produced) and of the deprecated `process_page` shim (fed the whole
     source PDF, extracting the page itself). Both paths must produce identical
     effects; see tests/test_tasks_page_conversion.py.
+
+    begin_page / publish_page (workers.engines.page_pipeline) are shared with the
+    remote document_conversion path; only _convert_page is the local docling.
 
     Args:
         task: The bound Celery task, used for `task.retry(...)`.
@@ -1513,184 +1517,20 @@ def _run_page_conversion(
     logger.info(f"{log_prefix} Processing page {page_number} of job {parent_job_id}")
 
     # Update MySQL: Set page to processing
-    db = SessionLocal()
-    try:
-        from shared.models import Page as PageModel
-        # Every row of this page (uq_pages_job_page keeps it to one; a database
-        # not migrated yet may still hold an old split retry's duplicate)
-        pages, superseded = _attempt_rows(db, parent_job_id, page_number, page_job_id, lock=True)
-        if superseded:
-            db.rollback()
-            logger.info(f"{log_prefix} Page {page_number} skipped: a newer attempt replaced this one")
-            return {"page_job_id": page_job_id, "page_number": page_number, "status": "superseded"}
-        for page in pages:
-            page.status = JobStatus.PROCESSING
-            page.page_job_id = page_job_id
-        if pages:
-            db.commit()
-    except Exception as e:
-        logger.error(f"{log_prefix} MySQL update error: {e}")
-    finally:
-        db.close()
+    if not page_pipeline.begin_page(page_job_id, parent_job_id, page_number, session_factory=SessionLocal):
+        return page_pipeline.superseded_result(page_job_id, page_number)
 
     # Only a page we extracted ourselves is ours to delete; the files produced
     # by split_pdf_task are cleaned up by merge_pages_task.
-    extracted_page_file = None
+    extracted = []
 
     try:
-        # Inside the try: a converter that cannot be built (a GPU lost by the
-        # container, a model that fails to load) must fail and retry the page like
-        # any other error, not escape and leave it PENDING until the stuck monitor
-        # fails the whole job half an hour later.
-        # Page assets are stored under the MAIN job, with the absolute page number
-        collector = _asset_collector(parent_job_id, options, page_number)
-        figures = _figure_collector(parent_job_id, options, page_number)
-        converter = _converter_for(options, collector, figures)
-
-        # Mark page job as processing in Redis
-        redis_client.set_job_status(
-            job_id=page_job_id,
-            job_type="page",
-            status="processing",
-            parent_job_id=parent_job_id,
-            page_number=page_number,
-            started_at=datetime.utcnow(),
-        )
-
-        if page_file_path:
-            page_path = Path(page_file_path)
-        else:
-            temp_dir = Path(settings.temp_storage_path) / parent_job_id / "retry_pages"
-            temp_dir.mkdir(parents=True, exist_ok=True)
-
-            splitter = PDFSplitter(temp_dir)
-            # extract_single_page returns (local_page_path, minio_path)
-            page_path, _page_minio_path = splitter.extract_single_page(
-                Path(source_pdf_path), page_number
-            )
-            extracted_page_file = page_path
-
-            logger.info(f"{log_prefix} Extracted page {page_number} to {page_path}")
-
-        # Convert page
-        result = _convert(converter, page_path, options, collector, figures)
-        if figures is not None:
-            from shared.figure_descriptions import page_outputs
-
-            result = page_outputs(result)  # public outputs never carry figure markers
-
-        if _attempt_superseded(parent_job_id, page_number, page_job_id):
-            # A retry replaced this attempt while it ran: its result must not reach the
-            # stores the live attempt writes (ES / MinIO are keyed by page number)
-            logger.info(f"{log_prefix} Page {page_number} result discarded: a newer attempt replaced this one")
-            return {"page_job_id": page_job_id, "page_number": page_number, "status": "superseded"}
-
-        # Store page result in Redis
-        redis_client.set_job_result(page_job_id, result)
-
-        # Store page result in Elasticsearch
-        markdown_content = result.get("markdown", "")
-        metadata = result.get("metadata", {})
-
-        es_success = es_client.store_page_result(
-            job_id=parent_job_id,
-            page_number=page_number,
-            markdown_content=markdown_content,
-            metadata=metadata
-        )
-
-        # Store page markdown in MinIO
-        try:
-            minio_client = get_minio_client()
-            minio_object_name = f"results/{parent_job_id}/page_{page_number:04d}.md"
-            minio_client.upload_file(
-                bucket_name=minio_client.bucket_results,
-                object_name=minio_object_name,
-                file_data=markdown_content.encode('utf-8'),
-                content_type="text/markdown",
-            )
-            logger.info(f"{log_prefix} Page {page_number} markdown uploaded to MinIO: {minio_object_name}")
-        except Exception as e:
-            logger.error(f"{log_prefix} Failed to upload page {page_number} markdown to MinIO: {e}")
-
-        # Update MySQL: Mark page as completed with markdown content
-        settled = False
-        superseded = False
-        all_completed = None  # MySQL's verdict on the merge; None = could not be read
-        db = SessionLocal()
-        try:
-            # Every row of this page (uq_pages_job_page keeps it to one; a database
-            # not migrated yet may still hold an old split retry's duplicate), but only
-            # while this is still the page's live attempt
-            pages, superseded = _attempt_rows(db, parent_job_id, page_number, page_job_id, lock=True)
-            for page in pages:
-                page.status = JobStatus.COMPLETED
-                page.markdown_content = markdown_content
-                page.char_count = len(markdown_content)
-                page.has_elasticsearch_result = es_success
-                page.error_message = None
-                page.completed_at = datetime.utcnow()
-            if pages:
-                db.commit()
-
-            if not superseded:
-                settled = _recount_parent_pages(db, parent_job_id)
-                all_completed = _all_pages_completed(db, parent_job_id)
-        except Exception as e:
-            logger.error(f"{log_prefix} MySQL completion error: {e}")
-        finally:
-            db.close()
-        if superseded:
-            logger.info(f"{log_prefix} Page {page_number} result ignored: a newer attempt replaced this one")
-            return {"page_job_id": page_job_id, "page_number": page_number, "status": "superseded"}
-        if settled:
-            # The last page to settle was this completion and an earlier page failed
-            # for good: the MAIN job is PARTIAL now, purge_source applies
-            _purge_source_if_requested(parent_job_id)
-
-        # Mark page job as completed in Redis
-        redis_client.set_job_status(
-            job_id=page_job_id,
-            job_type="page",
-            status="completed",
-            parent_job_id=parent_job_id,
-            page_number=page_number,
-            completed_at=datetime.utcnow(),
-        )
-
-        logger.info(f"{log_prefix} Page {page_number} completed")
-
-        # Update main job progress: MySQL counts the live attempts; the Redis child
-        # list is only the fallback when MySQL could not be read
-        total_pages, completed_pages = _page_counts(parent_job_id)
-        if not total_pages:
-            total_pages = redis_client.get_job_pages_total(parent_job_id)
-            completed_pages = redis_client.count_completed_page_jobs(parent_job_id)
-
-        if total_pages and completed_pages:
-            # Progress: 20% (download) + 70% (pages) + 10% (merge)
-            pages_progress = int((completed_pages / total_pages) * 70)
-            main_progress = 20 + pages_progress
-            redis_client.update_job_progress(parent_job_id, main_progress)
-
-            logger.info(f"{log_prefix} Main job progress: {main_progress}% ({completed_pages}/{total_pages} pages)")
-
-        # Check if all pages completed - trigger merge. MySQL decides (the cached
-        # child list can be expired or name a superseded attempt)
-        if all_completed is None:
-            all_completed = redis_client.all_page_jobs_completed(parent_job_id)
-        if all_completed:
-            logger.info(f"{log_prefix} All pages completed - creating merge job")
-
-            merge_job_id = str(uuid4())
-            merge_pages_task.delay(
-                merge_job_id=merge_job_id,
-                parent_job_id=parent_job_id
-            )
-
-            redis_client.add_child_job(parent_job_id, "merge", merge_job_id)
-
-        return {"page_job_id": page_job_id, "page_number": page_number, "status": "completed"}
+        result = _convert_page(page_job_id, parent_job_id, page_number, options, redis_client,
+                               page_file_path=page_file_path, source_pdf_path=source_pdf_path,
+                               extracted=extracted)
+        return page_pipeline.publish_page(
+            result, page_job_id=page_job_id, parent_job_id=parent_job_id, page_number=page_number,
+            stores=_page_stores(redis_client=redis_client, es_client=es_client))
 
     except SoftTimeLimitExceeded:
         error_msg = f"Page conversion exceeded soft time limit ({settings.conversion_timeout_seconds - 30}s)"
@@ -1722,7 +1562,7 @@ def _run_page_conversion(
             if retrying else None)
 
     finally:
-        if extracted_page_file is not None:
+        for extracted_page_file in extracted:
             try:
                 Path(extracted_page_file).unlink(missing_ok=True)
             except Exception as e:

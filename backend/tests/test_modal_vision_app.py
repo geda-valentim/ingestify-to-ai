@@ -686,7 +686,7 @@ def test_a_vision_deploy_dry_run_and_a_plan_name_the_vision_lock(deploy_world, m
 def test_the_modal_descriptor_and_catalog_offer_vision_with_the_pinned_model(monkeypatch):
     from shared.engine_control import catalog, registry
 
-    assert registry.descriptor("modal")["features"] == ["transcription", "vision"]
+    assert registry.descriptor("modal")["features"][:2] == ["transcription", "vision"]
     monkeypatch.setattr(get_settings(), "vision_provider", "florence2")
     monkeypatch.setattr(get_settings(), "enable_image_description", True)
     profile = catalog.get("vision-modal", "modal", "vision")
@@ -800,7 +800,7 @@ def test_vision_routes_take_remote_steps_but_inline_analyze_stays_local():
     from shared.engines import dispatch, routing
 
     assert "vision" in routing.REMOTE_ROUTABLE_FEATURES  # vision-remote F6
-    assert "document_conversion" not in routing.REMOTE_ROUTABLE_FEATURES
+    assert "document_conversion" in routing.REMOTE_ROUTABLE_FEATURES  # docling-remote D5 (tests/test_docling_overflow.py)
     engine = SimpleNamespace(status="active", health="healthy", health_until=None, adapter_type="modal",
                              config={"features": {"vision": T4.model_dump(exclude_none=True)}})
     assert dispatch._sync_ineligible(engine, "vision", True, None) == "no_warm_remote"

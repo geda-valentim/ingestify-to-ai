@@ -43,8 +43,9 @@ logger = logging.getLogger(__name__)
 
 ORIGIN = "seed"
 MODAL_DEFAULT_GPU = "L4"  # the GPU the engine console and benchmarks default to
-# Per feature where it differs: Florence-2-base fits a T4, the cheapest GPU (vision-remote F3)
-MODAL_FEATURE_GPU = {"vision": "T4"}
+# Per feature where it differs: Florence-2-base fits a T4, the cheapest GPU (vision-remote F3),
+# and so do Docling's layout and table models (docling-remote D3)
+MODAL_FEATURE_GPU = {"vision": "T4", "document_conversion": "T4"}
 HOST_READY_SECONDS = 30  # local driver: a host agent seen longer ago is not ready
 HOST_SEED_INTERVAL_SECONDS = 60  # manifest changes re-seed a host at most this often
 DEFAULT_IDLE_TIMEOUT = 60  # engine console default when the engine sets no scaledown window

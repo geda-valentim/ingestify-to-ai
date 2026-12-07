@@ -68,7 +68,7 @@ VISION_TASKS = {
 }
 
 # Features whose items are measured before placement (media duration). A PDF page
-# needs no probe: it is one unit, and only local steps run it for now.
+# needs no probe: it is one unit (payload units {"pages": 1}).
 PROBED_FEATURES = frozenset({"transcription"})
 
 # Allowlisted payload of a transcription item: the arguments of process_conversion
@@ -109,10 +109,35 @@ def transcription_payload(job_id: str, source: str, options: Dict[str, Any], tod
 PAGE_OPTIONS = frozenset({"docling_preset"})
 
 
+# The docling flags of a page (docling_pipeline_core.PRESET_FLAGS, or the worker's
+# DOCLING_ENABLE_* defaults when the job names no preset), decided where the page is
+# split so a remote engine converts it exactly as the local worker would
+PAGE_FLAGS = ("ocr", "tables", "images")
+
+# Why a document page never runs on a remote engine (docling-remote D4); the dispatcher
+# and worker-remote's claim check both read remote_refusal():
+#   assets           the job wants image assets or figure texts (image_mode=referenced,
+#                    page_images, describe_images, ocr_images): the remote app returns
+#                    markdown only
+#   needs_page_file  a page retry carries the whole PDF (source_pdf_path); extracting the
+#                    page needs pypdf/qpdf, which worker-remote does not have
+#   no_flags         a payload from before docling-remote (no docling flags recorded)
+#   unsized          the page file's size is unknown (it was missing at submit)
+#   too_large        above the Docling app's request limit (docling_protocol.MAX_PDF_BYTES):
+#                    the local worker converts it, a remote request would be refused for good
+PAGE_REMOTE_REFUSALS = ("assets", "needs_page_file", "no_flags", "unsized", "too_large")
+PAGE_MAX_REMOTE_BYTES = 32 * 1024 * 1024  # docling_protocol.MAX_PDF_BYTES (tests check they agree)
+
+
 def page_payload(*, page_job_id: str, parent_job_id: str, page_number: int, options: Optional[Dict[str, Any]],
                  page_file_path: Optional[str] = None, source_pdf_path: Optional[str] = None,
-                 today_queue: str) -> Dict[str, Any]:
-    """The backlog payload of one PDF page (a split page file, or the whole PDF for a retry)"""
+                 today_queue: str, assets: bool = False,
+                 flags: Optional[Dict[str, bool]] = None) -> Dict[str, Any]:
+    """
+    The backlog payload of one PDF page (a split page file, or the whole PDF for a retry).
+    `kwargs` is exactly what convert_page_task takes; `units`, `assets` and `flags` sit
+    beside it for the dispatcher and a remote executor (pricing.UNITS: one page).
+    """
     kwargs: Dict[str, Any] = {
         "page_job_id": str(page_job_id),
         "parent_job_id": str(parent_job_id),
@@ -123,7 +148,41 @@ def page_payload(*, page_job_id: str, parent_job_id: str, page_number: int, opti
         kwargs["page_file_path"] = str(page_file_path)
     else:
         kwargs["source_pdf_path"] = str(source_pdf_path)
-    return {"kwargs": kwargs, "today_queue": today_queue}
+    payload: Dict[str, Any] = {"kwargs": kwargs, "today_queue": today_queue, "units": {"pages": 1},
+                               "assets": bool(assets)}
+    if flags is not None:
+        payload["flags"] = {name: bool(flags[name]) for name in PAGE_FLAGS}
+    return payload
+
+
+def remote_refusal(feature: str, payload: Optional[Dict[str, Any]], media_bytes) -> Optional[str]:
+    """
+    Why this item (its payload and `media_bytes`, the backlog row's size) may never run on a
+    remote engine; None when it may. Only pages have such limits.
+    """
+    if feature != "document_conversion":
+        return None
+    why = page_refusal(payload)
+    if why:
+        return why
+    if media_bytes is None or int(media_bytes) <= 0:
+        return "unsized"
+    if int(media_bytes) > PAGE_MAX_REMOTE_BYTES:
+        return "too_large"
+    return None
+
+
+def page_refusal(payload: Optional[Dict[str, Any]]) -> Optional[str]:
+    """What a page's payload alone says against a remote engine (see remote_refusal)"""
+    payload = payload or {}
+    if payload.get("assets") is not False:
+        return "assets"  # missing counts as wanting them: never guess the job's options
+    if not ((payload.get("kwargs") or {}).get("page_file_path")):
+        return "needs_page_file"
+    flags = payload.get("flags")
+    if not isinstance(flags, dict) or any(not isinstance(flags.get(name), bool) for name in PAGE_FLAGS):
+        return "no_flags"
+    return None
 
 
 def vision_payload(*, job_id: str, operation: str, image_path: str, task: Optional[str],
@@ -241,6 +300,11 @@ def submit(*, feature: str, job_id: str, user_id: Optional[str], payload: Dict[s
 
     subject = (subject_type, str(subject_id or job_id))
     now = now or datetime.utcnow()
+    if allow_remote and remote_refusal(feature, payload, media_bytes):
+        # Never runnable remotely (a page with assets, a page retry...): the refusal is
+        # static, so the row stays out of the dispatcher's remote window, where it would
+        # hide the items a remote engine could take
+        allow_remote = False
     remote_allowed = _remote_allowed(route, allow_remote, remote_use, is_admin)
     down = dispatcher_down(route, dispatcher_seen_at(session_factory), now)
 

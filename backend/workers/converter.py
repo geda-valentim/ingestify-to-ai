@@ -7,6 +7,7 @@ from typing import Dict, Any
 import logging
 
 from shared import docling_coldstart
+from workers.engines import docling_pipeline_core as core
 
 logger = logging.getLogger(__name__)
 
@@ -29,37 +30,17 @@ class DoclingConverter:
         """
         self.import_error = None
         try:
-            from docling.document_converter import DocumentConverter, PdfFormatOption, InputFormat
-            from docling.datamodel.pipeline_options import PdfPipelineOptions
-
-            # Pin docling-parse as the PDF backend, under whichever name this docling has.
-            # docling >= 2.9x calls it ThreadedDoclingParseDocumentBackend (its default);
-            # the old DoclingParseDocumentBackend name is now a deprecated alias that warns
-            # on every document and that PdfFormatOption's validators do not recognise.
-            # docling 2.87 only has the old name.
-            import importlib
-            try:
-                parse_backend = importlib.import_module("docling.backend.docling_parse_backend")
-            except ImportError:
-                parse_backend = None  # docling's own default backend
-            backend = None
-            backend_name = "default"
-            for name in ("ThreadedDoclingParseDocumentBackend", "DoclingParseDocumentBackend",
-                         "DoclingParseV2DocumentBackend"):
-                backend = getattr(parse_backend, name, None)
-                if backend is not None:
-                    backend_name = name.removesuffix("DocumentBackend")
-                    break
-
-            # Configure pipeline options for performance
-            pipeline_options = PdfPipelineOptions()
-            pipeline_options.do_ocr = enable_ocr  # Disable OCR for speed (digital PDFs only)
-            pipeline_options.do_table_structure = enable_table_structure  # Disable if no tables
-            pipeline_options.generate_picture_images = enable_images or picture_images  # Disable image extraction for speed
+            # Built by workers.engines.docling_pipeline_core, which the remote
+            # document_conversion app shares (same options, same parse backend)
+            core.import_docling()
+            images_scale = None
             if picture_images:
                 # Resolution of the stored picture assets (image_mode=referenced only)
                 from shared.config import get_settings
-                pipeline_options.images_scale = float(get_settings().conversion_images_scale)
+                images_scale = float(get_settings().conversion_images_scale)
+            pipeline_options = core.pipeline_options(
+                ocr=enable_ocr, tables=enable_table_structure, images=enable_images,
+                picture_images=picture_images, images_scale=images_scale)
 
             # Pin the accelerator explicitly. Docling's own default is
             # device="auto", which resolves to cuda:0 whenever a GPU is visible
@@ -70,27 +51,7 @@ class DoclingConverter:
             # DOCLING_DEVICE is ignored from now on in favour of DEVICE.
             self.accelerator = self._apply_accelerator_options(pipeline_options)
 
-            # Use optimized PDF backend if available
-            if backend:
-                self.converter = DocumentConverter(
-                    format_options={
-                        InputFormat.PDF: PdfFormatOption(
-                            pipeline_options=pipeline_options,
-                            backend=backend
-                        )
-                    }
-                )
-            else:
-                # Fallback: use default backend with pipeline options
-                self.converter = DocumentConverter(
-                    format_options={
-                        InputFormat.PDF: PdfFormatOption(
-                            pipeline_options=pipeline_options
-                        )
-                    }
-                )
-
-            self._pdf_format = InputFormat.PDF
+            self.converter, self._pdf_format, backend_name = core.document_converter(pipeline_options)
             logger.info(f"Docling converter initialized (OCR={enable_ocr}, Tables={enable_table_structure}, Images={enable_images}, Backend={backend_name})")
         except ImportError as e:
             logger.error(f"Failed to import Docling: {e}")
@@ -119,51 +80,15 @@ class DoclingConverter:
         num_threads = settings.docling_num_threads
         device = resolve_docling_device()  # may raise DeviceUnavailableError
 
-        try:
-            try:
-                from docling.datamodel.accelerator_options import AcceleratorOptions
-            except ImportError:
-                # Older docling re-exports it from pipeline_options.
-                from docling.datamodel.pipeline_options import AcceleratorOptions
-
-            pipeline_options.accelerator_options = AcceleratorOptions(
-                device=device,
-                num_threads=num_threads,
-            )
-            logger.info(
-                "Docling accelerator: device=%s num_threads=%s", device, num_threads
-            )
-            return f"{device}/{num_threads}"
-        except Exception as e:
-            logger.warning(
-                "Could not set docling accelerator options (%s); "
-                "docling will use its own device default",
-                e,
-            )
-            return "default"
+        return core.apply_accelerator(pipeline_options, device=device, num_threads=num_threads, log=logger)
 
     def detect_format(self, file_path: Path) -> str:
         """Detect document format from file extension"""
-        extension = file_path.suffix.lower()
-        format_map = {
-            '.pdf': 'pdf',
-            '.docx': 'docx',
-            '.doc': 'doc',
-            '.html': 'html',
-            '.htm': 'html',
-            '.pptx': 'pptx',
-            '.ppt': 'ppt',
-            '.xlsx': 'xlsx',
-            '.xls': 'xls',
-            '.rtf': 'rtf',
-            '.odt': 'odt',
-            '.md': 'markdown',
-        }
-        return format_map.get(extension, 'unknown')
+        return core.detect_format(file_path)
 
     def count_words(self, text: str) -> int:
         """Count words in text"""
-        return len(text.split())
+        return core.count_words(text)
 
     def convert_to_markdown(
         self,
@@ -211,7 +136,7 @@ class DoclingConverter:
             # Use Docling for conversion
             started = time.monotonic()
             try:
-                result = self.converter.convert(str(file_path))
+                result = core.convert(self.converter, file_path)
             except Exception:
                 docling_coldstart.record_conversion(self, time.monotonic() - started, None, doc_format, probe)
                 raise
@@ -221,19 +146,13 @@ class DoclingConverter:
                 from workers.image_assets import extract_pictures
                 markdown_content = extract_pictures(result.document, assets if referenced else None, figures)
             else:
-                markdown_content = result.document.export_to_markdown()
+                markdown_content = core.markdown_of(result.document)
 
             logger.info(f"Conversion successful: {len(markdown_content)} characters")
 
             # Extract metadata
-            metadata = {
-                "pages": None,  # Docling may provide this
-                "words": self.count_words(markdown_content),
-                "format": doc_format,
-                "size_bytes": file_size,
-                "title": file_path.stem,
-                "author": None,
-            }
+            metadata = core.build_metadata(markdown_content, doc_format=doc_format, size_bytes=file_size,
+                                           title=file_path.stem)
 
             converted = {
                 "markdown": markdown_content,
@@ -260,11 +179,7 @@ _converter: DoclingConverter = None
 # preset -> (ocr, images, table structure); the names are shared.schemas.DOCLING_PRESETS.
 # The API refuses any other name; one that still arrives (a job queued before the check)
 # gets the server defaults below.
-_PRESET_FLAGS = {
-    "fast": (False, False, True),
-    "balanced": (False, True, True),
-    "quality": (True, True, True),
-}
+_PRESET_FLAGS = core.PRESET_FLAGS
 
 
 def get_converter(preset: str = None, picture_images: bool = False) -> DoclingConverter:

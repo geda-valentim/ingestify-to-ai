@@ -49,6 +49,21 @@ EN = {
         "The job waited {limit} in the processing queue without any engine running it, so it "
         "was failed. Upload the file again; if it happens again, tell the administrator."
     ),
+    "PAGE_CONVERSION_FAILED": (
+        "Page {page} could not be converted by Docling (the page's PDF has content the "
+        "converter cannot read). The other pages are not affected. Retry this page only; if it "
+        "fails again, export the file again and upload it."
+    ),
+    "PAGE_PDF_INVALID": (
+        "Page {page} is not a valid PDF after the document was split, so it could not be "
+        "converted. Retry this page only; if it fails again, export the PDF again and upload "
+        "the new version."
+    ),
+    "PAGE_FILE_MISSING": (
+        "The file of page {page} is no longer available for conversion (it was removed from "
+        "temporary storage). Retry this page only: the new attempt extracts the page from the "
+        "original document."
+    ),
     "JOB_PENDING_ORPHANED": (
         "The job stayed queued for more than {limit} with nothing left to run it (its processing "
         "task was lost), so it was failed. Upload the file again."

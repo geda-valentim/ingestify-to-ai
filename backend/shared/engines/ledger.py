@@ -284,9 +284,15 @@ def excluding(d: JobDispatch, engine_id: str, now: datetime, minutes: int) -> li
 
 
 def requeue(db: Session, d: JobDispatch, from_states: Iterable[str], now: datetime, *, job_failures: int,
-            not_before: Optional[datetime] = None, exclude_engines: Optional[list] = None) -> Optional[JobChange]:
-    """Back to the head of the backlog (priority 0); the job reads PENDING again"""
+            not_before: Optional[datetime] = None, exclude_engines: Optional[list] = None,
+            remote_allowed: Optional[bool] = None) -> Optional[JobChange]:
+    """
+    Back to the head of the backlog (priority 0); the job reads PENDING again.
+    `remote_allowed` (when given) replaces the row's flag in the same update.
+    """
     extra = {"exclude_engines": exclude_engines} if exclude_engines is not None else {}
+    if remote_allowed is not None:
+        extra["remote_allowed"] = bool(remote_allowed)
     if not cas_dispatch(db, d, from_states, now, state="waiting", priority=0, job_failures=job_failures,
                         not_before=not_before, usage_id=None, engine_id=None, assigned_at=None, **extra):
         return None
@@ -295,7 +301,8 @@ def requeue(db: Session, d: JobDispatch, from_states: Iterable[str], now: dateti
 
 def after_failed_attempt(db: Session, d: JobDispatch, *, counts: bool, terminal: bool, error_code: str,
                          message: str, now: datetime, from_states: Iterable[str] = ("running",),
-                         exclude_engines: Optional[list] = None) -> Optional[JobChange]:
+                         exclude_engines: Optional[list] = None,
+                         remote_allowed: Optional[bool] = None) -> Optional[JobChange]:
     """
     The backlog decides what a failed attempt means: back to the queue with the
     backoff process_conversion always had (60 * 2^(n-1) s), or - after
@@ -309,7 +316,7 @@ def after_failed_attempt(db: Session, d: JobDispatch, *, counts: bool, terminal:
         return _job_failed(db, d, message, now) or JobChange(d.job_id or d.subject_id, "failed", error=message)
     not_before = now + timedelta(seconds=BACKOFF_BASE_SECONDS * 2 ** (failures - 1)) if counts else None
     return requeue(db, d, from_states, now, job_failures=failures, not_before=not_before,
-                   exclude_engines=exclude_engines)
+                   exclude_engines=exclude_engines, remote_allowed=remote_allowed)
 
 
 # --- claim, heartbeat, settle (executors and local workers) -------------------------
@@ -414,17 +421,19 @@ def settle_succeeded(usage_id: int, holder: str, *, measured_seconds: Optional[f
     return run_txn(session_factory, work)
 
 
-def settle_superseded(usage_id: int, holder: str, *, session_factory=None, now: Optional[datetime] = None) -> bool:
+def settle_superseded(usage_id: int, holder: str, *, session_factory=None, now: Optional[datetime] = None,
+                      **values) -> bool:
     """
     A page attempt finished after a page retry replaced it: it did nothing. The usage settles
-    cancelled (counts=False) and its backlog row is done, never requeued.
+    cancelled (counts=False) and its backlog row is done, never requeued. A remote attempt
+    passes what its call cost (`actual_usd`, `measured_seconds`...): it was spent all the same.
     """
     now = _now(now)
 
     def work(db: Session):
         usage = db.get(EngineUsage, usage_id)
         if usage is None or not _settle(db, usage, "cancelled", now, counts=False, expected=("spawning", "running"),
-                                        holder=holder):
+                                        holder=holder, **values):
             return False
         d = dispatch_of(db, usage)
         if d is not None and d.usage_id == usage.id:
@@ -436,11 +445,14 @@ def settle_superseded(usage_id: int, holder: str, *, session_factory=None, now: 
 
 def settle_failed(usage_id: int, holder: str, *, error_code: str, detail: str = "", counts: bool = True,
                   terminal: bool = False, outcome: str = "failed", exclude_minutes: Optional[int] = None,
-                  session_factory=None, now: Optional[datetime] = None, **values) -> Tuple[bool, Optional[JobChange]]:
+                  remote_allowed: Optional[bool] = None, session_factory=None, now: Optional[datetime] = None,
+                  **values) -> Tuple[bool, Optional[JobChange]]:
     """
     Close a failed attempt and let the backlog decide: retry later, or fail the
     job. A remote engine error also keeps the item off that engine for a while
     (`exclude_minutes`), so the next placement walks the route to another one.
+    `remote_allowed=False` keeps a requeued item off every remote engine (the
+    local step retries it).
     """
     now = _now(now)
 
@@ -456,7 +468,8 @@ def settle_failed(usage_id: int, holder: str, *, error_code: str, detail: str = 
         message = f"{error_code}: {redact(detail)[:500]}" if detail else error_code
         exclude = excluding(d, usage.engine_id, now, exclude_minutes) if exclude_minutes else None
         return True, after_failed_attempt(db, d, counts=counts, terminal=terminal, error_code=error_code,
-                                          message=message, now=now, exclude_engines=exclude)
+                                          message=message, now=now, exclude_engines=exclude,
+                                          remote_allowed=remote_allowed)
 
     return run_txn(session_factory, work)
 

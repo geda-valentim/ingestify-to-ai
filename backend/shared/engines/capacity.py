@@ -25,7 +25,7 @@ LOCAL_GPU_MAX_E = 1
 
 ADAPTER_FEATURES = {
     "local": set(FEATURES),
-    "modal": {"transcription", "vision"},
+    "modal": {"transcription", "vision", "document_conversion"},
 }
 
 
@@ -189,28 +189,36 @@ def _validate_local(by_feature: Dict[str, Binding], gpus: List[LocalGpu], vision
 
 
 def _validate_modal(config: dict, by_feature: Dict[str, Binding], vision_model_id) -> List[VramUse]:
+    from shared.engines import pricing
+
     uses = []
     for feature, binding in sorted(by_feature.items()):
         if binding.gpu_ref:
             raise CapacityError(f"{feature}: a remote binding picks a gpu_type, not a gpu_ref")
-        option = MODAL_GPUS.get(binding.gpu_type or "")
-        if option is None:
-            raise CapacityError(f"{feature}: gpu_type must be one of {', '.join(MODAL_GPUS)}")
-        each = footprint_gb(feature, binding, vision_model_id)
-        use = VramUse(f"{feature} on {option.gpu_type}", option.vram_gb, DEFAULT_VRAM_RESERVE_GB,
-                      [f"{binding.executions_per_worker}x{each:g}"], binding.executions_per_worker * each)
-        if not use.fits:
-            raise CapacityError(f"{feature} does not fit on one {option.gpu_type}", use.explain())
+        use = None
+        if pricing.is_cpu_only(feature):
+            # Runs in a CPU container: no GPU to pick, no VRAM to budget
+            if binding.gpu_type:
+                raise CapacityError(f"{feature} runs on CPU only: its remote binding names no gpu_type")
+        else:
+            option = MODAL_GPUS.get(binding.gpu_type or "")
+            if option is None:
+                raise CapacityError(f"{feature}: gpu_type must be one of {', '.join(MODAL_GPUS)}")
+            each = footprint_gb(feature, binding, vision_model_id)
+            use = VramUse(f"{feature} on {option.gpu_type}", option.vram_gb, DEFAULT_VRAM_RESERVE_GB,
+                          [f"{binding.executions_per_worker}x{each:g}"], binding.executions_per_worker * each)
+            if not use.fits:
+                raise CapacityError(f"{feature} does not fit on one {option.gpu_type}", use.explain())
         if feature != "transcription":  # transcription's memory is checked when a profile or deploy sets it
-            from shared.engines import pricing
             try:
                 pricing.modal_decorator(config, binding, feature)
             except ValueError as e:
                 raise CapacityError(f"{feature}: {e}") from None
-        uses.append(use)
+        if use is not None:
+            uses.append(use)
 
     max_gpus = int(config.get("account_max_gpus") or DEFAULT_ACCOUNT_MAX_GPUS)
-    total = sum(b.workers for b in by_feature.values())
+    total = sum(b.workers for b in by_feature.values() if b.gpu_type)  # CPU-only bindings hold no GPU
     if total > max_gpus:
         raise CapacityError(
             f"The account's bindings ask for {total} GPUs at once, above account_max_gpus={max_gpus}"

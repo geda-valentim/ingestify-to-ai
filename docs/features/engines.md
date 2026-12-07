@@ -310,12 +310,13 @@ desliga os bindings.
 Validação: motor sem binding para a feature, motor repetido, ou passo remoto com
 `remote_allowed_for=admins` sem passo local ⇒ 422; motor remoto não pronto (pausado, saúde ruim, sem
 orçamento, `needs_redeploy`), `worker-remote` sem heartbeat, ou capacidade remota acima de
-`REMOTE_WORKER_CONCURRENCY − 2` ⇒ 409. **`document_conversion` só aceita passos locais** (nenhum
-adapter remoto roda Docling) ⇒ 422 com motor remoto. **`vision` aceita passos Modal** (app
-`ingestify-vision`), com três regras a mais (422): a rota precisa de passo local (o
-`/images/analyze` só roda local), um passo não mistura motor local e remoto, e um passo remoto
-salvo sem `when` recebe `min_backlog=15` (transborda só com 15 itens de visão esperando; outro
-limiar: `min_backlog=N` no passo). Ver o [runbook](../runbooks/vision-remote.md).
+`REMOTE_WORKER_CONCURRENCY − 2` (padrão 24 − 2 = 22) ⇒ 409. **`vision` e `document_conversion` aceitam
+passos Modal** (apps `ingestify-vision` e `ingestify-docling`), com três regras a mais (422): a rota
+precisa de passo local (o `/images/analyze` só roda local; páginas com imagens e retries de página
+também), um passo não mistura motor local e remoto, e um passo remoto salvo sem `when` recebe
+`min_backlog=15` na visão e `min_backlog=260` nas páginas (transborda só com essa fila esperando;
+outro limiar: `min_backlog=N` no passo). Uma conta cujo docling implantado difere do local ⇒ 409.
+Ver os runbooks [visão](../runbooks/vision-remote.md) e [páginas](../runbooks/docling-remote.md).
 
 ```bash
 E="docker compose exec api python scripts/engines.py"
@@ -331,6 +332,8 @@ $E set-capacity local vision --workers 1 --gpu-ref gpu0
 $E routes set vision --step local
 # visão com transbordo para o Modal (runbook ../runbooks/vision-remote.md): min_backlog=15 é o padrão
 $E routes set vision --step local --step "modal_1,modal_2,modal_3,modal_4 min_backlog=15"
+# páginas com transbordo para o Modal (runbook ../runbooks/docling-remote.md): min_backlog=260 é o padrão
+$E routes set document_conversion --step local --step "modal_1,modal_2,modal_3,modal_4 min_backlog=260" --user-limit-usd 5
 $E routes delete transcription      # 202: drena o backlog de volta ao caminho de hoje
 ```
 
@@ -693,7 +696,8 @@ da API (`shared.database._ADDED_INDEXES`) e na revisão alembic `a8e20028c9f5`.
 | "configuradas X, vivas Y" com Y < X | réplicas declaradas a mais | rode o `scale_hint` mostrado ou reduza `workers`; itens não reivindicados voltam ao backlog em 120 s |
 | Motor remoto `needs_redeploy` depois de atualizar o código | o fingerprint cobre o código do app (ex.: protocolo 3 da fatia 7) | `modal-deploy --engine <slug>` (ou `--all`) |
 | `PUT /admin/routing` responde 409 "worker-remote" | sem heartbeat do `worker-remote` | `docker compose --profile engines up -d worker-remote` |
-| 422 "local engines only" | passo remoto numa rota de `document_conversion`/`vision` | só passos locais nessas features por enquanto |
+| 422 "cannot mix local and remote engines" / "needs a local step" | rota de `vision` ou `document_conversion` com passo misto ou sem passo local | ponha `local` num passo e os motores Modal no passo seguinte (o limiar `min_backlog` padrão é 15 para visão e 260 para páginas) |
+| Página nunca vai ao Modal (recusa `assets`, `needs_page_file`, `no_flags`) | o job pede imagens (`image_mode=referenced`, `page_images`, `describe_images`, `ocr_images`), é um retry de página, ou o item é de antes do docling-remote | esperado: essas páginas rodam só no worker local (`docs/runbooks/docling-remote.md`) |
 | Motor `exhausted` | orçamento do período no fim, ou `QUOTA_EXHAUSTED` do provedor | espere o próximo período ou suba `limit_usd` (`budget`) |
 | Motor `degraded` | relatório de gasto ilegível ou zerado por 3 h com ledger > US$ 0,50 | `reconcile --engine <slug>`; confira o token e o CLI `modal` no `worker-remote` |
 | Motor `unhealthy` por `AUTH` | token revogado/errado | regrave as credenciais, `test`, `reset-health` |

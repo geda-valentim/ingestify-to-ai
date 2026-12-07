@@ -13,23 +13,27 @@ changing any of them needs a redeploy. Prices are the table in gpus.py
 (`prices_as_of`, to verify - gate T5) unless the engine's config overrides them
 (`prices: {gpu_usd_per_s, cpu_usd_per_core_s, mem_usd_per_gib_s}`).
 
-The unit of work is per feature (vision-remote, F1): transcription reserves by
-the media's duration in seconds, vision by the number of images in the call.
-Transcription reads the engine's top-level config keys, exactly as before;
-vision reads its own section, `config["feature_settings"]["vision"]`
-(feature_config), so one account can serve both with different cold starts,
-timeouts and memory:
+The unit of work is per feature, declared in FEATURE_SPECS (vision-remote, F1):
+transcription reserves by the media's duration in seconds, vision by the number
+of images in the call. Transcription reads the engine's top-level config keys,
+exactly as before; a sectioned feature (vision) reads its own section,
+`config["feature_settings"][feature]` (feature_config), so one account can serve
+several features with different cold starts, timeouts and memory:
 
-    vision hold = (N x image_seconds x E + 15 + cold) x rate x (1 + margin)
-    vision timeout = max_image_seconds x max_images + 300
-    vision memory = memory_mb, at least VISION_MIN_MEMORY_GIB
+    hold    = (N x unit_seconds x E + 15 + cold) x rate x (1 + margin)
+    timeout = max_unit_seconds x max_units + 300
+    memory  = memory_mb, at least the spec's min_memory_gib
+
+(vision: unit_seconds = image_seconds, max_units = max_images, min 4 GiB;
+document_conversion: page_seconds, max_pages = 1, min 6 GiB, cold start 90 s).
 
 Pure arithmetic on Decimal: no database, no provider, importable anywhere.
 """
 
 import math
+from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, Decimal
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from shared.engines.gpus import MODAL_GPUS, PRICES_AS_OF
 
@@ -51,8 +55,7 @@ MICRO = Decimal("0.000001")
 
 TRANSCRIPTION = "transcription"
 VISION = "vision"
-# What one remote attempt of a feature is measured in
-UNITS = {TRANSCRIPTION: "media_seconds", VISION: "images"}
+DOCUMENT_CONVERSION = "document_conversion"
 
 # Vision defaults (Florence-2-base on a T4; backend/docs/vision-remote-measurements.md)
 DEFAULT_VISION_IMAGE_SECONDS = 4.0  # slow end per image, for the hold and the deadline
@@ -60,11 +63,85 @@ DEFAULT_VISION_MAX_IMAGE_SECONDS = 30.0  # worst single image (dense OCR), for t
 DEFAULT_VISION_MAX_IMAGES = 10  # images per call
 DEFAULT_VISION_COLD_START_SECONDS = 45.0
 VISION_MIN_MEMORY_GIB = 4.0
-# Keys of the vision section; the engine-wide ones below apply unless it overrides them
-VISION_KEYS = {"cold_start_seconds": (1, 600), "image_seconds": (0.05, 120), "max_image_seconds": (1, 600),
-               "max_images": (1, 1000), "memory_mb": (1024, 65536), "scaledown_window": (2, 3600),
-               "margin": (0, 5)}
+
+# Docling defaults (one page per call on a T4; docling-remote X0 measurements: 0.53-0.70 s
+# per page locally on an RTX 5060 Ti, a T4 is slower and `quality` adds OCR). None of
+# these is measured on Modal yet: they are the slow end, for the hold and the deadline.
+DEFAULT_DOCLING_PAGE_SECONDS = 5.0  # per page, for the hold and the deadline
+DEFAULT_DOCLING_MAX_PAGE_SECONDS = 120.0  # worst single page (OCR, dense tables), for the function timeout
+DEFAULT_DOCLING_MAX_PAGES = 1  # the unit of remote work is one page of a split PDF
+DEFAULT_DOCLING_COLD_START_SECONDS = 90.0  # container + docling import + model load + warm-up page
+DOCLING_MIN_MEMORY_GIB = 6.0  # the local worker reached 6.1 GB RSS at its 6 GiB limit
 ENGINE_WIDE_KEYS = ("prices", "prices_as_of", "margin", "scaledown_window")
+
+
+@dataclass(frozen=True)
+class FeatureSpec:
+    """
+    How one feature's remote attempt is measured, sized and priced.
+
+    `sectioned` features read `config["feature_settings"][name]` overlaid on the
+    engine-wide keys and are priced per unit:
+
+        hold    = (N x unit_seconds x E + 15 + cold) x rate x (1 + margin)
+        timeout = max_unit_seconds x max_units + 300
+        memory  = memory_mb, at least min_memory_gib
+
+    Transcription is not sectioned: its keys are the engine's top-level config
+    (they predate per-feature settings) and its hold learns from the ledger.
+
+    `cpu_only`: the feature runs without a GPU; its remote binding names no
+    gpu_type, takes no VRAM and does not count toward account_max_gpus.
+    """
+    name: str
+    unit: str  # what one remote attempt is measured in (payload["units"][unit])
+    sectioned: bool = True
+    # The section's keys and their bounds; the per-unit names below must be among them
+    keys: Dict[str, Tuple[float, float]] = field(default_factory=dict)
+    unit_seconds_key: str = ""
+    max_unit_seconds_key: str = ""
+    max_units_key: str = ""
+    default_unit_seconds: float = 0.0
+    default_max_unit_seconds: float = 0.0
+    default_max_units: int = 1
+    default_cold_start_seconds: float = DEFAULT_COLD_START_SECONDS
+    min_memory_gib: float = 0.0
+    cpu_only: bool = False
+
+
+FEATURE_SPECS: Dict[str, FeatureSpec] = {
+    TRANSCRIPTION: FeatureSpec(TRANSCRIPTION, "media_seconds", sectioned=False),
+    VISION: FeatureSpec(
+        VISION, "images",
+        keys={"cold_start_seconds": (1, 600), "image_seconds": (0.05, 120), "max_image_seconds": (1, 600),
+              "max_images": (1, 1000), "memory_mb": (1024, 65536), "scaledown_window": (2, 3600),
+              "margin": (0, 5)},
+        unit_seconds_key="image_seconds", max_unit_seconds_key="max_image_seconds", max_units_key="max_images",
+        default_unit_seconds=DEFAULT_VISION_IMAGE_SECONDS,
+        default_max_unit_seconds=DEFAULT_VISION_MAX_IMAGE_SECONDS,
+        default_max_units=DEFAULT_VISION_MAX_IMAGES,
+        default_cold_start_seconds=DEFAULT_VISION_COLD_START_SECONDS,
+        min_memory_gib=VISION_MIN_MEMORY_GIB,
+    ),
+    DOCUMENT_CONVERSION: FeatureSpec(
+        DOCUMENT_CONVERSION, "pages",
+        keys={"cold_start_seconds": (1, 600), "page_seconds": (0.05, 600), "max_page_seconds": (1, 3600),
+              "max_pages": (1, 1000), "memory_mb": (1024, 65536), "scaledown_window": (2, 3600),
+              "margin": (0, 5)},
+        unit_seconds_key="page_seconds", max_unit_seconds_key="max_page_seconds", max_units_key="max_pages",
+        default_unit_seconds=DEFAULT_DOCLING_PAGE_SECONDS,
+        default_max_unit_seconds=DEFAULT_DOCLING_MAX_PAGE_SECONDS,
+        default_max_units=DEFAULT_DOCLING_MAX_PAGES,
+        default_cold_start_seconds=DEFAULT_DOCLING_COLD_START_SECONDS,
+        min_memory_gib=DOCLING_MIN_MEMORY_GIB,
+    ),
+}
+
+
+# What one remote attempt of a feature is measured in
+UNITS = {name: spec.unit for name, spec in FEATURE_SPECS.items()}
+# Keys of the vision section; the engine-wide ones apply unless it overrides them
+VISION_KEYS = FEATURE_SPECS[VISION].keys
 
 
 def _dec(value) -> Decimal:
@@ -76,9 +153,27 @@ def round_up(value: Decimal) -> Decimal:
     return value.quantize(MICRO, rounding=ROUND_CEILING)
 
 
+def spec_for(feature: str) -> FeatureSpec:
+    """The feature's pricing spec; ValueError for a feature with no remote pricing"""
+    try:
+        return FEATURE_SPECS[feature]
+    except KeyError:
+        raise ValueError(f"No remote pricing for {feature!r}; expected one of {', '.join(FEATURE_SPECS)}") from None
+
+
 def _check_feature(feature: str) -> None:
-    if feature not in UNITS:
-        raise ValueError(f"No remote pricing for {feature!r}; expected one of {', '.join(UNITS)}")
+    spec_for(feature)
+
+
+def is_sectioned(feature: Optional[str]) -> bool:
+    """Does the feature keep its settings in its own `feature_settings` section?"""
+    spec = FEATURE_SPECS.get(feature or "")
+    return spec is not None and spec.sectioned
+
+
+def is_cpu_only(feature: Optional[str]) -> bool:
+    spec = FEATURE_SPECS.get(feature or "")
+    return spec is not None and spec.cpu_only
 
 
 def feature_config(config: dict, feature: str = TRANSCRIPTION) -> dict:
@@ -87,30 +182,32 @@ def feature_config(config: dict, feature: str = TRANSCRIPTION) -> dict:
     is (its keys predate per-feature settings). Others: the engine-wide keys
     (prices, margin, scaledown window) overlaid by the feature's own section.
     """
-    _check_feature(feature)
-    if feature == TRANSCRIPTION:
+    if not spec_for(feature).sectioned:
         return config
     own = ((config or {}).get("feature_settings") or {}).get(feature) or {}
     return {**{k: config[k] for k in ENGINE_WIDE_KEYS if k in (config or {})}, **own}
 
 
 def validate_feature_settings(config: dict) -> None:
-    """Raise ValueError if `feature_settings` is malformed (only vision has a section today)"""
+    """Raise ValueError if `feature_settings` is malformed (sections exist for the sectioned features)"""
     sections = (config or {}).get("feature_settings")
     if sections is None:
         return
     if not isinstance(sections, dict):
         raise ValueError("feature_settings must be an object keyed by feature")
+    sectioned = [name for name, spec in FEATURE_SPECS.items() if spec.sectioned]
     for feature, section in sections.items():
-        if feature != VISION:
-            raise ValueError(f"feature_settings has no section for {feature!r}; only {VISION!r}")
+        if feature not in sectioned:
+            raise ValueError(f"feature_settings has no section for {feature!r}; only "
+                             f"{', '.join(repr(name) for name in sectioned)}")
         if not isinstance(section, dict):
             raise ValueError(f"feature_settings.{feature} must be an object")
+        keys = FEATURE_SPECS[feature].keys
         for key, value in section.items():
-            if key not in VISION_KEYS:
+            if key not in keys:
                 raise ValueError(f"feature_settings.{feature}.{key} is not a setting; "
-                                 f"expected one of {', '.join(VISION_KEYS)}")
-            low, high = VISION_KEYS[key]
+                                 f"expected one of {', '.join(keys)}")
+            low, high = keys[key]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
                 raise ValueError(f"feature_settings.{feature}.{key} must be a number in [{low:g}, {high:g}]")
 
@@ -120,12 +217,13 @@ def control_config(config: dict, feature: str, memory_mb) -> dict:
     The engine config a control-profile deploy of `feature` is priced and
     fingerprinted with (and, once applied, stored). Transcription keeps its
     engine-wide keys (control_fingerprint_version, control_memory_mb), exactly as
-    before; vision puts the profile's memory in its own section, so a vision
-    deploy never changes the Whisper app's expected fingerprint. Any other
-    feature (an extension adapter's) keeps the engine-wide keys it always had.
+    before; a sectioned feature (vision) puts the profile's memory in its own
+    section, so its deploy never changes the Whisper app's expected fingerprint.
+    Any other feature (an extension adapter's) keeps the engine-wide keys it
+    always had.
     """
     config = dict(config or {})
-    if feature != VISION:
+    if not is_sectioned(feature):
         config["control_fingerprint_version"] = 2
         config["control_memory_mb"] = memory_mb
         return config
@@ -144,15 +242,16 @@ def cpu_for(binding) -> float:
 def memory_gib(config: dict, binding, feature: str = TRANSCRIPTION) -> float:
     """
     Transcription: 4 + E x (0.5 + 0.45 x max_h) GiB, max_h the longest admissible
-    media in hours. Vision: the section's memory_mb, at least VISION_MIN_MEMORY_GIB.
+    media in hours. A sectioned feature (vision): the section's memory_mb, at least
+    the spec's min_memory_gib.
     """
-    if feature != TRANSCRIPTION:
-        settings = feature_config(config, feature)
-        declared = settings.get("memory_mb")
+    spec = spec_for(feature)
+    if spec.sectioned:
+        declared = feature_config(config, feature).get("memory_mb")
         if declared is None:
-            return VISION_MIN_MEMORY_GIB
-        if float(declared) / 1024 < VISION_MIN_MEMORY_GIB:
-            raise ValueError(f"Memory must be at least {int(VISION_MIN_MEMORY_GIB * 1024)} MiB for {feature}")
+            return spec.min_memory_gib
+        if float(declared) / 1024 < spec.min_memory_gib:
+            raise ValueError(f"Memory must be at least {int(spec.min_memory_gib * 1024)} MiB for {feature}")
         return float(declared) / 1024
     max_h = float(config.get("max_media_seconds") or DEFAULT_MAX_MEDIA_SECONDS) / 3600
     minimum=round(4 + binding.executions_per_worker * (0.5 + 0.45 * max_h), 2)
@@ -166,11 +265,12 @@ def memory_gib(config: dict, binding, feature: str = TRANSCRIPTION) -> float:
 
 def function_timeout(config: dict, feature: str = TRANSCRIPTION) -> int:
     """The Modal function's own timeout: the second barrier after deadline_at"""
-    if feature != TRANSCRIPTION:
+    spec = spec_for(feature)
+    if spec.sectioned:
         settings = feature_config(config, feature)
-        worst = float(settings.get("max_image_seconds") or DEFAULT_VISION_MAX_IMAGE_SECONDS)
-        images = int(settings.get("max_images") or DEFAULT_VISION_MAX_IMAGES)
-        return int(math.ceil(worst * images)) + TIMEOUT_SLACK_SECONDS
+        worst = float(settings.get(spec.max_unit_seconds_key) or spec.default_max_unit_seconds)
+        units = int(settings.get(spec.max_units_key) or spec.default_max_units)
+        return int(math.ceil(worst * units)) + TIMEOUT_SLACK_SECONDS
     max_media = float(config.get("max_media_seconds") or DEFAULT_MAX_MEDIA_SECONDS)
     min_speed = float(config.get("min_speed") or DEFAULT_MIN_SPEED)
     return int(math.ceil(max_media / min_speed)) + TIMEOUT_SLACK_SECONDS
@@ -193,10 +293,12 @@ def modal_decorator(config: dict, binding, feature: str = TRANSCRIPTION) -> Dict
 
 def prices(config: dict, binding, feature: str = TRANSCRIPTION) -> Dict[str, object]:
     """The price snapshot a reservation records (`price_snapshot`)"""
-    _check_feature(feature)
+    spec = spec_for(feature)
     override = config.get("prices") or {}
     option = MODAL_GPUS.get(binding.gpu_type or "")
     gpu = override.get("gpu_usd_per_s")  # the price of the binding's GPU, when it differs from the table
+    if spec.cpu_only and not binding.gpu_type:
+        gpu = 0  # a CPU-only container pays no GPU, whatever the override says
     return {
         "gpu_type": binding.gpu_type,
         "gpu_usd_per_s": str(_dec(gpu if gpu is not None else (option.usd_per_second if option else 0))),
@@ -236,11 +338,12 @@ def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None,
 
     `stats` is a speed.SpeedStats (or None: the defaults).
 
-    For vision `media_seconds` is the number of images in the call (UNITS) and
-    there is no learned cost yet: always the worst case, see vision_hold_usd.
+    For a sectioned feature `media_seconds` is the number of units in the call
+    (UNITS: vision's images) and there is no learned cost yet: always the worst
+    case, see units_hold_usd.
     """
-    if feature != TRANSCRIPTION:
-        return vision_hold_usd(config, binding, media_seconds, feature)
+    if spec_for(feature).sectioned:
+        return units_hold_usd(config, binding, media_seconds, feature)
     if media_seconds is None:
         raise ValueError("A remote reservation needs the media duration")
     margin = _dec(config.get("margin", DEFAULT_MARGIN))
@@ -253,17 +356,21 @@ def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None,
     return round_up(seconds * rate_usd_per_s(config, binding) * (1 + margin))
 
 
-def vision_hold_usd(config: dict, binding, images, feature: str = VISION) -> Decimal:
-    """(N x image_seconds x E + 15 + cold) x rate x (1 + margin), every call assumed cold"""
-    if images is None or isinstance(images, bool) or int(images) != images or int(images) < 1:
-        raise ValueError("A remote vision reservation needs the number of images (1 or more)")
+def units_hold_usd(config: dict, binding, units, feature: str = VISION) -> Decimal:
+    """(N x unit_seconds x E + 15 + cold) x rate x (1 + margin), every call assumed cold"""
+    spec = spec_for(feature)
+    if units is None or isinstance(units, bool) or int(units) != units or int(units) < 1:
+        raise ValueError(f"A remote {feature} reservation needs the number of {spec.unit} (1 or more)")
     settings = feature_config(config, feature)
-    if int(images) > int(settings.get("max_images") or DEFAULT_VISION_MAX_IMAGES):
-        raise ValueError(f"{int(images)} images exceed max_images of the {feature} function")
+    if int(units) > int(settings.get(spec.max_units_key) or spec.default_max_units):
+        raise ValueError(f"{int(units)} {spec.unit} exceed {spec.max_units_key} of the {feature} function")
     margin = _dec(settings.get("margin", DEFAULT_MARGIN))
-    per_image = float(settings.get("image_seconds") or DEFAULT_VISION_IMAGE_SECONDS) * binding.executions_per_worker
-    seconds = _dec(int(images) * per_image + FIXED_OVERHEAD_SECONDS + cold_start_floor(config, feature))
+    per_unit = float(settings.get(spec.unit_seconds_key) or spec.default_unit_seconds) * binding.executions_per_worker
+    seconds = _dec(int(units) * per_unit + FIXED_OVERHEAD_SECONDS + cold_start_floor(config, feature))
     return round_up(seconds * rate_usd_per_s(config, binding, feature) * (1 + margin))
+
+
+vision_hold_usd = units_hold_usd  # the name the vision slices used
 
 
 def cold_start_floor(config: dict, feature: str = TRANSCRIPTION) -> float:
@@ -275,8 +382,9 @@ def cold_start_floor(config: dict, feature: str = TRANSCRIPTION) -> float:
     zero happens before that code runs, so it is never measured, and a deadline built
     on the learned value alone cancels every attempt that lands on a cold container.
     """
-    if feature != TRANSCRIPTION:
-        return float(feature_config(config, feature).get("cold_start_seconds") or DEFAULT_VISION_COLD_START_SECONDS)
+    spec = spec_for(feature)
+    if spec.sectioned:
+        return float(feature_config(config, feature).get("cold_start_seconds") or spec.default_cold_start_seconds)
     return float(config.get("cold_start_seconds") or DEFAULT_COLD_START_SECONDS)
 
 
