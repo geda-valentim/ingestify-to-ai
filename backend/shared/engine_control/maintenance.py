@@ -118,6 +118,17 @@ def end_overrides(db, engine_id, *, keep=None, reason, superseded_by=None):
             r.maintenance_operation_id = None
 
 
+def live_lock(db, resource):
+    """True while an operation that may still publish holds this pool (queued or leased)."""
+    if not resource.operation_id:
+        return False
+    op = db.get(EngineOperation, resource.operation_id)
+    if op is None or op.state not in ("queued", "running", "reconciling"):
+        return False
+    # Leases run on the wall clock, whatever `now` a caller evaluates deadlines at.
+    return op.state == "queued" or bool(op.lease_until and op.lease_until > datetime.utcnow())
+
+
 def audit(db, engine_id, action, before, after):
     """An automatic change by the watchdog. `cli` is the enum value system actors use."""
     from shared.models import AdminAudit

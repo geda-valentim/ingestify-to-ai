@@ -15,17 +15,6 @@ from shared.models import Engine
 from shared.engines.redact import install_log_redaction
 
 
-def _live_lock(db, resource):
-    """True while an operation that may still publish holds this pool (queued or leased)."""
-    if not resource.operation_id:
-        return False
-    op = db.get(EngineOperation, resource.operation_id)
-    if op is None or op.state not in ("queued", "running", "reconciling"):
-        return False
-    # Leases run on the wall clock, whatever `now` a caller evaluates deadlines at.
-    return op.state == "queued" or bool(op.lease_until and op.lease_until > datetime.utcnow())
-
-
 def _budget_exhausted(db, engine, now):
     if engine.limit_usd is None:
         return False
@@ -98,7 +87,7 @@ def round_(session_factory=SessionLocal, now=None):
                 continue
             engine = db.get(Engine, op.engine_id)
             busy = any(
-                _live_lock(db, r)
+                maintenance.live_lock(db, r)
                 for r in db.query(ControlResource).filter_by(maintenance_operation_id=op_id)
             )
             until = m.get("warm_until")

@@ -359,30 +359,54 @@ class ModalControlAdapter:
         any new container would spend money the engine no longer has. A profile whose
         policy cannot be read is stopped the same way: restoring a guessed policy is unsafe.
         A provider error raises; the watchdog records it and retries on its next pass.
+
+        The provider write is serialized with newer autoscaler operations by the pool's
+        `ControlResource` row lock, held from a re-check of ownership to the end of the
+        call. `enqueue` takes that row lock to admit a newer operation, so it either commits
+        first (the re-check sees it and nothing is sent) or waits until our request has
+        returned (its own policy is then the last word). Without the lock, a cooldown or
+        min-0 apply_profile admitted after the watchdog's busy check could be overwritten
+        by this stale restore, with no owner left for the watchdog to revisit.
+        Cost: job admission (`admission.acquire`, engine row then these rows) on this
+        engine waits for the same call, and dispatch waits behind its engine lock.
         """
         from shared.engine_control.models import EngineOperation, OperationPlan
         from shared.models import Engine
 
+        obj = self._adapter(engine)._runner()  # Resolved before any row lock is taken.
         with session_factory() as db:
-            op = db.get(EngineOperation, op_id)
-            plan = db.get(OperationPlan, op.plan_id) if op else None
+            # Lock order of the watchdog and finish/end_overrides: the operation, then its
+            # resources. The Engine row is not taken here (enqueue locks it before these).
+            op = db.query(EngineOperation).filter_by(id=op_id).with_for_update().first()
+            m = (op.handles or {}).get("maintenance") if op else None
+            owned = (
+                db.query(ControlResource)
+                .filter_by(maintenance_operation_id=op_id)
+                .order_by(ControlResource.key)
+                .with_for_update()
+                .all()
+            )
+            if not maintenance.is_open(m) or not owned:
+                return  # A newer policy ended this override: never write over it.
+            if reason != "budget" and any(maintenance.live_lock(db, r) for r in owned):
+                return  # A newer operation was admitted: it owns the pool's policy now.
+            plan = db.get(OperationPlan, op.plan_id)
             profile = ((plan.body if plan else None) or {}).get("profile") or {}
-            before = dict((op.handles or {}).get("maintenance") or {}) if op else {}
-            settled_before = op is not None and maintenance.executor_settled(op)
-        policy = restore_policy(profile)
-        stop = reason == "budget" or policy is None
-        if stop and reason != "budget":
-            reason = "profile_policy_unavailable"
-        adapter = self._adapter(engine)
-        obj = adapter._runner()
-        if stop:
-            policy = {"min": 0, "max": 0, "scaledown_window": 2}
-        obj.update_autoscaler(
-            min_containers=0,
-            max_containers=policy["max"],
-            buffer_containers=0,
-            scaledown_window=policy["scaledown_window"],
-        )
+            before = dict(m)
+            settled_before = maintenance.executor_settled(op)
+            policy = restore_policy(profile)
+            stop = reason == "budget" or policy is None
+            if stop and reason != "budget":
+                reason = "profile_policy_unavailable"
+            if stop:
+                policy = {"min": 0, "max": 0, "scaledown_window": 2}
+            obj.update_autoscaler(
+                min_containers=0,
+                max_containers=policy["max"],
+                buffer_containers=0,
+                scaledown_window=policy["scaledown_window"],
+            )
+            db.commit()  # Releases the row locks only after the provider call returned.
         try:
             count = pool_count(obj.transcribe.get_current_stats())
         except Exception:

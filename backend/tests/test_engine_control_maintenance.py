@@ -467,6 +467,58 @@ def test_a_min_zero_policy_ends_an_older_warm_override(world):
         store.clear_credentials(db, e, version=e.version, actor_user_id=None, auth_method="cli")
 
 
+def _race_the_expiry(world, monkeypatch, newer):
+    """Run `newer` after the watchdog decided to expire, before its provider request."""
+    resolve = ModalControlAdapter._adapter
+    raced = []
+
+    def adapter(self, engine):
+        if not raced and world.fake.autoscaler[-1]["min_containers"]:
+            raced.append(None)  # once: `newer` resolves the adapter too
+            raced[0] = newer()  # the warm minimum is still the provider's last word
+        return resolve(self, engine)
+
+    monkeypatch.setattr(ModalControlAdapter, "_adapter", adapter)
+    return raced
+
+
+def test_a_stale_expiry_never_overwrites_a_newer_cooldown(world, monkeypatch):
+    """Codex P2: a cooldown admitted after the watchdog's busy check verified max=0 and
+    ended the override; the stale restore then raised max back to 3 and returned with
+    no owner left for the watchdog to revisit."""
+    warm = execute(world, "warmup", profile(warm_until=deadline(timedelta(hours=1))))
+    raced = _race_the_expiry(world, monkeypatch, lambda: execute(world, "cooldown", reserved="0"))
+    later = datetime.utcnow() + timedelta(hours=2)
+    watchdog.round_(world.Session, now=later)
+    with world.Session() as db:
+        [cooldown] = raced
+        assert db.get(EngineOperation, cooldown).state == "succeeded"
+        assert db.get(EngineOperation, warm).handles["maintenance"]["superseded_by"] == cooldown
+    assert world.fake.autoscaler[-1]["max_containers"] == 0, "the stale restore won"
+    assert len(world.fake.autoscaler) == 2  # warmup, cooldown: no restore after it
+    watchdog.round_(world.Session, now=later)
+    assert len(world.fake.autoscaler) == 2
+    with world.Session() as db:
+        assert db.get(ControlResource, KEY).maintenance_operation_id is None
+        assert watchdog_audits(db) == []
+
+
+def test_a_stale_expiry_yields_to_a_newer_operation_still_queued(world, monkeypatch):
+    warm = execute(world, "warmup", profile(warm_until=deadline(timedelta(hours=1))))
+    raced = _race_the_expiry(world, monkeypatch, lambda: queue(world, "cooldown", reserved="0"))
+    later = datetime.utcnow() + timedelta(hours=2)
+    watchdog.round_(world.Session, now=later)
+    assert raced and len(world.fake.autoscaler) == 1, "restore sent under a newer operation"
+    with world.Session() as db:
+        assert db.get(EngineOperation, warm).handles["maintenance"]["cleanup_required"]
+    runner.run(raced[0], world.Session)
+    watchdog.round_(world.Session, now=later)
+    assert [c["max_containers"] for c in world.fake.autoscaler] == [3, 0]
+    with world.Session() as db:
+        assert not db.get(EngineOperation, warm).handles["maintenance"]["cleanup_required"]
+        assert watchdog_audits(db) == []
+
+
 def test_finish_releases_the_reservation_without_confirming_cost(world):
     done = queue(world, "scale")
     with world.Session() as db:
