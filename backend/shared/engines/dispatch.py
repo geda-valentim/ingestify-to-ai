@@ -118,7 +118,11 @@ PAGE_FLAGS = ("ocr", "tables", "images")
 #   needs_page_file  a page retry carries the whole PDF (source_pdf_path); extracting the
 #                    page needs pypdf/qpdf, which worker-remote does not have
 #   no_flags         a payload from before docling-remote (no docling flags recorded)
-PAGE_REMOTE_REFUSALS = ("assets", "needs_page_file", "no_flags")
+#   unsized          the page file's size is unknown (it was missing at submit)
+#   too_large        above the Docling app's request limit (docling_protocol.MAX_PDF_BYTES):
+#                    the local worker converts it, a remote request would be refused for good
+PAGE_REMOTE_REFUSALS = ("assets", "needs_page_file", "no_flags", "unsized", "too_large")
+PAGE_MAX_REMOTE_BYTES = 32 * 1024 * 1024  # docling_protocol.MAX_PDF_BYTES (tests check they agree)
 
 
 def page_payload(*, page_job_id: str, parent_job_id: str, page_number: int, options: Optional[Dict[str, Any]],
@@ -147,10 +151,25 @@ def page_payload(*, page_job_id: str, parent_job_id: str, page_number: int, opti
     return payload
 
 
-def remote_refusal(feature: str, payload: Optional[Dict[str, Any]]) -> Optional[str]:
-    """Why this item may never run on a remote engine (None when it may); only pages have such limits"""
+def remote_refusal(feature: str, payload: Optional[Dict[str, Any]], media_bytes) -> Optional[str]:
+    """
+    Why this item (its payload and `media_bytes`, the backlog row's size) may never run on a
+    remote engine; None when it may. Only pages have such limits.
+    """
     if feature != "document_conversion":
         return None
+    why = page_refusal(payload)
+    if why:
+        return why
+    if media_bytes is None or int(media_bytes) <= 0:
+        return "unsized"
+    if int(media_bytes) > PAGE_MAX_REMOTE_BYTES:
+        return "too_large"
+    return None
+
+
+def page_refusal(payload: Optional[Dict[str, Any]]) -> Optional[str]:
+    """What a page's payload alone says against a remote engine (see remote_refusal)"""
     payload = payload or {}
     if payload.get("assets") is not False:
         return "assets"  # missing counts as wanting them: never guess the job's options

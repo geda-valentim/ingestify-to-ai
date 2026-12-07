@@ -160,7 +160,7 @@ def add_document(world, pages=3, user=ROOT, minio=True):
 
 
 def add_page_item(world, job_id, page_job_id, number, *, assets=False, retry=False, flags=FLAGS, user=ROOT,
-                  preset=None):
+                  preset=None, media_bytes=len(PDF)):
     path = world.tmp / job_id / "pages" / f"page_{number:04d}.pdf"
     payload = dispatch.page_payload(
         page_job_id=page_job_id, parent_job_id=job_id, page_number=number,
@@ -170,7 +170,7 @@ def add_page_item(world, job_id, page_job_id, number, *, assets=False, retry=Fal
     with world.Session() as db:
         d = JobDispatch(feature=FEATURE, subject_type="page", subject_id=page_job_id, job_id=job_id, user_id=user,
                         remote_allowed=True, state="waiting", payload=payload, exclude_engines=[],
-                        media_bytes=len(PDF), enqueued_at=world.now, updated_at=world.now)
+                        media_bytes=media_bytes, enqueued_at=world.now, updated_at=world.now)
         db.add(d)
         db.commit()
         return d.id
@@ -219,17 +219,22 @@ def test_a_page_payload_carries_its_unit_assets_and_flags_beside_the_task_kwargs
                                   "page_file_path": "/tmp/j1/pages/page_0003.pdf"},
                        "today_queue": "ingestify", "units": {"pages": 1}, "assets": False,
                        "flags": {"ocr": False, "tables": True, "images": False}}
-    assert dispatch.remote_refusal(FEATURE, payload) is None
+    assert dispatch.remote_refusal(FEATURE, payload, 33_000) is None
     assert pricing.UNITS[FEATURE] == "pages"
     # What may never leave
-    assert dispatch.remote_refusal(FEATURE, {**payload, "assets": True}) == "assets"
-    assert dispatch.remote_refusal(FEATURE, {k: v for k, v in payload.items() if k != "assets"}) == "assets"
+    assert dispatch.remote_refusal(FEATURE, {**payload, "assets": True}, 33_000) == "assets"
+    assert dispatch.remote_refusal(FEATURE, {k: v for k, v in payload.items() if k != "assets"}, 33_000) == "assets"
     retry = dispatch.page_payload(page_job_id="p2", parent_job_id="j1", page_number=3, options={},
                                   source_pdf_path="/tmp/j1/doc.pdf", today_queue="ingestify", flags=FLAGS)
-    assert dispatch.remote_refusal(FEATURE, retry) == "needs_page_file"
-    assert dispatch.remote_refusal(FEATURE, {k: v for k, v in payload.items() if k != "flags"}) == "no_flags"
+    assert dispatch.remote_refusal(FEATURE, retry, 33_000) == "needs_page_file"
+    assert dispatch.remote_refusal(FEATURE, {k: v for k, v in payload.items() if k != "flags"}, 1) == "no_flags"
+    assert dispatch.remote_refusal(FEATURE, payload, None) == "unsized"
+    assert dispatch.remote_refusal(FEATURE, payload, dispatch.PAGE_MAX_REMOTE_BYTES) is None
+    assert dispatch.remote_refusal(FEATURE, payload, dispatch.PAGE_MAX_REMOTE_BYTES + 1) == "too_large"
+    assert dispatch.PAGE_MAX_REMOTE_BYTES == docling_protocol.MAX_PDF_BYTES
     # Other features have no such limit
-    assert dispatch.remote_refusal("vision", {}) is None and dispatch.remote_refusal("transcription", None) is None
+    assert dispatch.remote_refusal("vision", {}, None) is None
+    assert dispatch.remote_refusal("transcription", None, None) is None
 
 
 @pytest.mark.parametrize("preset, settings_flags, expected", [
@@ -285,6 +290,8 @@ def test_submit_page_records_assets_and_flags(world, monkeypatch):
     ({"assets": True}, "assets"),
     ({"retry": True}, "needs_page_file"),
     ({"flags": None}, "no_flags"),
+    ({"media_bytes": None}, "unsized"),
+    ({"media_bytes": docling_protocol.MAX_PDF_BYTES + 1}, "too_large"),
 ])
 def test_the_dispatcher_never_places_a_local_only_page_on_a_remote_engine(world, kwargs, reason):
     add_modal(world)
@@ -293,7 +300,7 @@ def test_the_dispatcher_never_places_a_local_only_page_on_a_remote_engine(world,
     item = add_page_item(world, job_id, numbers[1], 1, **kwargs)
     with world.Session() as db:
         d = db.get(JobDispatch, item)
-        assert dispatch.remote_refusal(FEATURE, d.payload) == reason
+        assert dispatch.remote_refusal(FEATURE, d.payload, d.media_bytes) == reason
     result = world.tick()
     assert result.placed == [(item, "local", 2)]  # the local step takes it
     assert world.fake.account(TOKEN_ID).spawned == []
@@ -467,7 +474,12 @@ def test_a_page_retried_while_the_call_ran_publishes_nothing_but_is_charged(worl
     assert world.es.pages == [] and not [u for u in world.minio.uploads if u[0] == "results"]
     assert world.redis.get_job_result(numbers[2]) is None
     usage = world.usage(usage_id)
-    assert usage.outcome == "cancelled" and usage.actual_usd > 0 and usage.counts_toward_attempts is False
+    assert usage.outcome == "cancelled" and usage.counts_toward_attempts is False
+    # Charged like any finished call: max(reported, measured) x rate, from the call's own usage
+    assert float(usage.reported_seconds) == pytest.approx(0.6)
+    assert usage.actual_usd == pricing.settle_usd(float(usage.reported_seconds), float(usage.measured_seconds),
+                                                  usage.rate_usd_per_s)
+    assert Decimal("0") < usage.actual_usd < Decimal("0.01")
     assert world.item(item).state == "done"
     assert page_row(world, job_id, 2).status == JobStatus.PROCESSING  # the live attempt's, untouched
 
@@ -510,6 +522,12 @@ def test_the_claim_refuses_a_page_that_became_local_only(world):
         d.payload = {**d.payload, "assets": True}
         db.commit()
     assert run(world, usage_id) == f"refused:{remote_docling.REFUSED_LOCAL_ONLY}"
+    assert world.item(item).state == "waiting"
+    with world.Session() as db:  # the same for a page whose size became unknown
+        d = db.get(JobDispatch, item)
+        d.payload, d.media_bytes = {**d.payload, "assets": False}, None
+        db.commit()
+    assert remote_docling.refusal(world.item(item).payload, None) == "unsized"
     assert world.fake.account(TOKEN_ID).spawned == []
     assert world.item(item).state == "waiting" and world.usage(usage_id).status == "released"
     assert len(remote_docling.REFUSED_LOCAL_ONLY) <= 32 and len(remote_docling.REFUSED_VERSION) <= 32

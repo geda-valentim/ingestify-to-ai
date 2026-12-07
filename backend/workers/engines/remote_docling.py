@@ -6,7 +6,8 @@ this module keeps the page:
 
     eligible     only a split page file whose job wants no image assets or figure
                  texts, with the docling flags recorded at the split
-                 (dispatch.remote_refusal: assets | needs_page_file | no_flags);
+                 (dispatch.remote_refusal: assets | needs_page_file | no_flags, and
+                 unsized | too_large against the app's 32 MiB request limit);
                  the dispatcher and the claim check both refuse the others, which
                  stay on the local worker
     version      the deployed app must run the local workers' docling (the version
@@ -103,13 +104,13 @@ def version_problem(engine) -> Optional[str]:
     return None
 
 
-def refusal(payload: Optional[Dict[str, Any]]) -> Optional[str]:
-    return dispatch.remote_refusal(FEATURE, payload)
+def refusal(payload: Optional[Dict[str, Any]], media_bytes) -> Optional[str]:
+    return dispatch.remote_refusal(FEATURE, payload, media_bytes)
 
 
 def page_of(payload: Optional[Dict[str, Any]]) -> PageItem:
     """The page an item names; a page that only the local worker can run is refused"""
-    why = refusal(payload)
+    why = dispatch.page_refusal(payload)
     if why:
         raise EngineError(ErrorCode.INPUT_REJECTED, f"this page runs on local engines only ({why})")
     kwargs = payload["kwargs"]

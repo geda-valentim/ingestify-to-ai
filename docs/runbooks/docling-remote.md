@@ -18,6 +18,7 @@ A unidade de trabalho remoto é **uma página** de um PDF dividido (`units: {"pa
 | Job com `image_mode=referenced`, `page_images`, `describe_images` ou `ocr_images` | sempre local (recusa `assets`): o app remoto devolve só markdown |
 | Retry de página (`POST /jobs/{id}/pages/{n}/retry`) | sempre local (recusa `needs_page_file`): o retry leva o PDF inteiro e o `worker-remote` não tem pypdf/qpdf para extrair a página |
 | Item enfileirado antes deste código (sem as flags do Docling no payload) | sempre local (recusa `no_flags`) |
+| Página sem tamanho conhecido ou acima de 32 MiB (limite do app remoto) | sempre local (recusas `unsized`, `too_large`) |
 
 O despachante e a checagem de claim do `worker-remote` aplicam as mesmas recusas
 (`shared/engines/dispatch.py: remote_refusal`). Na dúvida (opções do job ilegíveis), a página fica
@@ -83,7 +84,10 @@ em quatro contas, a soma é 12. O limite com `REMOTE_WORKER_CONCURRENCY=24` (o p
 
 1. O código desta mudança em produção, pelo deploy normal ([deploy.md](deploy.md)). Reconstrua
    `api`, `worker`, `worker-dispatch` e `worker-remote`. Recrie o `worker-remote` com
-   `REMOTE_WORKER_CONCURRENCY=24` e `REMOTE_WORKER_MEM_LIMIT=4g` (os padrões novos).
+   `REMOTE_WORKER_CONCURRENCY=24` e `REMOTE_WORKER_MEM_LIMIT=4g` (os padrões novos). O compose
+   passa a ele também `CONVERSION_TIMEOUT_SECONDS=600`, `DOCLING_NUM_THREADS` e
+   `MINIO_BUCKET_PAGES`, com os mesmos valores do `worker`: confira com
+   `docker compose exec worker-remote env | grep -E "CONVERSION_TIMEOUT|DOCLING_NUM|BUCKET_PAGES"`.
 2. Os workers locais já com docling 2.156.0 (`requirements-base.txt`). O app remoto é fixado na
    mesma versão; se um dia o local mudar, o teste `test_modal_docling_app` obriga a mudar o app
    também, e as contas caem em `needs_redeploy` até o novo deploy.
@@ -144,6 +148,22 @@ $E list        # confira o estado do deploy de document_conversion em cada conta
 ```
 
 Para uma conta só: `$R modal-deploy --engine modal_2 --feature document_conversion`.
+
+### 3.1 Medir o cold start antes da rota
+
+O cold start de 90 s (`feature_settings.document_conversion.cold_start_seconds`) é uma suposição: o
+build e o `@enter` (verificação dos pesos, conversor `balanced`, página de aquecimento) nunca foram
+medidos numa T4 do Modal. O prazo padrão de uma chamada é cerca de 132 s. Se o cold start real for
+maior, a primeira página de cada container estoura o prazo e conta como tentativa falha.
+
+Para medir, ligue a rota do passo 4 com `modal_1 min_backlog=1` por alguns minutos, num horário
+calmo, e converta como admin um PDF de algumas páginas. Depois leia `cold_start_seconds` e
+`measured_seconds` em `engine_usage` (`feature = document_conversion`, `engine_id` da conta). Se a
+primeira chamada passar de uns 100 s, aumente `feature_settings.document_conversion.cold_start_seconds`
+na config da conta antes de ligar a rota de verdade (o valor entra na reserva e no prazo). Não há
+comando dedicado no `engines.py` para isso, e a mudança altera o fingerprint do app de páginas: a
+conta cai em `needs_redeploy` só para `document_conversion` e precisa do passo 3 de novo. Por fim,
+volte o limiar para 260.
 
 ## 4. Ligar a rota
 

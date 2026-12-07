@@ -518,6 +518,12 @@ services:
       - MINIO_BUCKET_UPLOADS=ingestify-uploads
       - MINIO_BUCKET_AUDIO=ingestify-audio
       - MINIO_BUCKET_RESULTS=ingestify-results
+      # A page run on Modal (remote_docling.py): its file may come back from the pages bucket,
+      # the container gets the worker's thread count, and the call's deadline never passes
+      # the worker's soft time limit (CONVERSION_TIMEOUT_SECONDS - 30)
+      - MINIO_BUCKET_PAGES=ingestify-pages
+      - DOCLING_NUM_THREADS=${DOCLING_NUM_THREADS:-4}
+      - CONVERSION_TIMEOUT_SECONDS=600
       # A vision item run on Modal uses worker-vision's Florence-2 settings (remote_vision.py)
       - VISION_MAX_IMAGE_PIXELS=${VISION_MAX_IMAGE_PIXELS:-50000000}
       - VISION_MAX_NEW_TOKENS=${VISION_MAX_NEW_TOKENS:-1024}

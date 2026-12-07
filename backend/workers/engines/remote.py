@@ -448,7 +448,7 @@ def claim_check(feature: str, now: datetime) -> Callable:
             return "ENGINE_UNHEALTHY"  # this feature's app on the account, not the account
         if feature == pricing.DOCUMENT_CONVERSION:
             d = ledger.dispatch_of(db, usage)
-            if remote_docling.refusal(d.payload if d is not None else None):
+            if d is None or remote_docling.refusal(d.payload, d.media_bytes):
                 return remote_docling.REFUSED_LOCAL_ONLY  # image assets, a page retry: the local worker's
             if remote_docling.version_problem(engine):
                 return remote_docling.REFUSED_VERSION
@@ -748,13 +748,14 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
                 adapter.cancel(usage.provider_call_id, usage.attempt_key)
             except Exception as e:  # noqa: BLE001 - its deadline stops it anyway
                 logger.warning(f"[ENGINES] Usage {usage_id}: could not cancel the superseded call: {e}")
-        measured = (clock() - spawned_at).total_seconds() if spawned_at else 0.0
-        reported = result.usage.reported_seconds if result is not None else None
-        if result is not None:
-            measured = max(measured, result.usage.measured_seconds)
-        actual = pricing.settle_usd(reported, measured, rate) if spawned_at else Decimal("0")
+        if result is not None:  # the call finished: what it reported, as every settle
+            measured, reported = result.usage.measured_seconds, result.usage.reported_seconds
+        else:  # before the spawn (nothing), or a resumed call cancelled above (until now)
+            measured, reported = (clock() - spawned_at).total_seconds() if spawned_at else 0.0, None
+        actual = pricing.settle_usd(reported, measured, rate) if (spawned_at or result is not None) else Decimal("0")
         ledger.settle_superseded(usage_id, holder, session_factory=session_factory, actual_usd=actual,
                                  measured_seconds=round(measured, 3),
+                                 reported_seconds=round(reported or 0, 3),
                                  container_id=result.usage.container_id if result is not None else None)
         released = True
         logger.info(f"[ENGINES] Usage {usage_id} on {engine.slug}: superseded by a page retry, US$ {actual}")
