@@ -19,6 +19,7 @@ churn on every request.
 
 import importlib.util
 import logging
+import threading
 from typing import Any, Dict, Optional
 
 from workers.vision.base_describer import ImageDescriber
@@ -34,6 +35,11 @@ PROVIDERS = ("florence2", "stub")
 
 _describer_instance: Optional[ImageDescriber] = None
 _describer_provider: Optional[str] = None
+# Single-flight construction. Without it the VISION_PRELOAD_MODEL thread and the
+# first task (or the readiness probe) each built their own instance in the same
+# millisecond and loaded the weights twice at once - see Florence2Describer.load
+# for why that poisoned the whole process (incident 2026-12-07).
+_describer_lock = threading.Lock()
 
 
 def get_image_describer(force_provider: Optional[str] = None) -> ImageDescriber:
@@ -62,13 +68,19 @@ def get_image_describer(force_provider: Optional[str] = None) -> ImageDescriber:
     if force_provider:
         return _build_describer(provider, settings)
 
-    if _describer_instance is not None and _describer_provider == provider:
-        return _describer_instance
+    instance = _describer_instance
+    if instance is not None and _describer_provider == provider:
+        return instance
 
-    instance = _build_describer(provider, settings)
-    _describer_instance = instance
-    _describer_provider = provider
-    return instance
+    with _describer_lock:
+        # Re-check: another thread may have built it while we waited. A build
+        # that raised cached nothing, so the next caller simply tries again.
+        if _describer_instance is not None and _describer_provider == provider:
+            return _describer_instance
+        instance = _build_describer(provider, settings)
+        _describer_instance = instance
+        _describer_provider = provider
+        return instance
 
 
 def peek_image_describer() -> Optional[ImageDescriber]:
@@ -145,9 +157,10 @@ def reset_image_describer() -> None:
     """
     global _describer_instance, _describer_provider
 
-    instance = _describer_instance
-    _describer_instance = None
-    _describer_provider = None
+    with _describer_lock:
+        instance = _describer_instance
+        _describer_instance = None
+        _describer_provider = None
 
     if instance is None:
         return
