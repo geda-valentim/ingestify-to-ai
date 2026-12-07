@@ -43,11 +43,16 @@ BAD_HEALTH = ("unhealthy", "exhausted", "degraded")
 REMOTE_CONTROL_THREADS = 2
 # Every feature has a routed entry point (spec 0003, slice 8): transcription jobs,
 # document pages and /images/describe|ocr through the backlog (dispatch.submit),
-# /images/analyze inline in the API (dispatch.place_now). Remote routes are transcription-only for now: Modal can
-# hold a vision binding and deploy the ingestify-vision app (vision-remote F3), but
-# no executor sends vision work to it yet, so Docling and vision routes stay local.
+# /images/analyze inline in the API (dispatch.place_now). Transcription and vision
+# take remote steps: worker-remote runs vision items on the ingestify-vision Modal
+# app (vision-remote F5). Docling has no remote adapter, so its routes stay local.
 ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision"})
-REMOTE_ROUTABLE_FEATURES = frozenset({"transcription"})
+REMOTE_ROUTABLE_FEATURES = frozenset({"transcription", "vision"})
+# Vision overflows to remote engines only (vision-remote decision 5): a remote step
+# of a vision route saved without `when` gets this backlog threshold, so describe/OCR
+# go to Modal only while at least this many vision items wait for the local worker.
+# The operator sets another one per route with the step option min_backlog=N.
+VISION_OVERFLOW_MIN_BACKLOG = 15
 
 
 class When(BaseModel):
@@ -279,7 +284,7 @@ def validate(db: Session, feature: str, spec: RouteSpec, *, fingerprint_of=None,
     steps, seen, has_local, has_remote = [], set(), False, False
     remote_engines = []
     for position, step in enumerate(spec.steps, start=1):
-        ids = []
+        ids, step_local, step_remote = [], False, False
         for ref in step.engine_ids:
             engine = _resolve(db, ref)
             if engine.id in seen:
@@ -292,20 +297,31 @@ def validate(db: Session, feature: str, spec: RouteSpec, *, fingerprint_of=None,
                 )
             from shared.engine_control.registry import external_data
             if not external_data(engine.adapter_type):
-                has_local = True
+                has_local = step_local = True
             else:
                 if feature not in REMOTE_ROUTABLE_FEATURES:
                     raise RouteError(f"Engine {engine.slug} is remote; {feature} runs on local engines only "
                                      f"(no remote adapter for it yet)")
-                has_remote = True
+                has_remote = step_remote = True
                 remote_engines.append(engine)
             ids.append(engine.id)
+        if feature == "vision" and step_local and step_remote:
+            # The overflow threshold of a remote step would also hold back the local engine
+            raise RouteError("A vision step cannot mix local and remote engines: put the remote engines "
+                             "in their own step after the local one")
         raw = step.model_dump(mode="json", exclude_none=True)
         raw.update(position=position, engine_ids=ids)
         if step.group_strategy == "fill_first" and step.scale_out_after_seconds is None:
             raw["scale_out_after_seconds"] = DEFAULT_SCALE_OUT_AFTER_SECONDS
+        if feature == "vision" and step_remote and step.when is None:
+            raw["when"] = {"min_backlog": VISION_OVERFLOW_MIN_BACKLOG}
         steps.append(raw)
 
+    if feature == "vision" and has_remote and not has_local:
+        # /images/analyze is placed inline (place_now) and only on local engines: without a
+        # local step it would answer 503 to everyone
+        raise RouteError("A vision route with a remote step needs a local step: /images/analyze runs "
+                         "on local engines only")
     if has_remote and spec.remote_allowed_for == "admins" and not has_local:
         raise RouteError("A route with a remote step and remote_allowed_for=admins needs a local step "
                          "(otherwise nobody else's work could run)")

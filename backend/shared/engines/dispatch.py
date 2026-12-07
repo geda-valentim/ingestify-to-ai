@@ -403,9 +403,9 @@ def place_now(*, feature: str, subject_id: str, job_id: Optional[str], user_id: 
     Place one synchronous request without a backlog: walk the route's steps in
     order and reserve the first engine with a free slot, under its row lock, like
     the dispatcher does. A caller is holding a connection open, so nothing waits:
-    a remote engine is only eligible when it is warm (no cold start inside the
-    request) and none is yet - remote vision has no adapter in this slice -, so
-    today only local slots are placed; a full local engine sends the request down
+    remote engines are never placed here (a cold start does not fit inside the
+    request; describe/OCR reach Modal through the backlog, vision-remote F6), so
+    only local slots are placed; a full local engine sends the request down
     today's path (the vision queue) rather than refusing it.
     """
     route = routing.get_route(feature, session_factory)
@@ -463,8 +463,8 @@ def _sync_ineligible(engine: Engine, feature: str, remote_allowed: bool, now: da
     if binding is None or binding.capacity <= 0:
         return "no_binding"
     if engine.adapter_type != "local":
-        # A synchronous request cannot wait for a cold container, and no remote adapter
-        # runs this feature yet (spec 0003, slice 8: remote vision is out of this slice)
+        # A synchronous request cannot wait for a cold container: /images/analyze stays
+        # local; describe/OCR reach remote engines only through the backlog
         return "not_remote_allowed" if not remote_allowed else "no_warm_remote"
     return None
 

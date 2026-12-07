@@ -28,15 +28,18 @@ Manage execution engines (spec 0003) from the server shell.
     python scripts/engines.py routes set transcription --step local [--step "modal_1,modal_2 fill_first min_wait=600"]
         [--max-attempts 3] [--fallback local_direct|hold] [--on-no-engine hold|fail --fail-after 3600]
     python scripts/engines.py routes set document_conversion --step local
-    python scripts/engines.py routes set vision --step local
+    python scripts/engines.py routes set vision --step local [--step "modal_1,modal_2,modal_3,modal_4 min_backlog=15"]
     python scripts/engines.py routes delete transcription
         Feature routes (spec 0003): with a route, the feature's items queue in the
         backlog and the dispatcher (worker-dispatch, compose profile `engines`)
         places them step by step - transcription per job, document_conversion per
-        PDF page; vision is placed inline by the API (no backlog). Deleting a route
-        drains its backlog back to the default path. A remote step needs its engines
-        active and deployed, and a running worker-remote; document_conversion and
-        vision take local steps only.
+        PDF page, vision per /images/describe|ocr request (/images/analyze is placed
+        inline by the API, on local engines only). Deleting a route drains its
+        backlog back to the default path. A remote step needs its engines active and
+        deployed, and a running worker-remote; document_conversion takes local steps
+        only. A vision route with a remote step needs a local step, cannot mix local
+        and remote engines in one step, and its remote steps overflow: without
+        min_wait/min_backlog they get min_backlog=15 (docs/runbooks/vision-remote.md).
 
     python scripts/engines.py budget modal_1 --limit-usd 30 [--min-remaining-usd 0.5] [--tz UTC] [--anchor-day 1]
     python scripts/engines.py activate modal_1 | pause modal_1

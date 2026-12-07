@@ -415,3 +415,50 @@ creates one.
   `routing.REMOTE_ROUTABLE_FEATURES` is still transcription only, so the API
   refuses a vision route with a Modal step. Opening it, the overflow route
   and the faces queue come in later slices.
+
+## F6: the vision route takes Modal steps (overflow)
+
+The operator steps (bindings, deploy of `ingestify-vision` on modal_1..4, the
+route, verification and rollback) are in
+[docs/runbooks/vision-remote.md](../../docs/runbooks/vision-remote.md). Nothing
+is enabled in production by this slice.
+
+- **Gate open.** `routing.REMOTE_ROUTABLE_FEATURES` now holds `transcription`
+  and `vision`. `document_conversion` stays local-only.
+- **Overflow (decision 5).** This uses the existing step condition
+  `when.min_backlog`. A remote step of a vision route that is saved without
+  `when` gets `{min_backlog: 15}` (`routing.VISION_OVERFLOW_MIN_BACKLOG`). This
+  follows the same pattern as the default `scale_out_after_seconds` of a
+  `fill_first` step. The threshold is set per route (`min_backlog=N`, or
+  `min_wait=S` for a time-based rule). It is not a setting. The dispatcher
+  compares the number of `waiting` vision items with `>=` and lowers the count
+  by one for each placement in a tick. So with 15 waiting items, only the
+  oldest one overflows, and the rest wait for the local worker.
+- **Vision-only validation** (CLI and admin API, both through
+  `routing.validate`). A vision route with a remote step needs a local step,
+  also with `remote_allowed_for=all`, because `/images/analyze` is placed
+  inline on local engines only. A vision step cannot mix local and remote
+  engines, because the remote step's threshold would also hold back the local
+  engine.
+- **Who overflows (decision 3).** This is the route's `remote_allowed_for`,
+  `admins` by default. The dispatcher decides it again at each placement, so a
+  user without `engines.remote.use` always waits for the local worker.
+- **Budget (decision 4).** Vision spend counts against each account's
+  `limit_usd` and the user's monthly remote cap, which are shared with
+  transcription. Nothing changed here.
+- **`/images/analyze`, `mode=full`, faces (decision 1).** These are unchanged
+  and local: `place_now` never places a remote engine. Faces never use the
+  vision route. The separate local faces queue is not built yet.
+- **Whisper deploys.** Adding a vision binding to an account does not change
+  its transcription fingerprint, so the runbook's `set-capacity modal_N vision`
+  step leaves transcription deployed. A test covers this.
+- **Tests.** `tests/test_vision_overflow.py` covers the following end to end,
+  through the real `/images/describe` entry, `routing.put_route`, the
+  dispatcher, worker-remote with a fake `modal`, and the real job-result
+  reader:
+  - the local worker is saturated;
+  - with threshold - 1 waiting items, nothing goes remote;
+  - at the threshold, the oldest item goes to `modal_1`;
+  - the result comes back with `wait=false` (`GET /jobs/{id}/result`) and
+    with `wait=true` (the request's own poll);
+  - a non-admin's items never overflow.

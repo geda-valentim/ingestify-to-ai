@@ -465,11 +465,15 @@ curl -X POST http://localhost:8000/images/ocr/upload \
 
 ## Com rota de visão (spec 0003, fatia 8)
 
-Opcional. Com `engines.py routes set vision --step local`, cada requisição reserva uma vaga do
-motor `local` (capacidade declarada de `vision`) dentro da própria requisição e entrega a reserva
-ao worker; sem vaga, segue a fila `ingestify-vision` como sem rota; uma rota sem passo local e sem
-motor que atenda agora responde `503 VISION_ENGINE_UNAVAILABLE` com `Retry-After`. Detalhes em
-[engines.md](engines.md#visão-síncrona-fatia-8).
+Opcional. Com `engines.py routes set vision --step local`, `/images/describe` e `/images/ocr`
+entram no backlog durável e o despachante as coloca no motor `local`; `wait=true` (padrão) espera
+o job até `VISION_REQUEST_TIMEOUT_SECONDS` (504 com `job_id` depois), `wait=false` responde 202 e o
+resultado sai em `GET /jobs/{id}/result`. Um segundo passo com contas Modal
+(`--step "modal_1,modal_2,modal_3,modal_4 min_backlog=15"`) transborda para o app
+`ingestify-vision` só enquanto 15 ou mais itens esperam, e só para quem pode usar motor remoto
+(`remote_allowed_for`, padrão admins). `/images/analyze` continua colocado dentro da requisição,
+só em vaga local (sem vaga, segue a fila `ingestify-vision` como sem rota). Faces nunca vão para o Modal. Implantação e rollback no
+[runbook](../runbooks/vision-remote.md); detalhes em [engines.md](engines.md#visão-síncrona-fatia-8).
 
 ## Full Analysis de imagens
 

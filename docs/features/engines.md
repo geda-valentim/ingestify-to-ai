@@ -291,8 +291,12 @@ desliga os bindings.
 Validação: motor sem binding para a feature, motor repetido, ou passo remoto com
 `remote_allowed_for=admins` sem passo local ⇒ 422; motor remoto não pronto (pausado, saúde ruim, sem
 orçamento, `needs_redeploy`), `worker-remote` sem heartbeat, ou capacidade remota acima de
-`REMOTE_WORKER_CONCURRENCY − 2` ⇒ 409. **`document_conversion` e `vision` só aceitam passos locais**
-(nenhum adapter remoto roda Docling ou visão ainda) ⇒ 422 com motor remoto.
+`REMOTE_WORKER_CONCURRENCY − 2` ⇒ 409. **`document_conversion` só aceita passos locais** (nenhum
+adapter remoto roda Docling) ⇒ 422 com motor remoto. **`vision` aceita passos Modal** (app
+`ingestify-vision`), com três regras a mais (422): a rota precisa de passo local (o
+`/images/analyze` só roda local), um passo não mistura motor local e remoto, e um passo remoto
+salvo sem `when` recebe `min_backlog=15` (transborda só com 15 itens de visão esperando; outro
+limiar: `min_backlog=N` no passo). Ver o [runbook](../runbooks/vision-remote.md).
 
 ```bash
 E="docker compose exec api python scripts/engines.py"
@@ -306,6 +310,8 @@ $E set-capacity local document_conversion --workers 5
 $E routes set document_conversion --step local
 $E set-capacity local vision --workers 1 --gpu-ref gpu0
 $E routes set vision --step local
+# visão com transbordo para o Modal (runbook ../runbooks/vision-remote.md): min_backlog=15 é o padrão
+$E routes set vision --step local --step "modal_1,modal_2,modal_3,modal_4 min_backlog=15"
 $E routes delete transcription      # 202: drena o backlog de volta ao caminho de hoje
 ```
 
@@ -387,16 +393,18 @@ Com rota de `document_conversion`, a unidade roteada é a **página** (`subject_
 
 ## Visão (síncrona, fatia 8)
 
-Visão não tem backlog: quem chama está segurando a conexão. Com rota de `vision`,
-`/images/describe|ocr` chama `dispatch.place_now` **dentro da requisição**:
+Com rota de `vision`, `/images/describe|ocr` entram no backlog durável como a transcrição
+(`wait=true` espera o job; `wait=false` responde 202) e podem transbordar para o Modal; ver o
+[runbook](../runbooks/vision-remote.md). O que segue vale para `/images/analyze`, que não tem
+backlog: quem chama está segurando a conexão, e ele chama `dispatch.place_now` **dentro da
+requisição**:
 
 1. percorre os passos; no primeiro motor elegível com vaga (sob o lock da linha do motor) grava
    `engine_usage(reserved, subject_type=vision_request)` e publica a task com `usage_id`;
 2. nada cabe **e a rota tem passo local** ⇒ fila `ingestify-vision` como hoje (nunca recusa);
 3. nada cabe e não há passo local ⇒ **503** `VISION_ENGINE_UNAVAILABLE` com `Retry-After: 30`.
 
-Um motor remoto só seria elegível quente (sem cold start dentro da requisição); como nenhum
-adapter remoto roda visão nesta fatia, hoje só vagas locais são colocadas. O worker de visão faz
+Motor remoto nunca é colocado aqui (um cold start não cabe na requisição): só vagas locais. O worker de visão faz
 claim, heartbeat e settle; se a reserva caducou (o sweeper a liberou) ou a mensagem é uma
 reentrega, ele **responde mesmo assim**, fora da contabilidade — não há backlog para onde devolver.
 Reserva nunca publicada (a API caiu entre reservar e publicar) é liberada pelo sweeper em 60 s.

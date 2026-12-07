@@ -865,22 +865,24 @@ def test_a_control_deploy_of_vision_builds_the_profile_and_keeps_the_whisper_key
         assert engine.deployments == {"transcription": w.whisper_deploy}  # control records it on publish
 
 
-def test_vision_stays_local_in_routes_and_inline_placement():
+def test_vision_routes_take_remote_steps_but_inline_analyze_stays_local():
     from shared.engines import dispatch, routing
 
-    assert "vision" not in routing.REMOTE_ROUTABLE_FEATURES
+    assert "vision" in routing.REMOTE_ROUTABLE_FEATURES  # vision-remote F6
+    assert "document_conversion" not in routing.REMOTE_ROUTABLE_FEATURES
     engine = SimpleNamespace(status="active", health="healthy", health_until=None, adapter_type="modal",
                              config={"features": {"vision": T4.model_dump(exclude_none=True)}})
     assert dispatch._sync_ineligible(engine, "vision", True, None) == "no_warm_remote"
     assert dispatch._sync_ineligible(engine, "vision", False, None) == "not_remote_allowed"
 
 
-def test_a_modal_vision_engine_cannot_join_a_vision_route(deploy_world):
+def test_a_modal_vision_engine_alone_cannot_make_a_vision_route(deploy_world):
     from shared.engines import routing
 
     w = deploy_world
-    spec = routing.RouteSpec(steps=[{"engine_ids": ["modal_1"]}])
-    with w.Session() as db, pytest.raises(routing.RouteError, match="local engines only"):
+    spec = routing.RouteSpec(steps=[{"engine_ids": ["modal_1"]}], remote_allowed_for="all",
+                             user_period_limit_usd=1, remote_data_notice="images go to Modal")
+    with w.Session() as db, pytest.raises(routing.RouteError, match="needs a local step"):
         routing.validate(db, "vision", spec)
 
 
