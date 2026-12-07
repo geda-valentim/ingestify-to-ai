@@ -83,7 +83,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # paid Modal deploy, engine actions in the admin UI.
 # 1.17.1: patch (worker-vision loads the Florence model once per process: a preload racing the
 # first task broke every load in that process).
-API_VERSION = "1.17.1"
+# 1.18.0: minor (/images/describe and /images/ocr gain wait=false (202 + job_id to poll); vision
+# routes accept Modal steps that overflow at min_backlog; standalone faces on its own queue).
+API_VERSION = "1.18.0"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
