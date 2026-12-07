@@ -184,6 +184,26 @@ def test_pages_are_placed_up_to_the_local_capacity_and_run_with_their_reservatio
     assert world.job(PARENT).status == JobStatus.PROCESSING  # the merge completes it, as today
 
 
+@pytest.fixture
+def node(monkeypatch):
+    from workers.engines import local
+
+    monkeypatch.setenv("CELERY_WORKER_NAME", "ingestify")
+    monkeypatch.setattr(local.socket, "gethostname", lambda: "6f3ca0f6d19b")
+    return "ingestify@6f3ca0f6d19b"
+
+
+def test_a_routed_page_records_the_worker_that_ran_it(world, pages, node):
+    route(world, "document_conversion", [LOCAL])
+    split(world)
+    world.tick()
+    first = page_runs(world)[0]
+    run_page(first.kwargs)
+    usage = world.usage(first.kwargs["usage_id"])
+    assert (usage.outcome, usage.container_id) == ("succeeded", node)
+    assert usage.measured_seconds is not None
+
+
 def test_a_redelivered_page_message_is_acknowledged_without_running(world, pages):
     route(world, "document_conversion", [LOCAL])
     split(world)
@@ -429,7 +449,7 @@ def test_the_vision_api_answers_503_with_retry_after_when_nothing_can_take_it(wo
     assert vision_api == []
 
 
-def test_the_vision_worker_claims_and_settles_its_reservation(world, monkeypatch):
+def test_the_vision_worker_claims_and_settles_its_reservation(world, monkeypatch, node):
     route(world, "vision", [LOCAL])
     placement = place(world, "v-9")
     payload = {"ok": True, "description": "x", "width": 1, "height": 1}
@@ -440,6 +460,7 @@ def test_the_vision_worker_claims_and_settles_its_reservation(world, monkeypatch
     assert vision_tasks._run("describe", "v-9", "/tmp/x.png", None, usage_id=placement.usage_id) == payload
     usage = world.usage(placement.usage_id)
     assert usage.status == "settled" and usage.outcome == "succeeded"
+    assert usage.container_id == node  # the worker that ran it
 
     # A redelivery (or a lapsed reservation) still answers - outside the accounting
     assert vision_tasks._run("describe", "v-9", "/tmp/x.png", None, usage_id=placement.usage_id) == payload
@@ -455,6 +476,7 @@ def test_the_vision_worker_settles_a_typed_failure(world, monkeypatch):
     assert vision_tasks._run("ocr", "v-10", "/tmp/x.png", None, usage_id=placement.usage_id) == failure
     usage = world.usage(placement.usage_id)
     assert usage.status == "settled" and usage.outcome == "failed" and usage.error_code == "VISION_MODEL_MISSING"
+    assert usage.measured_seconds is not None and usage.container_id is not None
 
 
 def test_the_sweeper_gives_back_a_vision_slot_that_was_never_sent(world):

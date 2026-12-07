@@ -100,6 +100,7 @@ e o [runbook de migração/ativação](../runbooks/execution-profiles-access.md)
 | `/admin/gpus` | VRAM orçada × usada e GPUs detectadas sem declaração; valor desconhecido não é zero |
 | `/admin/routing` | Ordem dos motores e backlog de cada feature; sem rota vale a fila local habitual |
 | `/admin/status` | Lease do despachante, disponibilidade do worker remoto e workers configurados × vivos |
+| `/admin/executions` (Execuções) | Tentativas do período por motor ou por worker/container: sucesso, falhas por código, tempo medido (média, p50, p95), cold start, mídia, velocidade e custo; e as tentativas de um job. Veja [Execuções](#execuções-estatísticas-por-motor-e-por-worker) |
 
 ```bash
 # Leituras: substitua a URL e forneça um token JWT de admin, sem o salvar no repositório
@@ -566,12 +567,55 @@ ecoam valores de credenciais.
 | `GET /admin/engines/{id}/benchmarks?feature=` | benchmarks e velocidade aprendida |
 | `GET /admin/routing` · `PUT` · `DELETE /admin/routing/{feature}` | rotas e backlog por feature |
 | `GET /admin/engines/status` | lease, em voo/capacidade por motor e feature, vivos × configurados, backlog |
+| `GET /admin/engines/usage-stats?feature=&period=24h\|7d\|30d&group_by=engine\|worker` | estatísticas de execução das tentativas roteadas (ver [Execuções](#execuções-estatísticas-por-motor-e-por-worker)); `platform.routing.read` |
+| `GET /admin/engines/usage?job_id=&limit=&cursor=` | as tentativas de um job e das suas páginas (ou de uma página), paginadas: `total`, `has_more`, `next_cursor` (até 200 por página); motor, worker, tempos, custo, resultado e erro; `platform.routing.read` |
 | `GET` · `PUT /admin/users/{user_id}/remote-spend` | gasto remoto do usuário no período e o teto dele (ver [Teto de gasto remoto por usuário](#teto-de-gasto-remoto-por-usuário)); `platform.users.read` / `platform.users.update` |
 
-A UI fica em `/admin/engines`, `/admin/gpus`, `/admin/routing` e `/admin/status`.
+A UI fica em `/admin/engines`, `/admin/gpus`, `/admin/routing`, `/admin/status` e `/admin/executions`.
 O item Compute e suas abas respeitam as permissões do usuário. Os comandos Docker
 continuam disponíveis; operações gerenciadas usam planos do controlador e autorização atual.
 APIs de biblioteca, IAM e vinculação estão em [perfis de execução](execution-profiles.md).
+
+### Execuções: estatísticas por motor e por worker
+
+A aba **Execuções** (`/admin/executions`, permissão `platform.routing.read`) lê o
+ledger `engine_usage` (linhas `kind=job`) do período escolhido (24 h, 7 dias, 30 dias,
+pela hora de criação da tentativa), com filtro de funcionalidade e agrupamento por
+motor ou por worker. Só entra trabalho roteado: sem rota, o caminho direto não grava
+tentativas e não aparece aqui.
+
+**Quem executou.** `container_id` identifica o executor:
+
+| Tentativa | `container_id` | Preenchido |
+|---|---|---|
+| Remota (Modal) | o container (`ta-01M9…`) | no settle |
+| Local (transcrição, páginas, visão) | o nó Celery, `<fila>@<hostname>` (ex.: `ingestify-audio@1ad415816d41`; no Docker o hostname é o prefixo do id do container) | no claim, também em tentativas perdidas |
+
+Linhas locais anteriores a esta mudança não têm `container_id`; para elas a tela usa
+o hostname do `holder` (`<hostname>:<pid>`).
+
+**O que cada coluna mede.**
+
+| Coluna | Local | Remoto |
+|---|---|---|
+| Medido (`measured_seconds`) | do claim ao settle no worker: arquivo, modelo e saídas | do spawn ao resultado no relógio do `worker-remote`: inclui fila do provedor, cold start e transferência |
+| Executado (`reported_seconds`) | — | o tempo que o container relatou |
+| Mídia | `units.media_seconds` (duração decodificada) ou, em linhas antigas, `job_dispatches.media_seconds` | `units.media_seconds` |
+| Velocidade | mídia ÷ medido | mídia ÷ medido; entre parênteses, mídia ÷ executado |
+
+Por isso o tempo medido local e o remoto não são o mesmo intervalo: compare a
+velocidade (segundos de mídia por segundo). Em 2026-12-06 a GPU local transcrevia ~29×
+o tempo real (média de 2 s por item de ~59 s), e o Modal ~7× medido e ~15–20× executado.
+Falhas mostram o `error_code` (`LOST` para uma tentativa cujo worker parou de bater o
+heartbeat). p50 e p95 são por posto mais próximo, só das tentativas com sucesso.
+Cada container Modal vive minutos, então o agrupamento por worker num período longo tem
+milhares de grupos: a resposta traz os 200 com mais tentativas e `truncated: true`.
+
+Na mesma tela, **Tentativas de um job** aceita o id de um job (ou de uma página) e lista
+cada tentativa com motor, worker, espera (reserva → início), tempos, mídia, custo e erro, 100 por vez: "Mostrando N de M" e "Carregar mais" trazem o resto.
+
+A consulta usa o índice `ix_usage_created_feature (created_at, feature)`, criado no boot
+da API (`shared.database._ADDED_INDEXES`) e na revisão alembic `a8e20028c9f5`.
 
 ## Solução de problemas
 

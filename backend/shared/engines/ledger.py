@@ -312,19 +312,23 @@ def after_failed_attempt(db: Session, d: JobDispatch, *, counts: bool, terminal:
 
 
 def claim(usage_id: int, holder: str, *, to_status: str = "running", session_factory=None,
-          now: Optional[datetime] = None) -> Tuple[str, Optional[JobChange]]:
+          now: Optional[datetime] = None, worker: Optional[str] = None) -> Tuple[str, Optional[JobChange]]:
     """
     Take a reservation before doing any work. Only `reserved` can be claimed;
     anything else (already running elsewhere, released, settled) means: do not
     run, acknowledge the message and leave.
+
+    `worker` (local executors): the Celery node that runs the attempt, kept in
+    container_id - a remote attempt's container fills it at settle instead.
     """
     now = _now(now)
+    identity = {"container_id": worker[:128]} if worker else {}
 
     def work(db: Session):
         n = db.execute(
             update(EngineUsage)
             .where(EngineUsage.id == usage_id, EngineUsage.status == "reserved")
-            .values(status=to_status, holder=holder, heartbeat_at=now, exec_started_at=now)
+            .values(status=to_status, holder=holder, heartbeat_at=now, exec_started_at=now, **identity)
             .execution_options(synchronize_session=False)
         ).rowcount
         if n == 0:

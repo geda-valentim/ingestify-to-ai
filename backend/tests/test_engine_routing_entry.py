@@ -347,6 +347,64 @@ def test_a_routed_transcription_claims_runs_and_settles(world, routed):
     assert world.celery.named(dispatch.TICK_TASK)  # the freed slot is offered at once
 
 
+@pytest.fixture
+def node(monkeypatch):
+    """This worker's identity outside a running Celery task: $CELERY_WORKER_NAME@<hostname>"""
+    monkeypatch.setenv("CELERY_WORKER_NAME", "ingestify-audio")
+    monkeypatch.setattr(local.socket, "gethostname", lambda: "1ad415816d41")
+    return "ingestify-audio@1ad415816d41"
+
+
+def test_a_routed_transcription_records_its_worker_and_media(world, routed, node):
+    assert routed.run()["status"] == "completed"
+    usage = world.usage(routed.kwargs["usage_id"])
+    assert usage.container_id == node and usage.holder.startswith("1ad415816d41:")
+    assert usage.units == {"media_seconds": 1.0, "device": "cpu"}  # the decoded duration, as Modal reports it
+
+
+def test_measured_seconds_cover_the_whole_local_attempt(world, routed, node, monkeypatch):
+    """
+    measured_seconds of a local attempt runs from claim to settle: the model work and
+    the outputs are inside it (a remote attempt measures spawn -> result).
+    """
+    import workers.audio as audio_pkg
+
+    def slow_model(*a, **k):
+        time.sleep(0.3)
+        return {"word_count": 1, "duration": 30.0, "language": "pt", "device": "cuda"}, SimpleNamespace()
+
+    def slow_outputs(job_id, result, **kwargs):
+        time.sleep(0.2)
+        with world.Session() as db:
+            job = db.get(Job, job_id)
+            job.status, job.completed_at = JobStatus.COMPLETED, datetime.utcnow()
+            db.commit()
+
+    monkeypatch.setattr(audio_pkg, "transcribe_with_gpu_fallback", slow_model)
+    monkeypatch.setattr(tasks, "finish_transcription", slow_outputs)
+    assert routed.run()["status"] == "completed"
+    usage = world.usage(routed.kwargs["usage_id"])
+    assert float(usage.measured_seconds) >= 0.5
+    window = (usage.exec_ended_at - usage.exec_started_at).total_seconds()
+    assert abs(window - float(usage.measured_seconds)) < 0.1
+
+
+def test_a_failed_local_attempt_keeps_its_worker_and_duration(world, routed, node):
+    routed.fail = RuntimeError("CUDA out of memory")
+    routed.run()
+    usage = world.usage(routed.kwargs["usage_id"])
+    assert (usage.outcome, usage.container_id) == ("failed", node)
+    assert usage.measured_seconds is not None  # was NULL on every failed local attempt
+
+
+def test_the_worker_name_is_the_celery_node_inside_a_task(monkeypatch):
+    import celery
+
+    monkeypatch.setattr(celery, "current_task", SimpleNamespace(request=SimpleNamespace(hostname="ingestify@3f2a")),
+                        raising=False)
+    assert local.worker_name() == "ingestify@3f2a"
+
+
 def test_a_redelivered_message_is_acknowledged_without_running(world, routed):
     routed.run()
     assert routed.run()["status"] == ledger.LOST

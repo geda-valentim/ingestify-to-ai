@@ -97,6 +97,8 @@ PLATFORM_ROUTES = {
     "POST /admin/broker/unacked/{delivery_tag}/requeue": ("platform.broker.requeue", False),
     "GET /admin/routing": ("platform.routing.read", False),
     "GET /admin/engines/status": ("platform.routing.read", False),
+    "GET /admin/engines/usage-stats": ("platform.routing.read", False),
+    "GET /admin/engines/usage": ("platform.routing.read", False),
     "PUT /admin/routing/{feature}": ("platform.routing.update", True),
     "DELETE /admin/routing/{feature}": ("platform.routing.update", True),
     "GET /admin/users": ("platform.users.read", False),

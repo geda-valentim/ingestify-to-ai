@@ -550,6 +550,8 @@ class EngineUsage(Base):
         Index("ix_usage_status_heartbeat", "status", "heartbeat_at"),
         Index("ix_usage_user_period", "user_id", "period_start"),
         Index("ix_usage_job", "job_id"),
+        # Admin execution stats: a period of one feature (alembic a8e20028c9f5; created at boot too)
+        Index("ix_usage_created_feature", "created_at", "feature"),
     )
 
 
