@@ -414,11 +414,11 @@ def _accounted(usage_id: Optional[int], work: Callable[[], dict]) -> dict:
     if usage_id is None:
         return work()
     from shared.engines import ledger
-    from workers.engines.local import UsageHeartbeat
+    from workers.engines.local import UsageHeartbeat, worker_name
 
     holder = ledger.holder_id()
     try:
-        outcome, _ = ledger.claim(usage_id, holder)
+        outcome, _ = ledger.claim(usage_id, holder, worker=worker_name())
     except Exception as e:  # noqa: BLE001 - accounting never costs the figure
         logger.warning(f"vision figure: could not claim usage {usage_id}: {e}")
         outcome = ledger.LOST
@@ -433,7 +433,7 @@ def _accounted(usage_id: Optional[int], work: Callable[[], dict]) -> dict:
                 ledger.settle_succeeded(usage_id, holder, measured_seconds=round(time.monotonic() - started, 3))
             else:
                 ledger.settle_failed(usage_id, holder, error_code="INTERNAL", detail=detail, counts=False,
-                                     terminal=True)
+                                     terminal=True, measured_seconds=round(time.monotonic() - started, 3))
         except Exception as e:  # noqa: BLE001 - the sweeper settles a silent row
             logger.warning(f"vision figure: could not settle usage {usage_id}: {e}")
 

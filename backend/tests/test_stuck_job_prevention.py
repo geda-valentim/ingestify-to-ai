@@ -626,7 +626,7 @@ def test_migration_round_trip():
     spec = importlib.util.spec_from_file_location("rev_stuck_jobs", path)
     revision = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(revision)
-    assert revision.down_revision == "f6d10027b8e4"
+    assert revision.down_revision == "a8e20028c9f5"
 
     def run(engine, fn):
         with engine.begin() as conn:

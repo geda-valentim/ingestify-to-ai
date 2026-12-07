@@ -2,7 +2,7 @@
 
 Gerado do OpenAPI da aplicação por `scripts/generate_api_docs.py`. Não edite este arquivo à mão.
 
-API `1.16.0`: **147 operações HTTP** e **1 WebSocket(s)**.
+API `1.16.0`: **150 operações HTTP** e **1 WebSocket(s)**.
 
 Base pública de desenvolvimento: `https://dev.ingestify.ai/api`. Os caminhos abaixo são relativos à base.
 
@@ -76,6 +76,9 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | PUT | `/admin/routing/{feature}` | Administrador (somente JWT) | Criar ou substituir a rota de uma funcionalidade |
 | DELETE | `/admin/routing/{feature}` | Administrador (somente JWT) | Remover rota (volta ao caminho padrão) |
 | GET | `/admin/engines/status` | Administrador (JWT ou API key) | Dispatcher, trabalho em andamento e backlog |
+| GET | `/admin/engines/usage-stats` | Administrador (JWT ou API key) | Estatísticas de execução por engine ou worker |
+| GET | `/admin/engines/workers` | Administrador (JWT ou API key) | Engines e workers que executaram trabalho (filtro da lista de jobs) |
+| GET | `/admin/engines/usage` | Administrador (JWT ou API key) | Tentativas de execução de um job |
 | GET | `/admin/engine-adapters` | JWT | Adaptadores de engine, GPUs e limites |
 | GET | `/admin/engines` | JWT | Listar engines |
 | POST | `/admin/engines` | Administrador (somente JWT) | Criar conexão de engine |
@@ -164,7 +167,7 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | GET | `/jobs/{job_id}/pages` | JWT ou API key | Listar páginas do job |
 | GET | `/jobs/{job_id}/pages/{page_number}/status` | JWT ou API key | Estado de uma página |
 | GET | `/jobs/{job_id}/pages/{page_number}/result` | JWT ou API key | Resultado de uma página |
-| GET | `/jobs` | JWT ou API key | Listar jobs do usuário |
+| GET | `/jobs` | JWT ou API key | Listar jobs do usuário (ou de todos, para administradores) |
 | GET | `/search` | JWT ou API key | Buscar jobs por conteúdo |
 | POST | `/jobs/{job_id}/pages/{page_number}/retry` | JWT ou API key | Refazer página com falha |
 | GET | `/jobs/{job_id}/pages/{page_number}/pdf` | JWT ou API key | URL temporária do PDF de uma página |
@@ -1238,11 +1241,12 @@ Respostas declaradas:
 
 ### GET /jobs
 
-Listar jobs do usuário
+Listar jobs do usuário (ou de todos, para administradores)
 
 Autorização: **JWT ou API key**. Operation ID: `list_jobs_jobs_get`.
 
-Lista os jobs do usuário autenticado, do mais recente para o mais antigo.
+Lista os jobs do usuário autenticado (ou, com `owner=all`, de todos os
+usuários, só para administradores), do mais recente para o mais antigo.
 
 A lista vem do MySQL (fonte da verdade); o Redis só complementa o status e
 o progresso ao vivo dos jobs em andamento.
@@ -1258,12 +1262,26 @@ o progresso ao vivo dos jobs em andamento.
 - `folder_id`: só jobs da pasta (pasta alheia: 404), ou `root` com `project_id`
   para os jobs sem pasta. Sem `project_id`, o projeto é o da pasta.
 - `job_type`: `main` (padrão) ou `all`
+- `engine`, `worker`: só para quem tem `platform.routing.read` (administradores):
+  jobs com ao menos uma tentativa registrada (`engine_usage`) nessa engine e/ou
+  nesse worker; os dois juntos valem para a mesma tentativa. Quem não tem a
+  permissão recebe 403 `JOB_FILTER_FORBIDDEN`. O filtro só estreita a lista.
+- `owner`: `me` (padrão) lista só os jobs do próprio usuário. `all` lista os
+  jobs de todos os usuários e exige `platform.routing.read` (sem ela: 403
+  `JOB_FILTER_FORBIDDEN`); os demais filtros continuam valendo. `project_id`
+  e `folder_id` seguem sendo um projeto ou pasta do próprio usuário (alheio:
+  404). A lista ampla é só de metadados: detalhe, resultado e download de um
+  job de outro usuário continuam respondendo 404.
 
 ## Retorno:
 `{total, limit, offset, jobs, counts}`. `total` é o total filtrado antes da
 paginação; `counts` traz quantos jobs há em cada status com os demais
 filtros aplicados (para montar os filtros da interface). Cada job traz
-`project: {id, name}` e `folder: {id, name} | null`.
+`project: {id, name}` e `folder: {id, name} | null`. Para quem tem
+`platform.routing.read`, cada job traz também `ran_on`: engine e worker da
+última tentativa (`null` se o job não passou pelo roteamento de engines).
+Com `owner=all`, cada job traz `owner: {id, email}` (`null` se o dono foi
+removido); `total` e `counts` passam a ser da plataforma inteira.
 
 Parâmetros:
 
@@ -1278,6 +1296,9 @@ Parâmetros:
 | `kind` | query | não | string / null |  | document, transcription ou image |
 | `project_id` | query | não | string / null |  | Só jobs deste projeto. |
 | `folder_id` | query | não | string / null |  | Só jobs desta pasta, ou `root` para os jobs do projeto que não estão em pasta nenhuma (`root` exige `project_id`). |
+| `engine` | query | não | string / null |  | Só administradores (`platform.routing.read`): jobs com ao menos uma tentativa nesta engine (slug: `local`, `modal_1`...). Sem a permissão: 403 `JOB_FILTER_FORBIDDEN`. |
+| `worker` | query | não | string / null |  | Só administradores (`platform.routing.read`): jobs com ao menos uma tentativa neste worker (nó Celery local ou container remoto, como em `GET /admin/engines/workers`). Sem a permissão: 403 `JOB_FILTER_FORBIDDEN`. |
+| `owner` | query | não | string / null |  | `me` (padrão): só os seus jobs. `all`: os jobs de todos os usuários, cada um com `owner: {id, email}`; só administradores (`platform.routing.read`), sem a permissão: 403 `JOB_FILTER_FORBIDDEN`. Outro valor: 422 `JOB_OWNER_INVALID`. |
 
 Respostas declaradas:
 
@@ -3003,6 +3024,82 @@ Respostas declaradas:
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 200 | application/json | object | Successful Response |
+
+### GET /admin/engines/usage-stats
+
+Estatísticas de execução por engine ou worker
+
+Autorização: **Administrador (JWT ou API key)**. Operation ID: `engine_usage_stats_admin_engines_usage_stats_get`.
+
+Attempts of routed work (engine_usage, kind=job) in the period: counts, failures
+per error_code, measured_seconds avg/p50/p95, cold start, media seconds, speed
+and cost, per engine or per worker. Today's direct path (no route) is not in
+the ledger. See shared.engines.usage_stats for what each duration measures.
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `feature` | query | não | string / null |  | Uma funcionalidade; vazio = todas |
+| `period` | query | não | string | default="24h"; enum=["24h", "7d", "30d"] | Janela por created_at da tentativa |
+| `group_by` | query | não | string | default="engine"; enum=["engine", "worker"] | `worker`: por worker local (nó Celery) ou container remoto |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | object | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+
+### GET /admin/engines/workers
+
+Engines e workers que executaram trabalho (filtro da lista de jobs)
+
+Autorização: **Administrador (JWT ou API key)**. Operation ID: `engine_workers_admin_engines_workers_get`.
+
+Every engine and the distinct workers (local Celery node or remote container) that
+ran attempts (engine_usage, kind=job) in the period, with attempt and job counts.
+It fills the `engine` / `worker` filter of `GET /jobs`. Counts cover every user's
+jobs; the job list itself stays limited to the caller's own jobs. At most
+`max_workers` workers (the busiest); `truncated` says more exist.
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `period` | query | não | string | default="7d"; enum=["24h", "7d", "30d"] | Janela por created_at da tentativa |
+| `feature` | query | não | string / null |  | Uma funcionalidade; vazio = todas |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | object | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+
+### GET /admin/engines/usage
+
+Tentativas de execução de um job
+
+Autorização: **Administrador (JWT ou API key)**. Operation ID: `engine_usage_of_job_admin_engines_usage_get`.
+
+The attempts of one job (its pages included), oldest first: engine, worker, timings,
+cost, outcome. Paged: `total` counts them all; while `has_more`, pass `next_cursor`.
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `job_id` | query | sim | string | minLength=1; maxLength=64 | Job principal ou job de página |
+| `limit` | query | não | integer | default=100; minimum=1; maximum=200 | Tentativas por página |
+| `cursor` | query | não | integer / null |  | `next_cursor` da página anterior |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | object | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
 
 ### GET /admin/engine-adapters
 

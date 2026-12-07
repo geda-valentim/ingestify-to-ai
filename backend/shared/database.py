@@ -156,6 +156,13 @@ _ADDED_UNIQUE_INDEXES = {
     "uq_pages_job_page": ("pages", "job_id, page_number"),
 }
 
+# Plain indexes added to existing tables after they were first created (create_all
+# only builds them with a new table). Production never runs alembic: boot adds them.
+_ADDED_INDEXES = {
+    # admin execution stats by period and feature (alembic a8e20028c9f5)
+    "ix_usage_created_feature": ("engine_usage", "created_at, feature"),
+}
+
 
 def duplicate_page_rows(conn) -> list:
     """
@@ -209,3 +216,11 @@ def _add_missing_columns(bind=None) -> None:
                                    "`alembic upgrade head` to add uq_pages_job_page")
                     continue
                 conn.execute(text(f"CREATE UNIQUE INDEX {name} ON {table} ({column})"))
+    for name, (table, columns) in _ADDED_INDEXES.items():
+        if table not in existing_tables or name in {i["name"] for i in inspector.get_indexes(table)}:
+            continue
+        try:
+            with bind.begin() as conn:
+                conn.execute(text(f"CREATE INDEX {name} ON {table} ({columns})"))
+        except Exception as e:  # a speed-up only: another process may have just created it
+            logger.warning(f"Could not create index {name} on {table}: {e}")

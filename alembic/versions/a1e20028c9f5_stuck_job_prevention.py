@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import mysql
 
 revision = "a1e20028c9f5"
-down_revision = "f6d10027b8e4"
+down_revision = "a8e20028c9f5"
 branch_labels = None
 depends_on = None
 

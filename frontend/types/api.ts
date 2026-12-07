@@ -597,6 +597,15 @@ export interface JobsListParams {
   project_id?: string;
   /** A folder id, or "root" for the jobs of `project_id` that are in no folder. */
   folder_id?: string;
+  /** Admin only (`platform.routing.read`, else 403 JOB_FILTER_FORBIDDEN): engine slug. */
+  engine?: string;
+  /** Admin only: exact worker/container label, as GET /admin/engines/workers lists it. */
+  worker?: string;
+  /**
+   * `me` (default): the caller's jobs. `all`, admin only (`platform.routing.read`,
+   * else 403 JOB_FILTER_FORBIDDEN): every user's jobs, each with `owner`.
+   */
+  owner?: "me" | "all";
 }
 
 export interface TagCount {
@@ -638,6 +647,32 @@ export interface JobListItem {
   parent_job_id?: string | null;
   project?: ProjectRef | null;
   folder?: FolderRef | null;
+  /**
+   * Admin only (`platform.routing.read`): engine and worker of the job's last
+   * routed attempt; `null` when it never went through engine routing. Absent
+   * for everyone else.
+   */
+  ran_on?: JobRanOn | null;
+  /**
+   * Only with `owner=all` (admins): who owns the job; `null` when the owner was
+   * deleted. Absent otherwise. Another user's job still 404s on its detail page.
+   */
+  owner?: JobOwner | null;
+}
+
+/** The owner of a job in GET /jobs?owner=all. */
+export interface JobOwner {
+  id: string;
+  email: string;
+}
+
+/** Where a job last ran (GET /jobs, admins only). */
+export interface JobRanOn {
+  engine: string;
+  adapter_type: string;
+  /** Local Celery node (or host, on older rows) or remote container; null when not recorded. */
+  worker: string | null;
+  at: string | null;
 }
 
 /**

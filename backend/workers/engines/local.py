@@ -7,6 +7,8 @@ removed) and the item goes back to the backlog (spec 0003, 4.7 step 3).
 """
 
 import logging
+import os
+import socket
 import threading
 
 from shared.engines import ledger
@@ -14,6 +16,24 @@ from shared.engines import ledger
 logger = logging.getLogger(__name__)
 
 HEARTBEAT_SECONDS = 15
+
+
+def worker_name() -> str:
+    """
+    Who runs a local attempt: the Celery node name, e.g. `ingestify-audio@1ad415816d41`
+    (in Docker the hostname is the container id prefix). Recorded in the usage row's
+    container_id at claim, so the admin execution stats can tell the workers apart.
+    Outside a task (tests, scripts) it is `$CELERY_WORKER_NAME@<hostname>`.
+    """
+    try:
+        from celery import current_task
+
+        name = getattr(getattr(current_task, "request", None), "hostname", None)
+        if name:
+            return str(name)[:128]
+    except Exception:  # identity is informative: never fail an attempt over it
+        pass
+    return f"{os.environ.get('CELERY_WORKER_NAME') or 'worker'}@{socket.gethostname()}"[:128]
 
 
 class UsageHeartbeat:

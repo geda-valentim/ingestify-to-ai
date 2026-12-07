@@ -479,6 +479,7 @@ def _transcribe_audio(job_id: str, file_path: Path, options: dict, redis_client,
         redis_client=redis_client,
         es_client=es_client,
     )
+    return result
 
 
 def _divert_audio_to_backlog(job_id: str, file_path: Path, options: dict, redis_client):
@@ -578,10 +579,10 @@ def _run_routed_transcription(job_id: str, source: str, options: dict, usage_id:
     """
     from shared.engines import dispatch as engine_dispatch
     from shared.engines import ledger
-    from workers.engines.local import UsageHeartbeat
+    from workers.engines.local import UsageHeartbeat, worker_name
 
     holder = ledger.holder_id()
-    outcome, _ = ledger.claim(usage_id, holder, session_factory=SessionLocal)
+    outcome, _ = ledger.claim(usage_id, holder, session_factory=SessionLocal, worker=worker_name())
     if outcome != ledger.CLAIMED:
         logger.info(f"[MAIN JOB {job_id}] Usage {usage_id}: {outcome} - acknowledged without running")
         if outcome != ledger.LOST:
@@ -593,6 +594,13 @@ def _run_routed_transcription(job_id: str, source: str, options: dict, usage_id:
     heartbeat = UsageHeartbeat(usage_id, holder, session_factory=SessionLocal).start()
     started = time.monotonic()
     change = None
+    result = None
+
+    def elapsed() -> float:
+        # Claim to settle: the whole local attempt (file, model, outputs), as the
+        # success path records it, so a failed attempt carries a duration too
+        return round(time.monotonic() - started, 3)
+
     try:
         logger.info(f"[MAIN JOB {job_id}] Routed transcription, usage {usage_id}")
         routed_options = dict(options, _usage_id=usage_id, _usage_holder=holder)
@@ -600,12 +608,14 @@ def _run_routed_transcription(job_id: str, source: str, options: dict, usage_id:
         file_path = _resolve_uploaded_file(source, job_id)
         if not _strict_audio_task(options):
             redis_client.update_job_progress(job_id, 20)
-        _transcribe_audio(job_id, file_path, routed_options, redis_client, es_client, guard=lambda: _job_still_open(job_id))
+        result = _transcribe_audio(job_id, file_path, routed_options, redis_client, es_client,
+                                   guard=lambda: _job_still_open(job_id))
     except _AttemptNoLongerWanted:
         heartbeat.stop()
         logger.warning(f"[MAIN JOB {job_id}] The job is no longer open; its transcript is discarded")
         ledger.settle_failed(usage_id, holder, error_code="CANCELLED", detail="job no longer open",
-                             counts=False, terminal=True, outcome="cancelled", session_factory=SessionLocal)
+                             counts=False, terminal=True, outcome="cancelled", session_factory=SessionLocal,
+                             measured_seconds=elapsed())
         return {"job_id": job_id, "status": "cancelled"}
     except SoftTimeLimitExceeded:
         heartbeat.stop()
@@ -613,7 +623,7 @@ def _run_routed_transcription(job_id: str, source: str, options: dict, usage_id:
         error = f"Task exceeded soft time limit ({settings.conversion_timeout_seconds - 30}s)"
         logger.warning(f"[MAIN JOB {job_id}] {error}")
         _, change = ledger.settle_failed(usage_id, holder, error_code="TIMEOUT", detail=error, terminal=True,
-                                         session_factory=SessionLocal)
+                                         session_factory=SessionLocal, measured_seconds=elapsed())
         return {"job_id": job_id, "status": "failed", "error": error}
     except Exception as exc:
         heartbeat.stop()
@@ -622,10 +632,11 @@ def _run_routed_transcription(job_id: str, source: str, options: dict, usage_id:
             # The backlog must not place the same file again: fail the job for good
             _, change = ledger.settle_failed(usage_id, holder, error_code=exc.code,
                                              detail=_audio_refusal_message(exc),
-                                             counts=False, terminal=True, session_factory=SessionLocal)
+                                             counts=False, terminal=True, session_factory=SessionLocal,
+                                             measured_seconds=elapsed())
         else:
             _, change = ledger.settle_failed(usage_id, holder, error_code="INTERNAL", detail=str(exc),
-                                             session_factory=SessionLocal)
+                                             session_factory=SessionLocal, measured_seconds=elapsed())
         if not _strict_audio_task(options):
             try:
                 shutil.rmtree(Path(settings.temp_storage_path) / job_id, ignore_errors=True)
@@ -638,10 +649,27 @@ def _run_routed_transcription(job_id: str, source: str, options: dict, usage_id:
         if change is not None:
             engine_dispatch.kick(celery_app)
 
-    ledger.settle_succeeded(usage_id, holder, measured_seconds=round(time.monotonic() - started, 3),
-                            session_factory=SessionLocal)
+    ledger.settle_succeeded(usage_id, holder, measured_seconds=elapsed(), session_factory=SessionLocal,
+                            **_local_transcription_units(result))
     engine_dispatch.kick(celery_app)
     return {"job_id": job_id, "status": "completed"}
+
+
+def _local_transcription_units(result) -> dict:
+    """
+    The media a local attempt transcribed, in the usage row's units as a remote
+    attempt reports it: what the execution stats divide by the attempt's seconds.
+    """
+    try:
+        media = float((result or {}).get("duration") or 0)
+    except (TypeError, ValueError, AttributeError):
+        return {}
+    if media <= 0:
+        return {}
+    units = {"media_seconds": round(media, 3)}
+    if result.get("device"):
+        units["device"] = str(result["device"])[:32]
+    return {"units": units}
 
 
 # Mirrors whisper_core.AUDIO_REFUSAL_CODES (kept literal: this module must not import the decoder)
@@ -1713,11 +1741,11 @@ def _run_routed_page(task, usage_id: int, *, page_job_id: str, parent_job_id: st
     """
     from shared.engines import dispatch as engine_dispatch
     from shared.engines import ledger
-    from workers.engines.local import UsageHeartbeat
+    from workers.engines.local import UsageHeartbeat, worker_name
 
     log_prefix = f"[PAGE JOB {page_job_id}]"
     holder = ledger.holder_id()
-    outcome, _ = ledger.claim(usage_id, holder, session_factory=SessionLocal)
+    outcome, _ = ledger.claim(usage_id, holder, session_factory=SessionLocal, worker=worker_name())
     if outcome != ledger.CLAIMED:
         logger.info(f"{log_prefix} Usage {usage_id}: {outcome} - acknowledged without running")
         if outcome != ledger.LOST:
@@ -1731,7 +1759,8 @@ def _run_routed_page(task, usage_id: int, *, page_job_id: str, parent_job_id: st
     def on_failure(error: str, timed_out: bool):
         heartbeat.stop()
         _, failed["change"] = ledger.settle_failed(usage_id, holder, error_code="TIMEOUT" if timed_out else "INTERNAL",
-                                                   detail=error, session_factory=SessionLocal)
+                                                   detail=error, session_factory=SessionLocal,
+                                                   measured_seconds=round(time.monotonic() - started, 3))
         change = failed["change"]
         return {"page_job_id": page_job_id, "page_number": page_number,
                 "status": change.status if change else "failed"}
