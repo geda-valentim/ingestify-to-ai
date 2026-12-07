@@ -72,6 +72,8 @@ def world(db, people):
     _usage(db, container_id="ingestify-audio@aaa111", job_id="r-modal", ago=timedelta(hours=1))  # retried locally
     _job(db, "r-old-local", root, 3)
     _usage(db, holder="bbb222:66", job_id="r-old-local")  # older local row: host from the holder
+    # a queued retry: reserved on modal_1, newer, not claimed yet: it has not run there
+    _usage(db, "eng-m1", status="reserved", holder=None, job_id="r-old-local", ago=timedelta(minutes=1))
     _job(db, "r-direct", root, 4)  # today's direct path: no attempt
     # a reservation nobody claimed, newer than r-local's real attempt: it never ran there
     _usage(db, "eng-m1", status="released", holder=None, job_id="r-local", ago=timedelta(minutes=1))
@@ -120,7 +122,7 @@ def test_admins_get_where_each_job_last_ran(world, people, client):
     assert set(jobs) == {"r-local", "r-modal", "r-old-local", "r-direct"}
     last = jobs["r-modal"]["ran_on"]
     assert (last["engine"], last["adapter_type"], last["worker"]) == ("local", "local", "ingestify-audio@aaa111")
-    assert jobs["r-old-local"]["ran_on"]["worker"] == "bbb222"
+    assert (jobs["r-old-local"]["ran_on"]["engine"], jobs["r-old-local"]["ran_on"]["worker"]) == ("local", "bbb222")  # not the unclaimed retry
     assert jobs["r-direct"]["ran_on"] is None
     assert jobs["r-local"]["ran_on"]["engine"] == "local"  # the newer released reservation never ran
 
