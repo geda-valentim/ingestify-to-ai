@@ -27,7 +27,7 @@ Only routed work is in the ledger: today's direct path (no route) is not counted
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, case, func, null, or_, true, tuple_
+from sqlalchemy import and_, case, func, null, or_, select, true, tuple_
 from sqlalchemy.orm import Session
 
 from shared.models import Engine, EngineUsage, JobDispatch
@@ -35,6 +35,9 @@ from shared.models import Engine, EngineUsage, JobDispatch
 PERIODS = {"24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
 GROUP_BY = ("engine", "worker")
 OPEN = ("reserved", "spawning", "running")
+# Placements that never ran: an unclaimed reservation (a queued retry, say) and a released one.
+# Where a job ran (ran_on, the worker filter and its counts) skips both.
+NOT_RAN = ("reserved", "released")
 FAILED = ("failed", "lost")
 DEFAULT_JOB_ATTEMPTS = 100  # one page of a job's attempts
 MAX_JOB_ATTEMPTS = 200
@@ -222,6 +225,98 @@ def _as_datetime(value):
             return None
     return value
 
+
+
+MAX_WORKERS = 200  # workers of one /admin/engines/workers answer: the busiest; `truncated` says more exist
+
+
+def ran_on_filter(job_id_column, *, engine: Optional[str] = None, worker: Optional[str] = None):
+    """
+    EXISTS: the job has at least one attempt (kind=job) on that engine (slug) and/or
+    worker label (the label of _worker_key, so older local rows match by host). Both
+    conditions hold on the same attempt. Correlated on `job_id_column` (Job.id): a
+    job's pages carry the parent job_id, so their attempts count; ix_usage_job.
+    A reservation nobody claimed (reserved, or released) never ran and does not count.
+    """
+    attempt = (select(EngineUsage.id)
+               .join(Engine, Engine.id == EngineUsage.engine_id)
+               .where(EngineUsage.job_id == job_id_column, EngineUsage.kind == "job",
+                      EngineUsage.status.notin_(NOT_RAN)))
+    if engine:
+        attempt = attempt.where(Engine.slug == engine)
+    if worker:
+        attempt = attempt.where(_worker_key() == worker)
+    return attempt.exists()
+
+
+def last_attempts(db: Session, job_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """
+    Where each job last ran: engine and worker of its newest attempt (kind=job, highest
+    usage id; unclaimed or released reservations, which never ran, skipped), pages included. One
+    query for the whole list; jobs without an attempt (today's direct path, or not
+    started) are absent.
+    """
+    if not job_ids:
+        return {}
+    newest = (db.query(func.max(EngineUsage.id).label("id"))
+              .filter(EngineUsage.job_id.in_(job_ids), EngineUsage.kind == "job", EngineUsage.status.notin_(NOT_RAN))
+              .group_by(EngineUsage.job_id).subquery("newest"))
+    rows = (db.query(EngineUsage.job_id, Engine.slug, Engine.adapter_type, _worker_key(), EngineUsage.created_at)
+            .select_from(EngineUsage).join(newest, newest.c.id == EngineUsage.id)
+            .join(Engine, Engine.id == EngineUsage.engine_id).all())
+    return {job_id: {"engine": slug, "adapter_type": adapter, "worker": label or None,
+                     "at": _iso(_as_datetime(created))}
+            for job_id, slug, adapter, label, created in rows}
+
+
+def workers(db: Session, *, period: str = "7d", feature: Optional[str] = None,
+            now: Optional[datetime] = None) -> Dict[str, Any]:
+    """
+    Every engine, and the distinct worker labels that ran attempts (kind=job) in the
+    period, with counts: the options of the job list's worker filter. Three queries.
+    Counts are platform-wide (every user's jobs). At most MAX_WORKERS workers, the
+    busiest; attempts without a worker label are counted on the engine only.
+    Unclaimed and released reservations (never ran) are left out, as ran_on_filter does.
+    """
+    if period not in PERIODS:
+        raise ValueError(f"period must be one of {', '.join(PERIODS)}")
+    now = now or datetime.utcnow()
+    since = now - PERIODS[period]
+    # One row per attempt with its plain group key, so GROUP BY never repeats an expression
+    attempts = (db.query(EngineUsage.engine_id.label("engine_id"),
+                         func.coalesce(_worker_key(), "").label("worker"),
+                         EngineUsage.id.label("id"), EngineUsage.job_id.label("job_id"),
+                         EngineUsage.created_at.label("created_at"))
+                .select_from(EngineUsage).join(Engine, Engine.id == EngineUsage.engine_id)
+                .filter(EngineUsage.created_at >= since, EngineUsage.kind == "job",
+                        EngineUsage.status.notin_(NOT_RAN)))
+    if feature:
+        attempts = attempts.filter(EngineUsage.feature == feature)
+    a = attempts.subquery("attempts")
+
+    # 1: the busiest workers (attempts without a label count on their engine only)
+    rows = (db.query(a.c.engine_id, a.c.worker, func.count(a.c.id), func.count(func.distinct(a.c.job_id)),
+                     func.max(a.c.created_at))
+            .filter(a.c.worker != "").group_by(a.c.engine_id, a.c.worker)
+            .order_by(func.count(a.c.id).desc(), a.c.engine_id, a.c.worker).limit(MAX_WORKERS + 1).all())
+    truncated = len(rows) > MAX_WORKERS
+    # 2: per engine; a job counts once, whatever the number of its workers there
+    totals = {engine_id: (int(n or 0), int(jobs or 0)) for engine_id, n, jobs in
+              db.query(a.c.engine_id, func.count(a.c.id), func.count(func.distinct(a.c.job_id)))
+              .group_by(a.c.engine_id).all()}
+    # 3: every engine, the idle ones too
+    engines = db.query(Engine).order_by(Engine.adapter_type != "local", Engine.slug).all()
+    out = {e.id: {"engine": e.slug, "engine_name": e.display_name, "adapter_type": e.adapter_type,
+                  "attempts": totals.get(e.id, (0, 0))[0], "jobs": totals.get(e.id, (0, 0))[1], "workers": []}
+           for e in engines}
+    for engine_id, worker, n, jobs, last_at in rows[:MAX_WORKERS]:
+        if engine_id in out:
+            out[engine_id]["workers"].append({"worker": worker, "attempts": int(n or 0), "jobs": int(jobs or 0),
+                                              "last_attempt_at": _iso(_as_datetime(last_at))})
+    for group in out.values():
+        group["workers"].sort(key=lambda w: w["worker"])
+    return {"period": period, "since": since.isoformat(), "until": now.isoformat(), "feature": feature,
+            "engines": list(out.values()), "truncated": truncated, "max_workers": MAX_WORKERS}
 
 
 def job_attempts(db: Session, job_id: str, *, limit: int = DEFAULT_JOB_ATTEMPTS,

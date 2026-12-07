@@ -575,6 +575,7 @@ ecoam valores de credenciais.
 | `GET /admin/routing` · `PUT` · `DELETE /admin/routing/{feature}` | rotas e backlog por feature |
 | `GET /admin/engines/status` | lease, em voo/capacidade por motor e feature, vivos × configurados, backlog |
 | `GET /admin/engines/usage-stats?feature=&period=24h\|7d\|30d&group_by=engine\|worker` | estatísticas de execução das tentativas roteadas (ver [Execuções](#execuções-estatísticas-por-motor-e-por-worker)); `platform.routing.read` |
+| `GET /admin/engines/workers?period=24h\|7d\|30d&feature=` | todos os motores e os workers distintos que rodaram tentativas no período, com tentativas e jobs (de todos os usuários); até 200 workers, os mais ativos (`truncated`). Alimenta o filtro **Worker** da lista de jobs ([jobs-api.md](jobs-api.md#get-jobs)); `platform.routing.read` |
 | `GET /admin/engines/usage?job_id=&limit=&cursor=` | as tentativas de um job e das suas páginas (ou de uma página), paginadas: `total`, `has_more`, `next_cursor` (até 200 por página); motor, worker, tempos, custo, resultado e erro; `platform.routing.read` |
 | `GET` · `PUT /admin/users/{user_id}/remote-spend` | gasto remoto do usuário no período e o teto dele (ver [Teto de gasto remoto por usuário](#teto-de-gasto-remoto-por-usuário)); `platform.users.read` / `platform.users.update` |
 

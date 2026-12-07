@@ -611,6 +611,22 @@ API_CATALOG = {
         },
         ["fix_input"],
     ),
+    "JOB_FILTER_FORBIDDEN": (
+        {
+            "en": "Filtering jobs by engine or worker, or listing every user's jobs (owner=all), requires the "
+                  "platform.routing.read permission (administrators).",
+            "pt": "Filtrar jobs por engine ou worker, ou listar os jobs de todos os usuários (owner=all), exige a "
+                  "permissão platform.routing.read (administradores).",
+        },
+        ["request_access"],
+    ),
+    "JOB_OWNER_INVALID": (
+        {
+            "en": "Invalid owner: {owner}. Use me or all.",
+            "pt": "owner inválido: {owner}. Use me ou all",
+        },
+        ["fix_input"],
+    ),
     "FOLDER_ROOT_NEEDS_PROJECT": (
         {
             "en": "folder_id=root requires project_id.",
