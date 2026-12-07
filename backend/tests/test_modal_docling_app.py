@@ -571,6 +571,39 @@ def test_cuda_and_memory_failures_fail_the_call(error):
         _handle(_request(), convert=broken)
 
 
+def test_a_wrapped_cuda_failure_still_fails_the_call():
+    """docling's ConversionError carries the page errors in its text, or chains the cause"""
+    class ConversionError(Exception):
+        pass
+
+    def wrapped_text(converter, path):
+        raise ConversionError("Conversion failed for: page_0007.pdf with status: failure. "
+                              "Errors: CUDA out of memory. Tried to allocate 20.00 MiB")
+
+    def chained(converter, path):
+        try:
+            raise RuntimeError("CUBLAS_STATUS_ALLOC_FAILED")
+        except RuntimeError as cause:
+            raise ConversionError("Conversion failed for: page_0007.pdf with status: failure.") from cause
+
+    for broken in (wrapped_text, chained):
+        with pytest.raises(ConversionError):
+            _handle(_request(), convert=broken)
+    assert not docling_runner.is_engine_failure(ConversionError("Input document page_0007.pdf is not valid."))
+
+
+def test_no_gpu_refuses_to_start_instead_of_converting_on_the_cpu(monkeypatch):
+    no_gpu = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+    with pytest.raises(docling_runner.DeviceUnavailable, match="refusing to convert on the CPU"):
+        docling_runner.require_cuda(no_gpu)
+    gpu = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True, get_device_name=lambda i: "Tesla T4"))
+    assert docling_runner.require_cuda(gpu) == "Tesla T4"
+    # docling that cannot take the device keeps its own choice: refused as well
+    monkeypatch.setattr(core, "build_converter", lambda **kw: ("conv", "pdf", "b", "default"))
+    with pytest.raises(docling_runner.DeviceUnavailable, match="did not accept device=cuda"):
+        docling_runner.build_converter(dp.parse_request(_request())["options"])
+
+
 def test_the_warm_up_pdf_is_one_valid_page():
     pypdf = pytest.importorskip("PyPDF2")  # requirements-base.txt (the split/merge library)
     import io
@@ -724,6 +757,7 @@ def test_the_container_verifies_warms_up_and_probes_on_the_balanced_converter(tm
         from workers.engines.modal_apps import docling_app, docling_runner, docling_weights
         seen = {"verify": 0, "built": [], "converted": []}
         docling_weights.verify = lambda: seen.__setitem__("verify", seen["verify"] + 1)
+        docling_runner.require_cuda = lambda: "Tesla T4"
         core.docling_version = lambda: "2.156.0"
         docling_runner.build_converter = lambda options: seen["built"].append(
             [options["ocr"], options["images"], options["tables"], options["num_threads"]]) or "conv"
@@ -747,11 +781,29 @@ def test_the_container_verifies_warms_up_and_probes_on_the_balanced_converter(tm
     assert out["state"] == {"name": "ingestify-docling-state"}
 
 
+def test_a_container_without_cuda_refuses_to_start(tmp_path):
+    out = _run_shipped(tmp_path, """
+        from workers.engines.modal_apps import docling_app, docling_runner, docling_weights
+        docling_weights.verify = lambda: None
+        sys.modules["torch"] = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False))
+        built = []
+        docling_runner.build_converter = lambda options: built.append(1)
+        try:
+            docling_app.DoclingRunner().load()
+            print(json.dumps({"error": None}))
+        except docling_runner.DeviceUnavailable as e:
+            print(json.dumps({"error": str(e), "built": built}))
+    """)
+    assert out == {"error": "CUDA is not available in this container: refusing to convert on the CPU", "built": []}
+
+
 def test_a_container_with_another_docling_refuses_to_start(tmp_path):
     out = _run_shipped(tmp_path, """
         from workers.engines import docling_pipeline_core as core
         from workers.engines.modal_apps import docling_app, docling_weights
         docling_weights.verify = lambda: None
+        from workers.engines.modal_apps import docling_runner
+        docling_runner.require_cuda = lambda: "Tesla T4"
         core.docling_version = lambda: "2.87.0"
         try:
             docling_app.DoclingRunner().load()

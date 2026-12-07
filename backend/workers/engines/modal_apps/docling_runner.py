@@ -33,16 +33,47 @@ from workers.engines.modal_apps import docling_protocol as protocol
 CONVERTER_CACHE_SIZE = 3
 
 
+_ENGINE_WORDS = ("out of memory", "cuda", "cublas", "cudnn", "nccl", "device-side")
+
+
 class Cancelled(RuntimeError):
     """Stopped on purpose: the deadline passed or the worker asked to stop"""
 
 
+class DeviceUnavailable(RuntimeError):
+    """The container has no usable GPU: docling would silently convert on the CPU"""
+
+
 def is_engine_failure(exc: BaseException) -> bool:
-    """CUDA or memory trouble: the call fails (blames the engine) instead of the PDF"""
-    if isinstance(exc, MemoryError):
-        return True
-    text = f"{type(exc).__name__} {exc}".lower()
-    return any(word in text for word in ("out of memory", "cuda", "cublas", "cudnn", "nccl", "device-side"))
+    """
+    CUDA or memory trouble: the call fails (blames the engine) instead of the PDF.
+    docling wraps a pipeline failure in a ConversionError whose text carries the
+    page errors ("... Errors: CUDA out of memory"), and may chain the original
+    exception: the whole chain is read.
+    """
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, MemoryError):
+            return True
+        text = f"{type(exc).__name__} {exc}".lower()
+        if any(word in text for word in _ENGINE_WORDS):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def require_cuda(torch_module=None) -> str:
+    """
+    The local worker treats an unsatisfiable DEVICE=cuda as a hard error; docling
+    itself falls back to the CPU with a log line. The container refuses to start
+    instead, so a broken GPU never answers `ready` while converting on the CPU.
+    """
+    if torch_module is None:
+        import torch as torch_module
+    if not torch_module.cuda.is_available():
+        raise DeviceUnavailable("CUDA is not available in this container: refusing to convert on the CPU")
+    return torch_module.cuda.get_device_name(0)
 
 
 class ConverterCache:
@@ -71,10 +102,13 @@ class ConverterCache:
 
 def build_converter(options: Dict[str, Any], *, device: str = "cuda"):
     """The DocumentConverter for one request's flags, as docling_pipeline_core builds it"""
-    converter, _pdf_format, _backend, _accelerator = core.build_converter(
+    converter, _pdf_format, _backend, accelerator = core.build_converter(
         ocr=options["ocr"], tables=options["tables"], images=options["images"], device=device,
         num_threads=options["num_threads"], picture_images=options["picture_images"],
         images_scale=options["images_scale"], document_timeout=options["document_timeout"])
+    if accelerator == "default":
+        # docling could not take the device: it would pick its own (maybe the CPU)
+        raise DeviceUnavailable(f"docling did not accept device={device}")
     return converter
 
 

@@ -19,7 +19,8 @@ scaledown window, max containers) and the fingerprint.
     DoclingRunner.run            one PDF (a page) -> markdown + metadata + usage
     DoclingRunner.control_probe  one real conversion on the warm converter (warm pool check)
 
-@enter checks the baked models against their pins, builds the `balanced`
+@enter checks the baked models against their pins, refuses a container without
+CUDA (docling would fall back to the CPU silently), builds the `balanced`
 converter (docling_pipeline_core, the local worker's code) and converts a
 one-page PDF, so the first real page does not pay the model load. Never
 min_containers > 0 in the decorator (an idle GPU is billed), retries=0 (the
@@ -100,6 +101,7 @@ class DoclingRunner:
     def load(self):
         started = time.time()
         docling_weights.verify()  # the pinned commits and blobs, offline (no hashing)
+        self.device_name = docling_runner.require_cuda()  # never a silent CPU fallback
         self.docling_version = core.docling_version()
         if self.docling_version != protocol.DOCLING_VERSION:
             raise RuntimeError(f"docling {self.docling_version} is installed, pinned {protocol.DOCLING_VERSION}")

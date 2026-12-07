@@ -92,7 +92,10 @@ MODEL_CACHE_DIR = "/models/huggingface"
 # What the bake wrote: pinned models, file hashes, installed versions (meta() returns it)
 MANIFEST_PATH = "/models/docling-manifest.json"
 
-# The `balanced` preset (docling_pipeline_core.PRESET_FLAGS): what @enter builds and warms
+# The `balanced` preset (docling_pipeline_core.PRESET_FLAGS): what @enter builds and warms.
+# A converter is built per converter_key, which includes num_threads and document_timeout:
+# a caller that varies either per page (e.g. a timeout from the remaining budget) reloads
+# the models on every page. Send DEFAULT_NUM_THREADS and a fixed document_timeout.
 WARM_FLAGS = {"ocr": False, "tables": True, "images": True}
 DEFAULT_NUM_THREADS = 4  # DOCLING_NUM_THREADS of the local worker
 
