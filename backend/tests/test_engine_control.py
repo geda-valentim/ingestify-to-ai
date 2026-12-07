@@ -502,7 +502,10 @@ def test_admin_api_jwt_only_and_non_admin_denied(world):
         )
 
 
-def test_finished_operation_does_not_erase_uncertain_financial_exposure(world):
+def test_finished_operation_releases_reservation_without_inventing_cost(world):
+    # A known effect releases the reservation (it no longer counts in budget.reserved),
+    # but never confirms a cost: only provider evidence does. Uncertain exposure
+    # (needs_attention) keeps it: test_uncertain_effect_prevents_new_desired_revision.
     p = prepared(world)
     with world() as db:
         op = service.enqueue(db, p["plan_id"], p["plan_hash"], "key", "admin", True)
@@ -511,9 +514,20 @@ def test_finished_operation_does_not_erase_uncertain_financial_exposure(world):
         finished = service.finish(
             db, op["operation_id"], gen, "succeeded", {"replicas_alive": 2}, safe=True
         )
-        assert Decimal(finished["reserved_usd"]) == Decimal("0.1")
+        assert Decimal(finished["reserved_usd"]) == 0
         assert not finished["cost_confirmed"]
         assert db.get(ControlResource, p["resources"][0]).operation_id is None
+
+
+def test_uncertain_operation_keeps_its_reservation(world):
+    p = prepared(world)
+    with world() as db:
+        op = service.enqueue(db, p["plan_id"], p["plan_hash"], "key", "admin", True)
+        gen = service.claim(db, op["operation_id"], "one")
+        service.event(db, op["operation_id"], gen, "scaling", effect=True)
+        service.finish(db, op["operation_id"], gen, "needs_attention", safe=False)
+        period = budget.period_start(db.get(Engine, "e"), datetime.utcnow())
+        assert budget.reserved(db, "e", period) == Decimal("0.1")
 
 
 def test_runtime_contract_rejects_nested_extra_fields():
