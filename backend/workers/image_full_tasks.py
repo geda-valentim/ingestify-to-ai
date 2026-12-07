@@ -75,8 +75,13 @@ class Control:
 def run_full_image_task(self, job_id, usage_id=None):
     storage = get_minio_client()
     holder = str(uuid4())
-    claimed = claim(job_id, holder)
+    # The task's reservation (the backlog's, or place_now's) becomes the run's: the
+    # backlog never writes run.usage_id. Without one the run's stands (place_now wrote
+    # it); dispatch() clears it before sending a faces run down today's path
+    claimed = claim(job_id, holder, **({'usage_id': usage_id} if usage_id else {}))
     if not claimed:
+        if usage_id:
+            close_unrun_attempt(usage_id, holder)
         return
     fence, options, source, deadline, usage_id = claimed
     model = None
@@ -241,6 +246,7 @@ def run_full_image_task(self, job_id, usage_id=None):
             with SessionLocal() as db:
                 usage = db.get(EngineUsage, usage_id)
                 ours = usage and usage.status == 'running' and usage.holder == holder
+                backlog = bool(ours) and usage.subject_type == 'job'  # faces through its route (FC4)
                 job = db.get(Job, job_id)
                 run = db.get(Run, job_id)
                 persisted = bool(job and job.minio_result_path and run and run.status in TERMINAL)
@@ -259,10 +265,20 @@ def run_full_image_task(self, job_id, usage_id=None):
                 seconds = round(time.monotonic()-started, 3)
                 if persisted and status == 'completed':
                     ledger.settle_succeeded(usage_id, holder, measured_seconds=seconds)
+                elif persisted:
+                    # The run wrote its partial/failed/cancelled report: the item is done.
+                    # Requeueing it would reset the job and run nothing (FC4)
+                    ledger.settle_closed(usage_id, holder, error_code=(control.reason or status)[:32],
+                        error_detail='', outcome='cancelled' if status == 'cancelled' else 'failed',
+                        counts=status != 'cancelled', measured_seconds=seconds, output_persisted_at=ended_at)
                 else:
-                    ledger.settle_failed(usage_id, holder, error_code=(control.reason or status or 'OUTPUT_UNAVAILABLE')[:32],
+                    _, change = ledger.settle_failed(usage_id, holder, error_code=(control.reason or status or 'OUTPUT_UNAVAILABLE')[:32],
                         outcome='cancelled' if status == 'cancelled' else 'failed', counts=status != 'cancelled',
                         measured_seconds=seconds, output_persisted_at=ended_at)
+                    # The backlog retries the item, or gives it up and the run ends (abandon)
+                    ledger.apply_job_change(_redis(), change)
+                if backlog:
+                    _kick()
         if path:
             shutil.rmtree(path.parent, ignore_errors=True)
         # A deleted job has no selected objects; clean this holder's late writes.
@@ -289,6 +305,132 @@ def full_queue(faces_only):
     return settings.faces_queue if faces_only else settings.vision_queue
 
 
+def _redis():
+    try:
+        from shared.redis_client import get_redis_client
+        return get_redis_client()
+    except Exception:  # noqa: BLE001 - the mirror is best effort
+        return None
+
+
+def _kick():
+    """A routed slot freed (or an item came back): the dispatcher looks again now"""
+    from shared.engines import dispatch as engine_dispatch
+    engine_dispatch.kick(celery_app)
+
+
+def close_unrun_attempt(usage_id, holder):
+    """
+    The task got a reservation but not the run: someone else holds its lease, or it
+    already has its report. The reservation settles without running (the ledger sees
+    a run with its report as done or closed); for a live holder the backlog row is done
+    and the run's reconcile places it again if that holder dies.
+    """
+    from shared.engines import ledger
+    from workers.engines.local import worker_name
+    try:
+        outcome, _ = ledger.claim(usage_id, holder, worker=worker_name())
+        if outcome == ledger.CLAIMED:
+            ledger.settle_superseded(usage_id, holder)
+    except Exception:
+        logger.warning('Full image reservation left to the sweeper: usage=%s', usage_id)
+
+
+def close_backlog_item(job_id, reason):
+    """
+    The run ended outside the backlog (deadline, cancel): its row must not be placed
+    again. A placed but unclaimed reservation is released (back to waiting), and the
+    waiting row fails with the run's reason (the ledger leaves the run's job as the
+    report wrote it). A claimed attempt settles itself once fenced out.
+    """
+    from shared.engines import ledger
+    with SessionLocal() as db:
+        d = _open_item(db, job_id)
+        # assigned by the dispatcher, or bypassed (sent straight to a local worker while it was down)
+        usage_id = d.usage_id if d is not None and d.state in ('assigned', 'bypassed') else None
+    if usage_id:
+        ledger.release(usage_id, error_code=reason[:32])
+
+    def work(db):
+        d = _open_item(db, job_id)
+        if d is not None and d.state in ('probing', 'waiting'):
+            ledger.fail_dispatch(db, d, reason[:32], reason, datetime.utcnow(), from_states=('probing', 'waiting'))
+    ledger.run_txn(SessionLocal, work)
+
+
+def _open_item(db, job_id):
+    from shared.models import JobDispatch
+    return db.query(JobDispatch).filter(JobDispatch.subject_type == 'job', JobDispatch.subject_id == str(job_id)).first()
+
+
+def _submit_faces(job_id, user_id):
+    """A faces run into its route's backlog (or today's path when the route went away)"""
+    from shared.engines import dispatch as engine_dispatch, routing
+    from sqlalchemy.exc import IntegrityError
+
+    def remote_use():
+        from shared.iam.remote import can_use_remote
+        from shared.models import User
+        with SessionLocal() as db:
+            user = db.get(User, user_id)
+            return bool(user) and can_use_remote(user, db=db)
+
+    payload = engine_dispatch.faces_payload(job_id=job_id, today_queue=full_queue(True))
+    try:
+        engine_dispatch.submit(
+            feature='faces', job_id=job_id, user_id=user_id, payload=payload, celery=celery_app,
+            today=lambda: run_full_image_task.apply_async(kwargs={'job_id': job_id, 'usage_id': None},
+                                                          queue=full_queue(True)),
+            remote_use=remote_use, allow_remote='faces' in routing.REMOTE_ROUTABLE_FEATURES)
+    except IntegrityError:
+        pass  # another reconcile pass queued it first (one backlog row per job)
+
+
+def _reopen_faces(dispatch_id):
+    """The run's row is done but the run is not (its holder gave way, then died): back to the backlog"""
+    from shared.engines import ledger
+    from shared.models import JobDispatch
+
+    def work(db):
+        d = db.get(JobDispatch, dispatch_id)
+        if d is not None:
+            ledger.requeue(db, d, ('done',), datetime.utcnow(), job_failures=d.job_failures)
+    ledger.run_txn(SessionLocal, work)
+    _kick()
+
+
+def _dispatch_faces(db, job, run, job_id, now):
+    """
+    A faces run while its route is active (faces-remote FC4): the backlog places it on
+    the route's engines. The run's single backlog row (one per job) decides:
+    open -> the backlog has it; failed -> the backlog gave it up, the run ends;
+    done -> placed again (its holder gave way and died); none -> submitted.
+    Returns what to do once the run's row lock is released.
+    """
+    from shared.engines import ledger
+    from shared.models import User
+    user = db.get(User, job.user_id)
+    if not user or not user.is_active:
+        run.cancel_requested = True
+        db.commit()
+        return None
+    d = _open_item(db, job_id)
+    if d is not None and d.state in ledger.OPEN_DISPATCH:
+        db.rollback()
+        return None
+    user_id, state, dispatch_id, code = job.user_id, d.state if d else None, d.id if d else None, d.error_code if d else None
+    run.dispatch_after = now + timedelta(seconds=35)
+    run.dispatch_attempts += 1
+    db.commit()
+    if d is None:
+        return lambda: _submit_faces(job_id, user_id)
+    if state == 'failed':
+        from shared.image_analysis import abandon
+        reason = (code or 'dispatch_failed').lower()
+        return lambda: abandon(job_id, reason, storage=get_minio_client(), session_factory=SessionLocal)
+    return lambda: _reopen_faces(dispatch_id)
+
+
 def dispatch(job_id):
     with SessionLocal() as db:
         job, run = locked(db, job_id)
@@ -298,10 +440,21 @@ def dispatch(job_id):
         from shared.engines import dispatch as engine_dispatch, routing
         from shared.models import User
         # Standalone faces (image-faces-v1) never takes a vision engine slot: it runs on
-        # its own local queue (FACES_QUEUE), so it must neither hold a Florence slot nor
-        # be placed by a route that has remote steps (biometric data, LGPD).
+        # its own local queue (FACES_QUEUE), through the faces route's backlog when one is
+        # active (faces-remote FC4), never through place_now
         faces_only = facial.profile(run.options) == 'image-faces-v1'
-        route = None if faces_only else routing.get_route('vision')
+        route = routing.get_route('faces' if faces_only else 'vision')
+        if faces_only and route and route.active:
+            then = _dispatch_faces(db, job, run, job_id, now)  # committed: no row lock held
+            db.close()
+            if then is not None:
+                then()
+            return
+        if faces_only:
+            # Today's path carries no reservation: an earlier backlog attempt's must not
+            # travel with it (the task makes the run's usage_id its own)
+            run.usage_id = None
+            route = None
         if route and route.active:
             usage = db.get(EngineUsage, run.usage_id) if run.usage_id else None
             if usage and usage.status == 'running':
@@ -410,15 +563,9 @@ def reconcile():
                     dispatch(job_id)
                     continue
                 # Fence late writes before building the terminal result.
-                run.status = 'finalizing'
-                run.fence += 1
-                run.holder = str(uuid4())
-                run.lease_until = datetime.utcnow() + timedelta(seconds=30)
-                holder, fence = run.holder, run.fence
+                from shared.image_analysis import fence_out
                 reason = 'cancelled' if run.cancel_requested else 'deadline'
-                if not db.query(Step).filter(Step.job_id == job_id).first():
-                    from shared.image_analysis import add_steps
-                    add_steps(db, job_id, facial.initial_steps(run.options))
+                holder, fence = fence_out(db, job_id, run)
                 db.commit()
             payload = finish(job_id, holder, fence, storage, reason=reason, recovery=True)
             if payload:
@@ -427,6 +574,7 @@ def reconcile():
                 if usage_id:
                     from shared.engines import ledger
                     ledger.release(usage_id, error_code=reason)
+                close_backlog_item(job_id, reason)
         except Exception:
             logger.exception('Full vision reconciliation deferred: job=%s', job_id)
 

@@ -404,7 +404,7 @@ def test_accounting_settlement_requires_durable_success(memory, monkeypatch, int
     job_id = seed(memory)
     usage_id = usage_seed(memory, job_id)
     from shared.engines import ledger
-    for name in ('claim', 'heartbeat', 'settle_succeeded', 'settle_failed'):
+    for name in ('claim', 'heartbeat', 'settle_succeeded', 'settle_failed', 'settle_closed'):
         monkeypatch.setattr(ledger, name, functools.partial(getattr(ledger, name), session_factory=memory[0]))
     if interrupt:
         from workers.vision.factory import get_image_describer

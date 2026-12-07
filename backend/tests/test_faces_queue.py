@@ -1,8 +1,9 @@
 """Standalone faces on its own local queue (vision-remote F7).
 
 Faces (image-faces-v1) runs on worker-faces (FACES_QUEUE), never on the one
-Florence-2 slot of worker-vision, never on a vision engine slot and never on a
-remote engine: faces are biometric data (LGPD).
+Florence-2 slot of worker-vision and never on a vision engine slot. It is the faces
+engine feature (faces-remote FC3); with a faces route it goes through the backlog
+(FC4, tests/test_faces_backlog.py), on local engines only until its remote executor ships.
 """
 import time
 from pathlib import Path
@@ -32,7 +33,9 @@ def vision_route(monkeypatch):
     """An active vision route; place_now records every call and places locally."""
     from shared.engines import dispatch as engine_dispatch, routing
     placements = []
-    monkeypatch.setattr(routing, 'get_route', lambda feature, *args, **kwargs: SimpleNamespace(active=True))
+    # Only vision has a route here (faces through its own route: tests/test_faces_backlog.py)
+    monkeypatch.setattr(routing, 'get_route', lambda feature, *args, **kwargs:
+                        SimpleNamespace(active=True) if feature == 'vision' else None)
 
     def place_now(**kwargs):
         placements.append(kwargs)

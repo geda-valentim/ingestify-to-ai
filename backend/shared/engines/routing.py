@@ -50,7 +50,9 @@ REMOTE_CONTROL_THREADS = 2
 # /images/analyze inline in the API (dispatch.place_now). Every one takes remote
 # steps: worker-remote runs vision items on the ingestify-vision Modal app
 # (vision-remote F5) and document pages on ingestify-docling (docling-remote D4).
-ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision"})
+# Standalone faces (POST /images/faces) runs through the backlog too (faces-remote FC4),
+# on local engines only until its remote executor ships.
+ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision", "faces"})
 REMOTE_ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision"})
 # Vision overflows to remote engines only (vision-remote decision 5): a remote step
 # of a vision route saved without `when` gets this backlog threshold, so describe/OCR
