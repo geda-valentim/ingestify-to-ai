@@ -85,7 +85,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # first task broke every load in that process).
 # 1.18.0: minor (/images/describe and /images/ocr gain wait=false (202 + job_id to poll); vision
 # routes accept Modal steps that overflow at min_backlog; standalone faces on its own queue).
-API_VERSION = "1.18.0"
+# 1.18.1: patch (dispatcher ticks no longer scan Redis for seconds; routed local engines keep
+# their workers fed with a per-feature queue-ahead).
+API_VERSION = "1.18.1"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
