@@ -54,6 +54,8 @@ def pdf(pages) -> bytes:
         resources += b" >>"
         if page.get("text"):
             content += b"BT /F1 18 Tf 72 720 Td (%s) Tj ET\n" % page["text"].encode("latin-1")
+        if page.get("extra"):
+            content += page["extra"]
         stream = add(b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
         page_refs.append(add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %d %d] /Resources %s /Contents %d 0 R >>"
                              % (pages_ref, PAGE_W, PAGE_H, resources, stream)))
@@ -86,3 +88,36 @@ def course_pdf() -> bytes:
         image_only_page(seed=2),
         text_page("Pagina tres so com texto"),
     ])
+
+
+def _table_content(rows, x0: int = 72, y0: int = 640, col_w: int = 115, row_h: int = 24) -> bytes:
+    """A ruled grid with one line of text per cell, top-left at (x0, y0)."""
+    cols = len(rows[0])
+    out = b"0.5 w\n"
+    for r in range(len(rows) + 1):
+        y = y0 - r * row_h
+        out += b"%d %d m %d %d l S\n" % (x0, y, x0 + cols * col_w, y)
+    for c in range(cols + 1):
+        x = x0 + c * col_w
+        out += b"%d %d m %d %d l S\n" % (x, y0, x, y0 - len(rows) * row_h)
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            out += b"BT /F1 11 Tf %d %d Td (%s) Tj ET\n" % (
+                x0 + c * col_w + 6, y0 - (r + 1) * row_h + 8, cell.encode("latin-1"))
+    return out
+
+
+TABLE_ROWS = [
+    ("Produto", "Quantidade", "Preco", "Total"),
+    ("Caneta", "10", "2.50", "25.00"),
+    ("Caderno", "4", "12.00", "48.00"),
+    ("Mochila", "1", "89.90", "89.90"),
+    ("Regua", "3", "4.10", "12.30"),
+]
+
+
+def table_and_picture_pdf() -> bytes:
+    """One page: a heading, a 5x4 ruled table and a raster picture below it."""
+    page = text_page("Relatorio de compras", image=(200, 150, 4, 160, 140, 300, 225))
+    page["extra"] = _table_content(TABLE_ROWS)
+    return pdf([page])
