@@ -51,7 +51,7 @@ def api(world, monkeypatch):  # noqa: F811
 
 
 def save_route(world, *steps, **values):  # noqa: F811
-    """The route as the CLI saves it: parsed steps, full validation, audited"""
+    """The route as the admin API saves it: CLI-parsed steps, full validation (deploy fingerprint included), audited"""
     spec = routing.RouteSpec(steps=[routing.parse_step(text) for text in steps], **values)
     with world.Session() as db:
         route, warnings = routing.put_route(db, "vision", spec, version=None, actor_user_id=None, auth_method="cli",
@@ -63,10 +63,10 @@ def save_route(world, *steps, **values):  # noqa: F811
     return saved, warnings
 
 
-def describe(world, user=ROOT, wait=False):  # noqa: F811
+def describe(world, user=ROOT, wait=False, kind="describe"):  # noqa: F811
     db = world.Session()
     try:
-        return asyncio.run(image_routes._run_vision("describe", PNG, "cat.png", None, db.get(User, user), db,
+        return asyncio.run(image_routes._run_vision(kind, PNG, "cat.png", None, db.get(User, user), db,
                                                     wait=wait))
     finally:
         db.close()
@@ -179,25 +179,26 @@ def test_the_admin_api_applies_the_same_rules(world, api, monkeypatch):  # noqa:
 # --- end to end: local saturated -> overflow to Modal -> the result reaches the caller ------------
 
 
+@pytest.mark.parametrize("kind, answer", [("describe", "a cat on a mat"), ("ocr", "HELLO")])
 def test_describe_overflows_to_modal_only_at_the_threshold_and_wait_false_polls_the_result(world, api,  # noqa: F811
-                                                                                            monkeypatch):
+                                                                                            monkeypatch, kind, answer):
     save_route(world, "local", "modal_1")
     saturate_local(world)
 
-    queued = [describe(world) for _ in range(THRESHOLD - 1)]
+    queued = [describe(world, kind=kind) for _ in range(THRESHOLD - 1)]
     assert all(r["status"] == "queued" for r in queued) and api == []
     first = item_of(world, queued[0]["job_id"])
     assert first.remote_allowed is True and first.state == "waiting"
     assert tick(world).placed == [] and on_modal(world) == 0  # threshold - 1 waiting: the local worker's turn
 
-    queued.append(describe(world))  # the threshold: the oldest waiting item overflows
+    queued.append(describe(world, kind=kind))  # the threshold: the oldest waiting item overflows
     assert tick(world).placed == [(first.id, "modal_1", 2)]
     assert on_modal(world) == 1 and world.count(JobDispatch, feature="vision", state="waiting") == THRESHOLD - 1
     usage_id = item_of(world, first.job_id).usage_id
 
     assert run_remote(world, usage_id) == "succeeded"
     [request] = world.fake.account(TOKEN_ID).spawned
-    assert [(i["id"], i["operation"], i["data"]) for i in request["images"]] == [(first.job_id, "describe", PNG)]
+    assert [(i["id"], i["operation"], i["data"]) for i in request["images"]] == [(first.job_id, kind, PNG)]
     assert item_of(world, first.job_id).state == "done" and world.job(first.job_id).status == JobStatus.COMPLETED
 
     # wait=false: the 202 gave the job; its result is read like any other job's (Redis, no Elasticsearch copy)
@@ -207,8 +208,8 @@ def test_describe_overflows_to_modal_only_at_the_threshold_and_wait_false_polls_
         response = asyncio.run(routes.get_job_result(
             first.job_id, format_="json", current_user=db.get(User, ROOT), owned_job=db.get(Job, first.job_id), db=db))
     result = response.model_dump()["result"]
-    assert response.status.value == "completed" and result["markdown"] == "a cat on a mat"
-    assert result["image"]["description"] == "a cat on a mat" and result["image"]["model"]["device"] == "modal:T4"
+    assert response.status.value == "completed" and answer in result["markdown"]
+    assert result["image"]["operation"] == kind and result["image"]["model"]["device"] == "modal:T4"
 
 
 def test_a_waiting_describe_gets_its_result_from_modal(world, api, monkeypatch):  # noqa: F811

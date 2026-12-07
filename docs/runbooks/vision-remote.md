@@ -37,7 +37,8 @@ Nada disto está ligado em produção. Sem rota de `vision`, as requisições se
 | Situação | Resposta |
 |---|---|
 | Conta Modal sem binding de `vision` | 422 (`has no capacity for vision`) |
-| Conta sem o app `ingestify-vision` implantado ou com deploy desatualizado | 409 (`vision is not_deployed` / `needs_redeploy`) |
+| Conta sem o app `ingestify-vision` implantado | 409 (`vision is not_deployed`) |
+| Conta com deploy desatualizado | 409 pela API. A CLI (`routes set`) não confere o fingerprint e salva a rota, mas o despachante não coloca nada na conta (`not_deployed`). Confira `list` antes. |
 | Rota de visão com passo remoto e sem passo local | 422 (`/images/analyze` só roda local) |
 | Passo que mistura `local` com conta Modal | 422 (o limiar seguraria também o motor local) |
 | `remote_allowed_for=admins` sem passo local | 422 |
@@ -92,22 +93,26 @@ usa só a função `meta()` em CPU. Uma conta que falha não interrompe as próx
 ```bash
 $R modal-deploy --all --feature vision
 $R test --all
-$E list        # cada conta: vision = deployed
+$E list        # confira o estado do deploy de vision em cada conta
 ```
 
 Para uma conta só: `$R modal-deploy --engine modal_2 --feature vision`.
 
-## 3. Capacidade local
+## 3. Capacidade local (opcional, decisão do dono)
 
 Em produção, o binding local de `vision` está com `workers: 1`. Com backlog, cada item precisa de um
-placement do despachante. Declarar 2 mantém um item rodando e outro já publicado na fila (a VRAM é
-validada no comando):
+placement do despachante. Declarar 2 deixa um item rodando e outro já publicado na fila. A VRAM é
+validada no comando:
 
 ```bash
 $E set-capacity local vision --workers 2 --gpu-ref gpu0
 ```
 
-Isso só declara a capacidade. **Não** escale o `worker-vision`: ele continua com 1 réplica.
+O comando muda só a capacidade declarada. O `worker-vision` continua com 1 réplica. Com 1 réplica
+viva e 2 declaradas, o despachante registra um aviso
+(`vision: 1 local workers alive of 2 configured`) a cada tick, depois de 5 min. A saúde do motor
+não muda. Esta revisão não verificou se o controle de engines age sobre esse valor. Se ficar em
+dúvida, mantenha 1. O transbordo funciona igual, com um item a menos em voo localmente.
 
 ## 4. Ligar a rota
 
