@@ -252,8 +252,10 @@ class Settings(BaseSettings):
     vision_queue: str = "ingestify-vision"
     # Standalone face analysis (POST /images/faces, profile image-faces-v1) runs on
     # its own CPU worker so it never waits behind a Florence-2 inference on the one
-    # vision slot. Always local: faces are biometric data (LGPD) and never routed to a
-    # remote engine. Setting it to the vision queue is the rollback.
+    # vision slot. Without a faces route it is always local; a faces route may overflow
+    # admins' runs to the ingestify-faces Modal app (faces-remote; biometric data leaving
+    # the host is accepted LGPD debt, docs/runbooks/faces-remote.md). Setting it to the
+    # vision queue is the rollback.
     faces_queue: str = "ingestify-faces"
 
     # Storage Settings

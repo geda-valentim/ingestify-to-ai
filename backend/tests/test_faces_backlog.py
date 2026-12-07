@@ -123,18 +123,13 @@ def reconcile_dispatch(w, job_id):
 # --- the gate ---------------------------------------------------------------------------------
 
 
-def test_faces_routes_on_local_engines_only_until_its_remote_executor_ships(world):
-    assert 'faces' in routing.ROUTABLE_FEATURES and 'faces' not in routing.REMOTE_ROUTABLE_FEATURES
+def test_faces_routes_on_local_and_remote_engines(world):
+    """FC6 opened remote steps for faces (tests/test_faces_overflow.py has their rules)"""
+    assert 'faces' in routing.ROUTABLE_FEATURES and 'faces' in routing.REMOTE_ROUTABLE_FEATURES
     assert dispatch.local_task('faces', dispatch.faces_payload(job_id='j', today_queue='q')) == TASK
     with world.Session() as db:
         steps, _ = routing.validate(db, 'faces', routing.RouteSpec(steps=[routing.parse_step('local')]))
         assert steps[0]['engine_ids'] == ['eng-local']
-        db.add(Engine(id='eng-m', slug='modal_1', display_name='m', adapter_type='modal', status='active',
-                      config={'features': {'faces': {'workers': 1}}}, deployments={}, credentials_masked={}))
-        db.commit()
-        with pytest.raises(routing.RouteError, match='faces runs on local engines only'):
-            routing.validate(db, 'faces', routing.RouteSpec(steps=[routing.parse_step('local'),
-                                                                   routing.parse_step('modal_1')]))
 
 
 def test_without_a_faces_route_the_run_goes_straight_to_the_faces_queue(world):
@@ -168,11 +163,14 @@ def test_a_faces_run_is_queued_placed_on_the_faces_lane_and_completes(world):
     assert world.count(JobDispatch) == 1 and world.count(EngineUsage) == 1
 
 
-def test_an_admin_faces_item_never_reaches_a_remote_engine_yet(world):
+def test_only_an_admins_faces_item_may_reach_a_remote_engine(world):
+    """remote_allowed_for=admins (the default): an admin's run may overflow, anyone else's never"""
     set_faces_route(world)
-    job_id = facial_seed((world.Session, world.storage, SimpleNamespace(id=ROOT)))
-    world.tasks.dispatch(job_id)
-    assert row(world, job_id).remote_allowed is False
+    admin = facial_seed((world.Session, world.storage, SimpleNamespace(id=ROOT)))
+    other = new_run(world)
+    world.tasks.dispatch(admin)
+    world.tasks.dispatch(other)
+    assert row(world, admin).remote_allowed is True and row(world, other).remote_allowed is False
 
 
 def test_a_second_reconcile_pass_never_queues_the_run_twice(world):

@@ -3,7 +3,8 @@
 Faces (image-faces-v1) runs on worker-faces (FACES_QUEUE), never on the one
 Florence-2 slot of worker-vision and never on a vision engine slot. It is the faces
 engine feature (faces-remote FC3); with a faces route it goes through the backlog
-(FC4, tests/test_faces_backlog.py), on local engines only until its remote executor ships.
+(FC4, tests/test_faces_backlog.py), and a faces route may overflow it to the ingestify-faces
+Modal app (FC5-FC6, tests/test_remote_faces.py, tests/test_faces_overflow.py).
 """
 import time
 from pathlib import Path

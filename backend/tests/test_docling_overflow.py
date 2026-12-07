@@ -88,7 +88,8 @@ def test_a_remote_page_step_without_conditions_overflows_at_the_default_threshol
     steps, _ = save_route(world, "local", "modal_1 min_wait=120")  # min_wait is accepted as given
     assert steps[1]["when"] == {"min_wait_seconds": 120}
     # Vision keeps its own default
-    assert routing.OVERFLOW_MIN_BACKLOG == {"vision": routing.VISION_OVERFLOW_MIN_BACKLOG, FEATURE: THRESHOLD}
+    assert routing.OVERFLOW_MIN_BACKLOG == {"vision": routing.VISION_OVERFLOW_MIN_BACKLOG, FEATURE: THRESHOLD,
+                                            "faces": routing.FACES_OVERFLOW_MIN_BACKLOG}  # faces-remote FC6
     assert routing.VISION_OVERFLOW_MIN_BACKLOG == 15
 
 

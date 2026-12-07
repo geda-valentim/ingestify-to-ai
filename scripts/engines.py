@@ -465,7 +465,7 @@ def main(argv=None) -> int:
 
     cap = sub.add_parser("set-capacity", help="set how a feature runs on an engine")
     cap.add_argument("engine", help="slug, e.g. local or modal_1")
-    cap.add_argument("feature", help="transcription | document_conversion | vision")
+    cap.add_argument("feature", help="transcription | document_conversion | vision | faces")
     cap.add_argument("--workers", type=int, help="Modal containers, or local replicas (declared)")
     cap.add_argument("--executions-per-worker", type=int, default=1)
     cap.add_argument("--gpu-type", help="remote: e.g. L4, T4, A10G")
