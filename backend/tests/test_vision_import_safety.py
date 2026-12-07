@@ -23,6 +23,7 @@ VISION_MODULES = [
     "workers.vision.errors",
     "workers.vision.factory",
     "workers.vision.florence2_describer",
+    "workers.engines.florence_core",
     "workers.vision.stub_describer",
     "workers.vision.image_input",
     "workers.vision.download",

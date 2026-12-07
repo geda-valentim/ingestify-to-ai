@@ -17,14 +17,21 @@ conversion: safetensors and configs, no ``.py`` files, no ``custom_code`` tag.
 It loads through the transformers-native ``Florence2ForConditionalGeneration``
 (4.56+), which is precisely what makes ``trust_remote_code`` unnecessary. The
 open-source default therefore executes no code downloaded from the Hub.
+
+The load, image guard, generation pass and output parsing live in
+``workers.engines.florence_core``, which the remote vision app runs too; this
+class adds the settings, the typed VisionError mapping and the image-full
+stop/metadata hooks around it.
 """
 
 import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
+from workers.engines import florence_core
+from workers.engines.florence_core import CAPTION_TASKS, OCR_TASK  # noqa: F401 (re-exported)
 from workers.vision.base_describer import ImageDescriber
 from workers.vision.errors import (
     VisionDependenciesMissingError,
@@ -40,37 +47,24 @@ from workers.vision.errors import (
 
 logger = logging.getLogger(__name__)
 
-# The only caption prompts a caller may select. The request schema is a Literal
-# over exactly these, and this set is the second line of defence: `task` reaches
-# the worker as a plain string over the broker, and an arbitrary caller-supplied
-# prompt must never reach the model.
-CAPTION_TASKS = ("<CAPTION>", "<DETAILED_CAPTION>", "<MORE_DETAILED_CAPTION>")
+_TORCH_DTYPES = florence_core.TORCH_DTYPES
 
-# Fixed, not a caller choice: region-annotated OCR is the whole point of /images/ocr.
-OCR_TASK = "<OCR_WITH_REGION>"
+# The heavy modules, imported once and passed around explicitly (see
+# florence_core.Backend). Tests replace ``_import_backend()`` with fakes.
+_Florence2Backend = florence_core.Backend
 
-_TORCH_DTYPES = ("float32", "float16", "bfloat16")
+# florence_core's failures, re-raised as the VisionError the API maps.
+_CORE_ERRORS = {
+    florence_core.UnsupportedTask: VisionUnsupportedTaskError,
+    florence_core.ImageTooLarge: VisionImageTooLargeError,
+    florence_core.InvalidImage: VisionInvalidImageError,
+    florence_core.InferenceFailed: VisionInferenceError,
+}
 
-# Florence-2 emits this in front of decoded labels; it is an artefact of
-# decoding with skip_special_tokens=False, which post_process_generation needs.
-_EOS = "</s>"
 
-
-class _Florence2Backend:
-    """The heavy modules, imported once and passed around explicitly.
-
-    Holding them on an object rather than importing at module scope is what
-    makes the describer injectable: tests replace ``_import_backend()`` with
-    one returning fakes, and never import torch at all.
-    """
-
-    __slots__ = ("torch", "image_module", "auto_processor", "model_cls")
-
-    def __init__(self, torch, image_module, auto_processor, model_cls):
-        self.torch = torch
-        self.image_module = image_module
-        self.auto_processor = auto_processor
-        self.model_cls = model_cls
+def _vision_error(exc: "florence_core.FlorenceError") -> VisionError:
+    """The VisionError with the same meaning and message as a florence_core failure."""
+    return _CORE_ERRORS.get(type(exc), VisionInferenceError)(str(exc))
 
 
 class Florence2Describer(ImageDescriber):
@@ -137,9 +131,7 @@ class Florence2Describer(ImageDescriber):
         instance yields a fully exercised describer with no torch installed.
         """
         try:
-            import torch
-            from PIL import Image
-            from transformers import AutoProcessor, Florence2ForConditionalGeneration
+            return florence_core.import_backend()
         except ImportError as exc:
             # Importing Florence2ForConditionalGeneration by name doubles as the
             # transformers version check: it is native from 4.56 onward, so on an
@@ -152,13 +144,6 @@ class Florence2Describer(ImageDescriber):
                     "backend/requirements-vision-cuda.txt (NVIDIA GPU)."
                 ) from exc
             raise VisionDependenciesMissingError.default(exc) from exc
-
-        return _Florence2Backend(
-            torch=torch,
-            image_module=Image,
-            auto_processor=AutoProcessor,
-            model_cls=Florence2ForConditionalGeneration,
-        )
 
     def _resolve_dtype_name(self) -> str:
         """Turn the configured dtype into a concrete name.
@@ -190,7 +175,6 @@ class Florence2Describer(ImageDescriber):
 
             backend = self._backend or self._import_backend()
             dtype_name = self._resolve_dtype_name()
-            torch_dtype = getattr(backend.torch, dtype_name)
 
             if self.trust_remote_code:
                 logger.warning(
@@ -200,22 +184,18 @@ class Florence2Describer(ImageDescriber):
                     self.revision,
                 )
 
-            # revision= goes to BOTH calls. The processor is a separate download,
-            # and an unpinned processor is an unpinned artefact.
-            common = {
-                "revision": self.revision,
-                "cache_dir": self.cache_dir,
-                "trust_remote_code": self.trust_remote_code,
-                "local_files_only": not self.allow_download,
-            }
-
             started = time.perf_counter()
             try:
-                processor = backend.auto_processor.from_pretrained(self.model_id, **common)
-                model = backend.model_cls.from_pretrained(
-                    self.model_id, dtype=torch_dtype, **common
+                processor, model, torch_dtype = florence_core.load_model(
+                    backend,
+                    self.model_id,
+                    self.revision,
+                    device=self.device,
+                    dtype_name=dtype_name,
+                    cache_dir=self.cache_dir,
+                    trust_remote_code=self.trust_remote_code,
+                    local_files_only=not self.allow_download,
                 )
-                model = model.to(self.device).eval()
             except Exception as exc:
                 raise self._map_load_failure(exc) from exc
 
@@ -281,69 +261,19 @@ class Florence2Describer(ImageDescriber):
     ) -> Dict[str, Any]:
         options = options or {}
         task = options.get("task") or self._default_caption_task()
-        if task not in CAPTION_TASKS:
-            raise VisionUnsupportedTaskError(
-                f"Unsupported caption task '{task}'. "
-                f"Accepted values: {', '.join(CAPTION_TASKS)}."
-            )
+        try:
+            florence_core.check_caption_task(task)
+        except florence_core.FlorenceError as exc:
+            raise _vision_error(exc) from exc
 
         parsed, width, height, duration_ms = self._generate(image_path, task)
-
-        raw = parsed.get(task) if isinstance(parsed, dict) else parsed
-        if raw is None:
-            description = ""
-        elif isinstance(raw, str):
-            description = raw
-        else:
-            # Defensive: post_process_generation's return shape is exactly the
-            # sort of detail that shifts across a transformers major version.
-            description = str(raw)
-
-        return {
-            "description": _clean_text(description),
-            "task": task,
-            "width": width,
-            "height": height,
-            "duration_ms": duration_ms,
-        }
+        return florence_core.caption_result(parsed, task, width, height, duration_ms)
 
     def ocr(
         self, image_path: Path, options: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         parsed, width, height, duration_ms = self._generate(image_path, OCR_TASK)
-
-        region = parsed.get(OCR_TASK) if isinstance(parsed, dict) else None
-        region = region if isinstance(region, dict) else {}
-        quad_boxes = region.get("quad_boxes") or []
-        labels = region.get("labels") or []
-
-        # zip() drops an unpaired tail on either side. That is deliberate: a
-        # shape change upstream should cost us a line, not the whole request.
-        if len(labels) != len(quad_boxes):
-            logger.warning(
-                "vision ocr: %d labels but %d quad_boxes - dropping the unpaired tail",
-                len(labels),
-                len(quad_boxes),
-            )
-
-        lines: List[Dict[str, Any]] = []
-        for label, quad in zip(labels, quad_boxes):
-            lines.append(
-                {
-                    "text": _clean_text(label),
-                    **_coordinates(quad),
-                }
-            )
-
-        return {
-            # Emission order, not reading order: re-sorting would be an
-            # invented behaviour, not a faithful report of what the model said.
-            "text": "\n".join(line["text"] for line in lines),
-            "lines": lines,
-            "width": width,
-            "height": height,
-            "duration_ms": duration_ms,
-        }
+        return florence_core.ocr_result(parsed, width, height, duration_ms)
 
     def prepare_full(self, image_path, check, bitmap=None):
         self.load()
@@ -397,22 +327,7 @@ class Florence2Describer(ImageDescriber):
 
         started = time.perf_counter()
         try:
-            inputs = self._processor(
-                text=task_prompt, images=image, return_tensors="pt"
-            ).to(self.device, self._torch_dtype)
-
-            # inference_mode() is mandatory, not an optimisation: without it every
-            # request retains an autograd graph and the resident footprint grows.
-            generation_args = {"max_new_tokens": self.max_new_tokens, "num_beams": self.num_beams,
-                               "do_sample": False, **(generation or {})}
-            if not generation_args["do_sample"]:
-                for name in ("temperature", "top_p", "top_k"):
-                    generation_args.pop(name, None)
-            # Sampling parameters and beam-only controls are passed only when
-            # they apply, avoiding Transformers silently ignoring the request.
-            if generation_args["num_beams"] == 1:
-                for name in ("length_penalty", "early_stopping"):
-                    generation_args.pop(name, None)
+            stopping_criteria = None
             if self._full_context:
                 from transformers import StoppingCriteria, StoppingCriteriaList
                 context = self._full_context
@@ -424,13 +339,13 @@ class Florence2Describer(ImageDescriber):
                         if stopped:
                             context['stop_reason'] = getattr(getattr(check, '__self__', None), 'reason', None) or 'interrupted'
                         return stopped
-                generation_args['stopping_criteria'] = StoppingCriteriaList([FullStop()])
-            with backend.torch.inference_mode():
-                generated_ids = self._model.generate(
-                    **inputs,
-                    **generation_args,
-                )
-
+                stopping_criteria = StoppingCriteriaList([FullStop()])
+            parsed, generated_ids = florence_core.run_generation(
+                backend, self._processor, self._model, image, width, height, task_prompt,
+                device=self.device, torch_dtype=self._torch_dtype,
+                max_new_tokens=self.max_new_tokens, num_beams=self.num_beams,
+                task=task, generation=generation, stopping_criteria=stopping_criteria,
+            )
             if self._full_context:
                 ids = generated_ids[0].tolist()
                 config = self._model.generation_config
@@ -440,89 +355,17 @@ class Florence2Describer(ImageDescriber):
                 stopped = any(token in eos for token in tokens)
                 self._generation_metadata = {'generated_tokens': len(tokens), 'eos': stopped,
                     'finish_reason': self._full_context.get('stop_reason') or ('stop' if stopped else 'length')}
-            generated_text = self._processor.batch_decode(
-                generated_ids, skip_special_tokens=False
-            )[0]
-
-            # image_size is what makes the returned coordinates absolute pixels
-            # in the ORIGINAL image rather than in Florence-2's 1000x1000 grid.
-            parsed = self._processor.post_process_generation(
-                generated_text, task=task or task_prompt, image_size=(width, height)
-            )
         except VisionError as exc:
             raise exc
         except Exception as exc:
-            raise VisionInferenceError(
-                f"Florence-2 inference failed for task {task_prompt} on a "
-                f"{width}x{height} image: {type(exc).__name__}: {exc}"
-            ) from exc
+            raise _vision_error(florence_core.inference_failure(task_prompt, width, height, exc)) from exc
 
         duration_ms = int((time.perf_counter() - started) * 1000)
         return parsed, width, height, duration_ms
 
     def _open_image(self, path: Path, backend: _Florence2Backend):
         """Open and validate the image, guarding against decompression bombs."""
-        if not path.exists():
-            raise VisionInferenceError(
-                f"Image file not found at {path}. The API writes the image under "
-                "temp_storage_path and the worker reads it back, so this usually "
-                "means ./tmp:/tmp/ingestify is not mounted in both containers."
-            )
-
-        image_module = backend.image_module
-        # A byte-size limit does not protect this process: a 10MB PNG can expand
-        # to tens of gigabytes of pixels. Both PIL's own guard and an explicit
-        # re-check are used, because the two catch it at different moments.
-        image_module.MAX_IMAGE_PIXELS = self.max_image_pixels
-
         try:
-            with image_module.open(path) as opened:
-                width, height = opened.size
-                if width * height > self.max_image_pixels:
-                    raise VisionImageTooLargeError(
-                        f"Image is {width}x{height} = {width * height} pixels, over the "
-                        f"{self.max_image_pixels} limit (VISION_MAX_IMAGE_PIXELS)."
-                    )
-                image = opened.convert("RGB")
-        except VisionError as exc:
-            raise exc
-        except Exception as exc:
-            if "DecompressionBomb" in type(exc).__name__:
-                raise VisionImageTooLargeError(
-                    f"Image exceeds the {self.max_image_pixels} pixel limit "
-                    "(VISION_MAX_IMAGE_PIXELS)."
-                ) from exc
-            raise VisionInvalidImageError(
-                f"Could not decode the image at {path}: {type(exc).__name__}: {exc}"
-            ) from exc
-
-        return image, width, height
-
-
-def _clean_text(value: Any) -> str:
-    """Strip Florence-2's decoded end-of-sequence marker and surrounding space."""
-    text = value if isinstance(value, str) else ("" if value is None else str(value))
-    return text.strip().removeprefix(_EOS).strip()
-
-
-def _coordinates(quad: Any) -> Dict[str, List[float]]:
-    """Turn one quad box into its rounded quad plus a derived axis-aligned bbox.
-
-    Coordinates stay floats. Tightening the type here would only convert a data
-    surprise into a 500 at the serialization boundary.
-    """
-    try:
-        coords = [round(float(value), 2) for value in quad]
-    except (TypeError, ValueError):
-        logger.warning("vision ocr: unreadable quad_box %r - reporting the text only", quad)
-        return {"quad_box": [], "bbox": []}
-
-    xs = coords[0::2]
-    ys = coords[1::2]
-    if not xs or not ys:
-        return {"quad_box": coords, "bbox": []}
-
-    return {
-        "quad_box": coords,
-        "bbox": [min(xs), min(ys), max(xs), max(ys)],
-    }
+            return florence_core.open_image(path, backend.image_module, self.max_image_pixels)
+        except florence_core.FlorenceError as exc:
+            raise _vision_error(exc) from exc
