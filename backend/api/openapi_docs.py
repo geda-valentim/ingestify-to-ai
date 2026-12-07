@@ -92,7 +92,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # 1.20.0: minor (standalone faces becomes remote-routable: overflow to the CPU-only Modal app
 # ingestify-faces; routing admin accepts the faces feature; engine-control test checks the
 # requested feature's app).
-API_VERSION = "1.20.0"
+# 1.20.1: patch (every engine process receives FACE_ANALYSIS_ENABLED, so a faces Modal deploy
+# no longer fails with MODEL_METADATA_CHANGED).
+API_VERSION = "1.20.1"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
