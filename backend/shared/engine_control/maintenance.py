@@ -14,7 +14,7 @@ only written from provider evidence. The provider's report (`provider_reported_u
 bounds the period's spend through `budget.spent`.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from shared.engine_control.models import ControlResource, EngineOperation
 
@@ -23,26 +23,23 @@ FINISHED = ("succeeded", "failed", "cancelled")
 WATCHDOG = "watchdog"
 
 
-# An executor whose lease expired this long ago is past any SDK call it had in flight.
-LEASE_GRACE = timedelta(minutes=2)
-
-
-def executor_settled(op, now=None) -> bool:
+def executor_settled(op) -> bool:
     """No executor of `op` can still change the provider after this moment.
 
-    True when the operation finished, or when its executor is neutralized: it recorded
-    `executor_exited`, or its lease expired long enough ago. A `needs_attention` operation
-    is uncertain about its OWN effect, but once settled nothing applies a new one (a
-    recovery only observes), so a provider call made now is the last word on the pool.
+    True when the operation finished (only its own executor writes a terminal state, after
+    its last provider call), or when its executor recorded `executor_exited`. An expired
+    lease is NOT enough: losing the heartbeat neither stops the executor nor an SDK call it
+    already made (`runner.Context._renew` only sets `lost`), so a delayed request could
+    still re-apply the paid minimum. `request_recovery` uses the same rule
+    (`EXECUTOR_NOT_NEUTRALIZED`). A `needs_attention` operation is uncertain about its OWN
+    effect, but once its executor exited nothing applies a new one (a recovery only
+    observes), so a provider call made now is the last word on the pool.
     """
     if op.state in FINISHED:
         return True
     if op.state == "queued":
         return False
-    if (op.handles or {}).get("executor_exited"):
-        return True
-    now = now or datetime.utcnow()
-    return bool(op.lease_until and op.lease_until + LEASE_GRACE <= now)
+    return bool((op.handles or {}).get("executor_exited"))
 
 
 def is_warm(maintenance) -> bool:

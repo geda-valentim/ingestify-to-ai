@@ -361,18 +361,85 @@ def test_a_budget_stop_raced_by_its_executor_is_resent_once_the_executor_exits(w
     assert len(world.fake.autoscaler) == calls
 
 
+def test_a_budget_stop_is_not_final_while_a_lease_lost_executor_may_still_land(world):
+    """The executor loses its lease while its paid update_autoscaler is delayed (lease
+    expired long ago, swept to needs_attention, executor still alive). A lost lease does
+    not cancel a request already sent: the watchdog's stop must stay open, and be re-sent
+    once the executor really exits, even after the delayed request re-applies the minimum."""
+    with world.Session() as db:
+        e = db.get(Engine, "m1")
+        e.provider_reported_usd = 60  # over the limit, set before the run starts
+        e.provider_reported_period = budget.period_start(e, datetime.utcnow())
+        db.commit()
+    real = world.fake.update_autoscaler
+    seen = {}
+
+    def delayed_paid_request(**kwargs):
+        if kwargs["min_containers"] and not seen:
+            with world.Session() as db:
+                op = db.query(EngineOperation).one()
+                seen["op_id"] = op.id
+                # The heartbeat stopped minutes ago; a sweep marks the executor lost.
+                op.lease_until = datetime.utcnow() - timedelta(minutes=10)
+                db.commit()
+                assert service.claim(db, op.id, "other-worker") is None
+            with world.Session() as db:
+                op = db.get(EngineOperation, seen["op_id"])
+                assert op.state == "needs_attention" and not op.handles["executor_exited"]
+            watchdog.round_(world.Session)  # the budget stop, while the request is in flight
+            assert world.fake.autoscaler[-1]["max_containers"] == 0
+            with world.Session() as db:
+                op = db.get(EngineOperation, seen["op_id"])
+                m = op.handles["maintenance"]
+                seen["after_stop"] = (
+                    m["cleanup_required"],
+                    db.get(ControlResource, KEY).maintenance_operation_id,
+                )
+            calls = len(world.fake.autoscaler)
+            watchdog.round_(world.Session)  # still unsettled: nothing new to send yet
+            seen["resent_early"] = len(world.fake.autoscaler) != calls
+        return real(**kwargs)  # the delayed request lands after the stop
+
+    world.fake.update_autoscaler = delayed_paid_request
+    op_id = execute(world, "warmup", profile(warm_until=deadline(timedelta(hours=1))))
+    assert op_id == seen["op_id"]
+    assert seen["after_stop"] == (True, op_id), "a lost lease made the first stop final"
+    assert not seen["resent_early"]
+    assert world.fake.alive == 1, "the delayed request re-applied the paid minimum"
+    with world.Session() as db:
+        op = db.get(EngineOperation, op_id)
+        assert op.state == "needs_attention" and op.handles["executor_exited"]
+        assert op.handles["maintenance"]["cleanup_required"]
+        assert db.get(ControlResource, KEY).maintenance_operation_id == op_id
+    watchdog.round_(world.Session)  # the executor exited: the stop is re-sent and final
+    assert world.fake.autoscaler[-1] == dict(
+        min_containers=0, max_containers=0, buffer_containers=0, scaledown_window=2
+    )
+    assert world.fake.alive == 0
+    with world.Session() as db:
+        op = db.get(EngineOperation, op_id)
+        assert not op.handles["maintenance"]["cleanup_required"]
+        assert db.get(ControlResource, KEY).maintenance_operation_id is None
+        assert op.reserved_usd == Decimal("0.5")
+    calls = len(world.fake.autoscaler)
+    watchdog.round_(world.Session)
+    assert len(world.fake.autoscaler) == calls
+
+
 def test_an_executor_is_settled_only_when_it_can_no_longer_act():
     from shared.engine_control import maintenance
 
     now = datetime.utcnow()
     op = SimpleNamespace(state="needs_attention", handles={}, lease_until=now)
-    assert not maintenance.executor_settled(op, now)
+    assert not maintenance.executor_settled(op)
     op.handles = {"executor_exited": True}
-    assert maintenance.executor_settled(op, now)
-    op.handles, op.lease_until = {}, now - timedelta(minutes=3)
-    assert maintenance.executor_settled(op, now)
-    assert not maintenance.executor_settled(SimpleNamespace(state="queued", handles={}, lease_until=None), now)
-    assert maintenance.executor_settled(SimpleNamespace(state="succeeded", handles={}, lease_until=None), now)
+    assert maintenance.executor_settled(op)
+    # A lease that expired long ago is not neutralization: an SDK call may still land.
+    for state in ("running", "reconciling", "needs_attention"):
+        lost = SimpleNamespace(state=state, handles={}, lease_until=now - timedelta(hours=1))
+        assert not maintenance.executor_settled(lost)
+    assert not maintenance.executor_settled(SimpleNamespace(state="queued", handles={}, lease_until=None))
+    assert maintenance.executor_settled(SimpleNamespace(state="succeeded", handles={}, lease_until=None))
 
 
 def test_a_profile_minimum_without_deadline_is_not_expired_by_time(world):

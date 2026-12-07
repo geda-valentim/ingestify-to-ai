@@ -92,8 +92,9 @@ def round_(session_factory=SessionLocal, now=None):
                 continue
             if m.get("stopped_at") and not maintenance.executor_settled(op):
                 # Stopped while an executor could still act. Re-checked (stop or restore
-                # re-sent and confirmed) once it settles: finished, or needs_attention
-                # with the executor exited or its lease long gone.
+                # re-sent and confirmed) once it settles: finished, or its executor
+                # recorded `executor_exited`. An expired lease does not count: a request
+                # the executor already sent may still land after our stop.
                 continue
             engine = db.get(Engine, op.engine_id)
             busy = any(

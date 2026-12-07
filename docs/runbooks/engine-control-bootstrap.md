@@ -222,8 +222,12 @@ reaplicar o mínimo pago depois dela. Nesse caso a manutenção continua com
 `cleanup_required=true`. O watchdog repete a parada (ou a restauração) e a confirma quando o
 executor assenta:
 - a operação terminou;
-- a operação está em `needs_attention` e o executor saiu (`executor_exited`);
-- o lease venceu há mais de 2 minutos.
+- a operação está em `needs_attention` e o executor saiu (`executor_exited`).
+
+Lease vencido não basta: perder o heartbeat não para o executor nem uma chamada ao Modal que
+ele já fez. Enquanto o executor não sai, a manutenção continua aberta e o watchdog não a
+encerra. Um executor morto sem gravar `executor_exited` (processo encerrado à força) deixa a
+manutenção aberta, como já acontece com a recuperação (`EXECUTOR_NOT_NEUTRALIZED`).
 
 Uma operação em `needs_attention` mantém a reserva até a recuperação terminá-la.
 
