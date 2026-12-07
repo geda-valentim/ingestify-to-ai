@@ -199,6 +199,8 @@ services:
       context: .
       dockerfile: docker/Dockerfile.worker
     environment:
+      # Engine features and catalog approvals read it (faces-modal is approved only when on)
+      - FACE_ANALYSIS_ENABLED=${FACE_ANALYSIS_ENABLED:-false}
       # engines.remote.use is decided here too (page/audio submit, and worker-dispatch,
       # which extends this service, at every remote placement): it must see the same
       # admins and IAM_MODE as the api (spec 0014 §4.6)
@@ -488,6 +490,8 @@ services:
     profiles: ["engines"]
     command: celery -A workers.celery_app worker --loglevel=info --pool=threads --concurrency=${REMOTE_WORKER_CONCURRENCY:-24} -Q ingestify-remote,ingestify-remote-ctl -n ingestify-remote@%h -B --schedule /tmp/celerybeat-remote
     environment:
+      # Engine features and catalog approvals read it (faces-modal is approved only when on)
+      - FACE_ANALYSIS_ENABLED=${FACE_ANALYSIS_ENABLED:-false}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_HOST=${REDIS_HOST:-redis}
       - REDIS_PORT=${REDIS_PORT:-6379}
@@ -571,6 +575,8 @@ services:
     container_name: ingestify-beat
     command: celery -A workers.celery_app beat --loglevel=info --schedule /tmp/ingestify/celerybeat-schedule
     environment:
+      # Engine features and catalog approvals read it (faces-modal is approved only when on)
+      - FACE_ANALYSIS_ENABLED=${FACE_ANALYSIS_ENABLED:-false}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_HOST=${REDIS_HOST:-redis}
       - REDIS_PORT=${REDIS_PORT:-6379}

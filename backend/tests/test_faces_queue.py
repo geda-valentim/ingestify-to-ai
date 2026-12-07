@@ -271,3 +271,20 @@ def test_compose_runs_faces_on_its_own_capped_cpu_worker():
     # Every process that dispatches or reads face readiness agrees on the queue
     for name in ('api', 'worker', 'worker-vision', 'beat'):
         assert 'FACES_QUEUE=${FACES_QUEUE:-ingestify-faces}' in services[name]['environment'], name
+
+
+def test_every_engine_process_sees_the_face_analysis_flag():
+    # The faces-modal catalog profile is approved only when FACE_ANALYSIS_ENABLED is on.
+    # worker-control (deploy), worker-remote (claim/execute), worker-dispatch (placement) and
+    # beat resolve that profile too: without the flag a faces deploy failed with
+    # MODEL_METADATA_CHANGED (production, 1.20.0). worker-control/-watchdog extend worker-remote
+    # and worker-dispatch extends worker.
+    yaml = pytest.importorskip('yaml')
+    services = yaml.safe_load((ROOT / 'docker-compose.yml').read_text())['services']
+    flag = 'FACE_ANALYSIS_ENABLED=${FACE_ANALYSIS_ENABLED:-false}'
+    for name in ('api', 'worker', 'worker-vision', 'worker-faces', 'worker-remote', 'beat'):
+        assert flag in services[name]['environment'], name
+    assert services['worker-dispatch']['extends']['service'] == 'worker'
+    control = yaml.safe_load((ROOT / 'docker-compose.engine-control.yml').read_text())['services']
+    for name in ('worker-control', 'worker-control-watchdog'):
+        assert control[name]['extends']['service'] == 'worker-remote', name
