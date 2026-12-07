@@ -303,6 +303,39 @@ def test_an_image_the_run_can_never_analyse_ends_it_before_any_spawn(world):
     assert world.item(item).state == "done"
 
 
+def test_an_undecodable_image_ends_the_run_before_any_spawn(world):
+    item, job_id, usage_id = place_remote(world)
+    import hashlib
+    with world.Session() as db:
+        r, job = db.get(Run, job_id), db.get(Job, job_id)
+        world.storage.objects[r.source_path] = b"not an image at all"
+        job.file_checksum = hashlib.sha256(b"not an image at all").hexdigest()
+        db.commit()
+    assert run(world, usage_id) == "closed:EXECUTION_INTERRUPTED"
+    assert world.fake.account(TOKEN_ID).spawned == []
+    assert report(world, job_id)["image"]["reason_code"] == "execution_interrupted"
+    assert world.item(item).state == "done" and faces_health(world) == (0, None)
+
+
+def test_production_sessions_run_the_same_attempt(world):
+    """worker-remote passes no session factory: every module opens shared.database's"""
+    item, job_id, usage_id = place_remote(world)
+    assert remote.run(usage_id, celery=world.celery, redis_client=world.redis, es_client=None) == "succeeded"
+    assert run_of(world, job_id)[0].status == "completed" and world.item(item).state == "done"
+
+
+def test_the_models_a_run_records_are_the_ones_a_deploy_records():
+    """
+    The claim check compares them as values: the API records the worker-faces heartbeat's
+    models (workers.vision.faces.capabilities, through Redis JSON) and a deploy the
+    container's verified list, which must equal apps.FACES.meta_expect
+    """
+    from shared.face_analysis import FaceModelInfo, manifest
+    from workers.engines.modal_apps import apps
+    heartbeat = json.loads(json.dumps([FaceModelInfo.model_validate(e).model_dump() for e in manifest()["models"]]))
+    assert heartbeat == apps.FACES.meta_expect["face_models"] == json.loads(json.dumps(MODELS))
+
+
 def test_a_pixel_limit_ends_the_run_with_the_local_code(world, monkeypatch):
     monkeypatch.setattr(get_settings(), "vision_max_image_pixels", 10)
     item, job_id, usage_id = place_remote(world)

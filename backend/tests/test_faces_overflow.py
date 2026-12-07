@@ -186,3 +186,18 @@ def test_a_users_runs_without_remote_access_never_overflow(world):
     assert all(item_of(world, job_id).remote_allowed is False for job_id in waiting)
     tick(world)
     assert on_modal(world) == 0
+
+
+def test_the_runbooks_cpu_bindings_are_accepted_as_the_cli_writes_them(world):
+    """set-capacity modal_N faces --workers 1 and set-capacity local faces --workers 1 (no GPU)"""
+    from shared.engines.store import set_binding
+    add_modal(world)
+    with world.Session() as db:
+        for engine_id in (MODAL, LOCAL):
+            engine = db.get(Engine, engine_id)
+            set_binding(db, engine, "faces", Binding(workers=1, executions_per_worker=1), version=None,
+                        actor_user_id=None, auth_method="cli")
+            assert engine.config["features"]["faces"] == {"workers": 1, "executions_per_worker": 1}
+        with pytest.raises(Exception, match="CPU only"):
+            set_binding(db, db.get(Engine, MODAL), "faces", Binding(workers=1, gpu_type="T4"), version=None,
+                        actor_user_id=None, auth_method="cli")

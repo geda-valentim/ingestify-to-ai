@@ -126,8 +126,13 @@ def prepare_source(job_id, holder, fence, options, source, storage, *, model=Non
         native_prepared = True
     else:
         from PIL import Image, ImageOps
-        with Image.open(path if path is not None else io.BytesIO(raw)) as opened:
-            bitmap = ImageOps.exif_transpose(opened).convert('RGB')
+        try:
+            with Image.open(path if path is not None else io.BytesIO(raw)) as opened:
+                bitmap = ImageOps.exif_transpose(opened).convert('RGB')
+        except Exception:
+            # An image that cannot be decoded never will be: the reason the local task
+            # always gave it (execution_interrupted), raised so every caller ends the run
+            raise LostLease('execution_interrupted') from None
         width, height = bitmap.size
         if width * height > settings.vision_max_image_pixels:
             bitmap.close()

@@ -533,13 +533,14 @@ def claim_check(feature: str, now: datetime) -> Callable:
                 return remote_docling.REFUSED_LOCAL_ONLY  # image assets, a page retry: the local worker's
             if remote_docling.version_problem(engine):
                 return remote_docling.REFUSED_VERSION
-        if feature == pricing.FACES:
-            refused = remote_faces.refusal(db, ledger.dispatch_of(db, usage), engine)
-            if refused:
-                return refused  # the run's recorded models are not the account's: the local step's
         binding = bindings(engine.config or {}).get(feature)
         if binding is None or engine_deploy_state(engine, feature, binding) != "deployed":
             return "NEEDS_REDEPLOY"
+        if feature == pricing.FACES:
+            # After the deploy check: only a current deploy's models say a run is the local step's
+            refused = remote_faces.refusal(db, ledger.dispatch_of(db, usage), engine)
+            if refused:
+                return refused  # the run's recorded models are not the account's: the local step's
         if engine.limit_usd is None:
             return "NO_BUDGET"
         room = budget.headroom(db, engine, usage.period_start)  # this reservation included
