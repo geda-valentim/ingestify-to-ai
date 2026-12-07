@@ -350,3 +350,58 @@ def test_observed_ready_slots_is_cached_for_ten_seconds():
     liveness.observed_ready_slots("transcription", client, clock=clock)
     assert len(scans) == 2
     liveness.reset_cache()
+
+
+# --- the dispatcher's liveness read stays cheap (routed vision latency, 1.18.0) ---------------
+# Production db 0 holds ~3*10^5 keys; SCAN with the default COUNT=10 took ~2 s per feature
+# inside every leader tick, before any placement: a routed vision item waited ~3.5 s each.
+
+
+def test_alive_scans_with_a_large_count():
+    client = fakeredis.FakeRedis()
+    _beat(client, "vision", "v@a")
+    counts = []
+    real = client.scan_iter
+
+    def spy(*args, **kwargs):
+        counts.append(kwargs.get("count"))
+        return real(*args, **kwargs)
+
+    client.scan_iter = spy
+    assert [w["hostname"] for w in liveness.alive("vision", client)] == ["v@a"]
+    assert counts and all(c is not None and c >= 1000 for c in counts)
+
+
+def test_dispatcher_default_alive_scans_once_per_window(monkeypatch):
+    from shared import redis_client as redis_module
+    from workers.engines import dispatcher
+
+    client = fakeredis.FakeRedis()
+    _beat(client, "vision", "v@a")
+    scans = []
+    real = liveness.alive
+
+    def counting(feature, c):
+        scans.append(feature)
+        return real(feature, c)
+
+    monkeypatch.setattr(liveness, "alive", counting)
+    monkeypatch.setattr(redis_module, "get_redis_client", lambda: SimpleNamespace(client=client))
+    dispatcher.reset_alive_cache()
+    now = [100.0]
+    try:
+        assert dispatcher._default_alive("vision", clock=lambda: now[0]) == 1
+        now[0] += dispatcher.ALIVE_CACHE_SECONDS - 0.1
+        assert dispatcher._default_alive("vision", clock=lambda: now[0]) == 1
+        assert scans == ["vision"]  # the second tick reused the count
+        now[0] += 0.2
+        assert dispatcher._default_alive("vision", clock=lambda: now[0]) == 1
+        assert scans == ["vision", "vision"]  # expired: scanned again
+
+        def broken():
+            raise ConnectionError("redis down")
+        monkeypatch.setattr(redis_module, "get_redis_client", broken)
+        assert dispatcher._default_alive("transcription", clock=lambda: now[0]) is None
+        assert "transcription" not in dispatcher._alive_cache  # an unreadable count is never cached
+    finally:
+        dispatcher.reset_alive_cache()
