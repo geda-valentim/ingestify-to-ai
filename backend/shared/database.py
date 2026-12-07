@@ -140,6 +140,13 @@ _ADDED_COLUMNS = {
     "image_analysis_submissions": {
         "attempt": "INTEGER NOT NULL DEFAULT 1",  # alembic a7d30021c5e9 (attempt per Idempotency-Key)
     },
+    # alembic a1e20028c9f5: stuck-job prevention
+    "job_dispatches": {
+        "blocked_at": "DATETIME(6) NULL",  # when the item reserved blocked_engine_id (safety net)
+    },
+    "feature_routes": {
+        "max_wait_seconds": "INTEGER NULL",  # longest wait in the backlog; NULL = 6 h
+    },
 }
 
 # Unique indexes on _ADDED_COLUMNS, created separately: SQLite cannot ADD COLUMN ... UNIQUE.

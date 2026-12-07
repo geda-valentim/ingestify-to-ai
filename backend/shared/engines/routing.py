@@ -32,6 +32,10 @@ logger = logging.getLogger(__name__)
 
 CACHE_SECONDS = 5.0
 DEFAULT_SCALE_OUT_AFTER_SECONDS = 300
+# Longest an item waits in a route's backlog (probing/waiting) when the route does
+# not set max_wait_seconds: past it the item fails with QUEUE_WAIT_EXCEEDED, whatever
+# kept it there (workers/engines/sweeper.py)
+DEFAULT_MAX_WAIT_SECONDS = 6 * 3600
 MAX_STEPS = 10
 
 # Remote adapters with an executor (workers/engines/executors.py). A remote engine
@@ -85,6 +89,9 @@ class RouteSpec(BaseModel):
     remote_data_notice: Optional[str] = Field(None, max_length=2000)
     dispatcher_fallback: Literal["local_direct", "hold"] = "local_direct"
     dispatcher_down_seconds: int = Field(120, ge=30, le=3600)
+    # Longest wait of an item in the backlog before it fails (QUEUE_WAIT_EXCEEDED);
+    # None = DEFAULT_MAX_WAIT_SECONDS (6 h)
+    max_wait_seconds: Optional[int] = Field(None, ge=300, le=30 * 86400)
 
     @model_validator(mode="after")
     def _fail_needs_a_deadline(self):
@@ -121,10 +128,16 @@ class RouteSnapshot:
     dispatcher_down_seconds: int
     version: int
     local_engine_ids: FrozenSet[str] = field(default_factory=frozenset)
+    max_wait_seconds: Optional[int] = None  # as stored; None = DEFAULT_MAX_WAIT_SECONDS
 
     @property
     def active(self) -> bool:
         return self.state == "active"
+
+    @property
+    def wait_limit_seconds(self) -> int:
+        """How long an item may wait in this route's backlog before it fails"""
+        return self.max_wait_seconds or DEFAULT_MAX_WAIT_SECONDS
 
     def has_local_step(self) -> bool:
         return any(set(s["engine_ids"]) & self.local_engine_ids for s in self.steps)
@@ -140,7 +153,7 @@ def snapshot(route: FeatureRoute, local_engine_ids) -> RouteSnapshot:
         max_attempts=route.max_attempts or 3, remote_allowed_for=route.remote_allowed_for,
         user_period_limit_usd=route.user_period_limit_usd, dispatcher_fallback=route.dispatcher_fallback,
         dispatcher_down_seconds=route.dispatcher_down_seconds or 120, version=route.version or 0,
-        local_engine_ids=frozenset(local_engine_ids),
+        local_engine_ids=frozenset(local_engine_ids), max_wait_seconds=route.max_wait_seconds,
     )
 
 
@@ -352,7 +365,8 @@ def route_values(route: Optional[FeatureRoute]) -> Optional[Dict[str, Any]]:
         "remote_allowed_for": route.remote_allowed_for,
         "user_period_limit_usd": float(route.user_period_limit_usd) if route.user_period_limit_usd is not None else None,
         "remote_data_notice": route.remote_data_notice, "dispatcher_fallback": route.dispatcher_fallback,
-        "dispatcher_down_seconds": route.dispatcher_down_seconds, "version": route.version,
+        "dispatcher_down_seconds": route.dispatcher_down_seconds,
+        "max_wait_seconds": route.max_wait_seconds, "version": route.version,
     }
 
 
@@ -372,7 +386,8 @@ def put_route(db: Session, feature: str, spec: RouteSpec, *, version: Optional[i
     route.state = "active"
     route.steps = steps
     for name in ("on_no_engine", "fail_after_seconds", "max_attempts", "remote_allowed_for",
-                 "user_period_limit_usd", "remote_data_notice", "dispatcher_fallback", "dispatcher_down_seconds"):
+                 "user_period_limit_usd", "remote_data_notice", "dispatcher_fallback", "dispatcher_down_seconds",
+                 "max_wait_seconds"):
         setattr(route, name, getattr(spec, name))
     route.version = (route.version or 0) + 1
     route.updated_by = actor_user_id

@@ -27,6 +27,7 @@ Manage execution engines (spec 0003) from the server shell.
     python scripts/engines.py routes show [--json]
     python scripts/engines.py routes set transcription --step local [--step "modal_1,modal_2 fill_first min_wait=600"]
         [--max-attempts 3] [--fallback local_direct|hold] [--on-no-engine hold|fail --fail-after 3600]
+        [--max-wait 21600]
     python scripts/engines.py routes set document_conversion --step local
     python scripts/engines.py routes set vision --step local
     python scripts/engines.py routes delete transcription
@@ -231,7 +232,8 @@ def _routes(args) -> int:
                     print(f"{v['feature']:<20} no route: today's path")
                     continue
                 print(f"{v['feature']:<20} {v['state']} v{v['version']} fallback={v['dispatcher_fallback']} "
-                      f"max_attempts={v['max_attempts']} on_no_engine={v['on_no_engine']}")
+                      f"max_attempts={v['max_attempts']} on_no_engine={v['on_no_engine']} "
+                      f"max_wait={v.get('max_wait_seconds') or routing.DEFAULT_MAX_WAIT_SECONDS}s")
                 for s in v["steps"]:
                     slugs = ",".join(e["slug"] or e["id"] for e in s["engines"])
                     extra = " ".join(f"{k}={s[k]}" for k in ("when", "spend_cap", "scale_out_after_seconds") if s.get(k))
@@ -243,6 +245,7 @@ def _routes(args) -> int:
                 dispatcher_fallback=args.fallback, on_no_engine=args.on_no_engine,
                 fail_after_seconds=args.fail_after, remote_allowed_for=args.remote_allowed_for,
                 user_period_limit_usd=args.user_limit_usd, remote_data_notice=args.remote_data_notice,
+                max_wait_seconds=args.max_wait,
             )
             route, warnings = routing.put_route(db, args.feature, spec, version=None, actor_user_id=None,
                                                 auth_method="cli")
@@ -470,6 +473,9 @@ def main(argv=None) -> int:
                             help="per-user spend ceiling per period on remote engines (required with all)")
     routes_set.add_argument("--remote-data-notice", help="shown to users whose media may leave this server")
     routes_set.add_argument("--fail-after", type=int, help="seconds before on-no-engine=fail fails an item")
+    routes_set.add_argument("--max-wait", type=int,
+                            help="seconds an item may wait in the backlog before it fails with QUEUE_WAIT_EXCEEDED "
+                                 "(default 21600 = 6 h)")
     routes_delete = routes_sub.add_parser("delete")
     routes_delete.add_argument("feature")
 

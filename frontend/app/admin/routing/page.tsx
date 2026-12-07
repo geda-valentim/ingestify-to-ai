@@ -21,6 +21,9 @@ import {
 } from "@/components/admin/compute-ui";
 import type { Backlog, ExplicitRoute, FeatureRoute, RouteStep } from "@/types/compute";
 
+/** routing.DEFAULT_MAX_WAIT_SECONDS: a route without max_wait_seconds fails items after 6 h. */
+const DEFAULT_MAX_WAIT_SECONDS = 6 * 3600;
+
 export default function RoutingPage() {
   const token = useAuthStore((s) => s.token);
   const query = useQuery({
@@ -127,6 +130,10 @@ function ExplicitRouteBody({ route }: { route: ExplicitRoute }) {
             : `fail after ${formatSeconds(route.fail_after_seconds)}`}
         </Term>
         <Term label="Attempts per item">{route.max_attempts}</Term>
+        <Term label="Longest wait in the backlog">
+          fail after {formatSeconds(route.max_wait_seconds ?? DEFAULT_MAX_WAIT_SECONDS)}
+          {route.max_wait_seconds == null ? " (default)" : ""}
+        </Term>
         <Term label="Cloud engines usable by">
           {route.remote_allowed_for === "all" ? "every user" : "restricted (needs the remote engine permission)"}
         </Term>
@@ -223,5 +230,6 @@ function routeSetCommand(route: ExplicitRoute) {
   if (route.max_attempts !== 3) parts.push(`--max-attempts ${route.max_attempts}`);
   if (route.dispatcher_fallback !== "local_direct") parts.push(`--fallback ${route.dispatcher_fallback}`);
   if (route.on_no_engine === "fail") parts.push(`--on-no-engine fail --fail-after ${route.fail_after_seconds ?? 3600}`);
+  if (route.max_wait_seconds != null) parts.push(`--max-wait ${route.max_wait_seconds}`);
   return parts.join(" ");
 }

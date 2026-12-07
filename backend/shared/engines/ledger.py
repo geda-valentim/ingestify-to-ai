@@ -100,12 +100,16 @@ def run_txn(session_factory, work: Callable[[Session], object], attempts: int = 
 
 
 def cas_dispatch(db: Session, d: JobDispatch, from_states: Iterable[str], now: Optional[datetime] = None,
-                 **values) -> bool:
-    """Move a backlog row if it is still in one of `from_states` at the version read"""
+                 *, version: Optional[int] = None, **values) -> bool:
+    """
+    Move a backlog row if it is still in one of `from_states` at the version read
+    (`version` when given: the one the caller selected, not a refreshed `d.version`)
+    """
     values.setdefault("updated_at", _now(now))
+    expected = d.version if version is None else version
     n = db.execute(
         update(JobDispatch)
-        .where(JobDispatch.id == d.id, JobDispatch.state.in_(tuple(from_states)), JobDispatch.version == d.version)
+        .where(JobDispatch.id == d.id, JobDispatch.state.in_(tuple(from_states)), JobDispatch.version == expected)
         .values(version=JobDispatch.version + 1, **values)
         .execution_options(synchronize_session=False)
     ).rowcount
@@ -265,9 +269,9 @@ def _job_failed(db: Session, d: JobDispatch, message: str, now: datetime) -> Opt
 
 
 def fail_dispatch(db: Session, d: JobDispatch, error_code: str, message: str, now: datetime,
-                  from_states: Iterable[str] = OPEN_DISPATCH) -> Optional[JobChange]:
+                  from_states: Iterable[str] = OPEN_DISPATCH, *, version: Optional[int] = None) -> Optional[JobChange]:
     """Terminal failure of a backlog item (no_engine, budget_exhausted, engine_error...)"""
-    if not cas_dispatch(db, d, from_states, now, state="failed", error_code=error_code):
+    if not cas_dispatch(db, d, from_states, now, version=version, state="failed", error_code=error_code):
         return None
     return _job_failed(db, d, message, now) or JobChange(d.job_id or d.subject_id, "failed", error=message)
 

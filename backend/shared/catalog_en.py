@@ -45,6 +45,14 @@ EN = {
         "ocr_images) could not be completed after the automatic retries. Upload the file "
         "again, or without those options."
     ),
+    "QUEUE_WAIT_EXCEEDED": (
+        "The job waited {limit} in the processing queue without any engine running it, so it "
+        "was failed. Upload the file again; if it happens again, tell the administrator."
+    ),
+    "JOB_PENDING_ORPHANED": (
+        "The job stayed queued for more than {limit} with nothing left to run it (its processing "
+        "task was lost), so it was failed. Upload the file again."
+    ),
     "RETRY_NOT_QUEUED": (
         "The automatic retry could not be scheduled (queue unavailable), so processing ended "
         "with a failure. Upload the file again."

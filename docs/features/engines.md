@@ -274,7 +274,18 @@ Uma rota é, por feature, uma lista **ordenada** de passos:
 Por rota: `max_attempts` (3), `on_no_engine` (`hold`/`fail` + `fail_after_seconds`),
 `remote_allowed_for` (`admins`/`all`; `all` exige `current_password`, `user_period_limit_usd` e
 `remote_data_notice`), `dispatcher_fallback` (`local_direct`/`hold`), `dispatcher_down_seconds`
-(120).
+(120), `max_wait_seconds` (nulo = 6 h; mínimo 300; CLI `--max-wait`).
+
+**Espera máxima no backlog** (`max_wait_seconds`): um item em `waiting` ou `probing` há mais
+tempo que o limite falha de vez com `error_code=QUEUE_WAIT_EXCEEDED`, **qualquer que seja o
+motivo** (nenhum motor, motor cheio, reserva, skips). Ao contrário de `on_no_engine=fail`, que só
+conta o tempo em que *nenhum* motor aceita o item, este limite vale também com `hold`. Quem aplica
+é o sweeper (30 s), pelo mesmo caminho de toda falha terminal do backlog (`ledger.fail_dispatch`:
+job `FAILED` com a mensagem do catálogo, espelho no Redis, `purge_source`, webhook). A espera
+conta do mais recente entre: entrada da linha no backlog, fim da última tentativa iniciada do
+sujeito (um item que voltou à fila recomeça a contar; reserva liberada sem claim não conta) e
+`not_before` (backoff não é espera). O sweeper seleciona as linhas por essa espera efetiva, no SQL,
+até 200 por feature e varredura: linhas cuja espera recomeçou não ocupam o lote.
 
 **Desde a spec 0014** `remote_allowed_for=admins` significa "exige `engines.remote.use`"
 (`shared/iam/remote.py`; em `IAM_MODE=off` continua sendo `is_effective_admin`, em `enforce`
@@ -375,6 +386,40 @@ Estados do job: no backlog fica `PENDING` com `started_at` nulo; `PROCESSING` qu
 começa; `FAILED` só no settle terminal. `GET /jobs/{id}` (só o dono) ganha
 `engine: {kind: local|cloud}` e `queue_reason: in_queue|starting`. O detector de jobs travados
 ignora jobs com tentativa viva no ledger ou com itens abertos no backlog.
+
+**Numeração das tentativas.** `engine_usage.attempt` é único por sujeito
+(`uq_usage_subject_attempt`) e atravessa todas as linhas de backlog que o sujeito já teve. Uma
+linha recriada para o mesmo job (rota drenada e definida de novo) começa com `placements=0`, mas
+a tentativa reservada é `max(attempt do sujeito) + 1`, no dispatcher e no fallback. Antes da
+correção de 2026-12-06 ela usava `placements + 1`: o INSERT batia na unicidade a cada tick, era
+desfeito como "conflito" transitório e o item nunca saía do backlog. Um conflito agora gera um
+aviso no log. `job_failures` continua por linha: a linha recriada ganha de novo `max_attempts`.
+
+**Reserva de motor (skip-starvation).** Um item preterido 10 vezes (`SKIP_LIMIT`) reserva o motor
+que o preteriu (`blocked_engine_id`, `blocked_at`). O mapa de reservas é montado **antes** de
+tentar qualquer candidato do tick: itens reenfileirados (`priority=0`), que ordenam à frente do
+item que reservou, também respeitam a reserva. Um motor tem no máximo um item reservando por vez.
+**Rede de segurança:** a reserva que não colocou o item depois de mais 30 skips
+(`RESERVATION_MAX_SKIPS`) ou 30 min (`RESERVATION_MAX_SECONDS`) é liberada (`blocked_engine_id`,
+`blocked_at` e `skip_count` zerados), com aviso no log e uma linha em `admin_audit`
+(`action=dispatch.reservation_released`, `target_type=job_dispatch`, ator `dispatcher` em
+`after`; `auth_method=cli` porque o enum não foi ampliado). O item continua no backlog e pode ir a
+qualquer motor.
+
+**Jobs `pending` órfãos.** O `detect_stuck_jobs` (beat, a cada
+`MONITORING_CHECK_INTERVAL_MINUTES`) também procura job MAIN em `PENDING` sem mudança há mais de
+`MONITORING_PENDING_JOB_TIMEOUT_MINUTES` (120), sem linha aberta no backlog, sem tentativa em voo
+no ledger, sem sessão ao vivo e sem agendamento de crawler. Antes de falhar, confere o broker do
+Celery: se alguma fila (ou o hash `unacked`) ainda tem mensagem com o id do job, ele está na fila
+do caminho de hoje e fica como está; broker ilegível ⇒ nada é julgado. As filas são lidas antes e
+depois do `unacked`, para ver uma mensagem que mudou de lugar durante a leitura. Uma ausência só
+não basta: o job precisa estar sem mensagem em duas execuções seguidas, com pelo menos 60 s entre
+elas (chave Redis `monitoring:pending_orphan_suspects`; Redis fora ⇒ nada é confirmado), e o broker
+é lido de novo sob o lock da linha, logo antes da falha. Os candidatos são paginados (até 10
+páginas de `MONITORING_BATCH_SIZE` por execução), para que jobs antigos ainda donos de mensagem não
+escondam órfãos mais novos. O job órfão vira `FAILED` com a mensagem de `JOB_PENDING_ORPHANED`
+(rechecado sob o lock da linha), espelho no Redis e `purge_source`. Não há re-enfileiramento automático: a mensagem original se perdeu, e reenfileirar
+às cegas passaria por fora do backlog e das cercas de tentativa da transcrição.
 
 ## Documentos por página (fatia 8)
 
@@ -507,7 +552,13 @@ ainda pode terminar.
 - **Alertas** (`alerts.py`): sempre no log (`[ENGINES] ALERT <evento>`) e, com
   `ENGINE_ALERT_WEBHOOK_URL`, um `POST` JSON `{source, event, engine, message, details, at}` sem
   segredos nem dados de usuário. Eventos: `budget_soft`, `budget_exhausted`, `quota_exhausted`,
-  `billing_degraded`, `dispatcher_down`, `cost_divergence`, `engine_probe_failed`.
+  `billing_degraded`, `dispatcher_down`, `cost_divergence`, `engine_probe_failed`,
+  `backlog_stalled`.
+- **Backlog parado** (`backlog_stalled`, sweeper): o item mais antigo do backlog de uma rota ativa
+  espera há mais de `ENGINES_BACKLOG_ALERT_MINUTES` (30) ⇒ aviso no log a cada varredura e um
+  alerta por feature por hora (chave Redis `engines:backlog_alert:{feature}`, `SET NX EX 3600`;
+  Redis fora ⇒ só o log). `details`: `feature`, `oldest_wait_seconds`, `waiting`,
+  `alert_after_seconds`, `max_wait_seconds`. Os itens falham em `max_wait_seconds` (6 h).
 - **Probes** (`probe_engines`, 10 min): motores ativos usados em 24 h; `test_connection()` sem
   container nem GPU.
 - Configure **também** o limite de gasto no próprio Modal: o do Ingestify enxerga o gasto alheio
@@ -639,6 +690,9 @@ da API (`shared.database._ADDED_INDEXES`) e na revisão alembic `a8e20028c9f5`.
 | Motor `degraded` | relatório de gasto ilegível ou zerado por 3 h com ledger > US$ 0,50 | `reconcile --engine <slug>`; confira o token e o CLI `modal` no `worker-remote` |
 | Motor `unhealthy` por `AUTH` | token revogado/errado | regrave as credenciais, `test`, `reset-health` |
 | `/images/*` responde 503 `VISION_ENGINE_UNAVAILABLE` | rota de visão sem passo local e nada pode atender | ponha `local` na rota de visão |
+| Job falha com `QUEUE_WAIT_EXCEEDED` | ficou mais que `max_wait_seconds` (6 h) em `waiting`/`probing`; o alerta `backlog_stalled` avisou aos 30 min | veja o log do `worker-dispatch` (`[ENGINES] ... waited`: estado, placements, skips, reserva) e `GET /admin/routing`; motores pausados, sem orçamento ou raia local `unhealthy` |
+| Job falha com `JOB_PENDING_ORPHANED` | ficou `PENDING` 2 h sem linha no backlog, tentativa nem mensagem no broker (mensagem perdida) | reenvie; investigue o que derrubou a mensagem (worker recriado, Redis) |
+| Log `could not be reserved on <motor>` repetido | INSERT da reserva recusado pelo banco a cada tick (ex.: unicidade de `engine_usage`) | o item não sai do backlog: veja o erro e a linha em `job_dispatches`; o limite de espera o falha em 6 h |
 | Página fica `PENDING` com a rota ativa | a página está no backlog (capacidade de `document_conversion` cheia) ou em backoff | `GET /admin/routing` (backlog), capacidade do `worker` |
 | Legendas ao vivo não aparecem num job remoto | motor ainda no protocolo 2 (deploy antigo) ou fila do Modal indisponível | redeploy; a transcrição termina normalmente de qualquer jeito |
 | Job antigo de Drive/Dropbox falha por token | desde a correção S-01 o token do provedor vai no header `X-Source-Token`, nunca em `Authorization` | reenviar com `X-Source-Token` ([sources.md](sources.md)) |
