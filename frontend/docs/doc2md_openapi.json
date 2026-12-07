@@ -1905,7 +1905,7 @@
           "Vision"
         ],
         "summary": "Descrever imagem (JSON base64)",
-        "description": "Descreve uma imagem enviada em base64 e devolve a mesma imagem de volta.\n\n## Corpo\n- `image_base64`: bytes da imagem em base64 (o prefixo `data:image/...;base64,`\n  é aceito e removido)\n- `filename`: nome opcional, usado no job e no storage\n- `task`: `<MORE_DETAILED_CAPTION>` (padrão), `<DETAILED_CAPTION>` ou `<CAPTION>`\n- `project` / `project_id` (obrigatório, salvo API key vinculada a um projeto),\n  `folder` / `folder_id` (opcional): onde o job fica\n- `output_format`: `json` (padrão) ou `markdown`\n\n## Retorno\nA descrição, os metadados da imagem e o eco de `image_base64` — os bytes\nexatos que você enviou, re-codificados, nunca uma re-compressão.\n\nCom `output_format=markdown`: `text/markdown; charset=utf-8` com\n`# Descrição da imagem`, a descrição e uma lista de metadados (arquivo,\ndimensões, modelo, tarefa, job). O formato fica gravado no job e é o padrão\nde `GET /jobs/{job_id}/result`.\n\n## Timeout\nSe a inferência passar de `VISION_REQUEST_TIMEOUT_SECONDS`, a resposta é\n504 com `job_id`/`poll_url`: a task continua e o resultado sai em\n`/jobs/{job_id}/result`.",
+        "description": "Descreve uma imagem enviada em base64 e devolve a mesma imagem de volta.\n\n## Corpo\n- `image_base64`: bytes da imagem em base64 (o prefixo `data:image/...;base64,`\n  é aceito e removido)\n- `filename`: nome opcional, usado no job e no storage\n- `task`: `<MORE_DETAILED_CAPTION>` (padrão), `<DETAILED_CAPTION>` ou `<CAPTION>`\n- `project` / `project_id` (obrigatório, salvo API key vinculada a um projeto),\n  `folder` / `folder_id` (opcional): onde o job fica\n- `output_format`: `json` (padrão) ou `markdown`\n\n## Retorno\nA descrição, os metadados da imagem e o eco de `image_base64` — os bytes\nexatos que você enviou, re-codificados, nunca uma re-compressão.\n\nCom `output_format=markdown`: `text/markdown; charset=utf-8` com\n`# Descrição da imagem`, a descrição e uma lista de metadados (arquivo,\ndimensões, modelo, tarefa, job). O formato fica gravado no job e é o padrão\nde `GET /jobs/{job_id}/result`.\n\n## Timeout e `wait`\nSe a inferência passar de `VISION_REQUEST_TIMEOUT_SECONDS`, a resposta é\n504 com `job_id`/`poll_url`: a task continua e o resultado sai em\n`/jobs/{job_id}/result`. Com `wait=false` a resposta é 202 com `job_id` na\nhora (sempre JSON), e o resultado sai pelo mesmo polling.",
         "operationId": "describe_image_images_describe_post",
         "requestBody": {
           "content": {
@@ -1931,6 +1931,16 @@
                   "type": "string"
                 },
                 "example": "# Descrição da imagem\n\nA red car parked on a street.\n"
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCreatedResponse"
+                }
               }
             }
           },
@@ -2237,6 +2247,16 @@
               }
             }
           },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCreatedResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -2265,7 +2285,7 @@
           "Vision"
         ],
         "summary": "OCR de imagem (JSON base64)",
-        "description": "Extrai o texto de uma imagem com `<OCR_WITH_REGION>` do Florence-2.\n\nDevolve o texto completo e, por linha, o quadrilátero detectado\n(`quad_box`, 8 valores) e o retângulo derivado (`bbox`, 4 valores), em\npixels absolutos da imagem original.\n\nUma imagem sem texto detectável é 200 com `text: \"\"` e `lines: []` — nunca\num 4xx.\n\nCom `output_format=markdown`: `text/markdown; charset=utf-8` com\n`# Texto da imagem` e uma linha por linha detectada (\"Nenhum texto\ndetectado.\" quando vazio), seguido dos metadados.",
+        "description": "Extrai o texto de uma imagem com `<OCR_WITH_REGION>` do Florence-2.\n\nDevolve o texto completo e, por linha, o quadrilátero detectado\n(`quad_box`, 8 valores) e o retângulo derivado (`bbox`, 4 valores), em\npixels absolutos da imagem original.\n\nUma imagem sem texto detectável é 200 com `text: \"\"` e `lines: []` — nunca\num 4xx.\n\nCom `output_format=markdown`: `text/markdown; charset=utf-8` com\n`# Texto da imagem` e uma linha por linha detectada (\"Nenhum texto\ndetectado.\" quando vazio), seguido dos metadados.\n\nCom `wait=false`: 202 com `job_id` na hora (sempre JSON); o resultado sai em\n`GET /jobs/{job_id}/result`, como depois de um 504.",
         "operationId": "ocr_image_images_ocr_post",
         "requestBody": {
           "content": {
@@ -2291,6 +2311,16 @@
                   "type": "string"
                 },
                 "example": "# Descrição da imagem\n\nA red car parked on a street.\n"
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCreatedResponse"
+                }
               }
             }
           },
@@ -2348,6 +2378,16 @@
                   "type": "string"
                 },
                 "example": "# Descrição da imagem\n\nA red car parked on a street.\n"
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCreatedResponse"
+                }
               }
             }
           },
@@ -9226,6 +9266,12 @@
             "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura.",
             "default": "json"
           },
+          "wait": {
+            "type": "boolean",
+            "title": "Wait",
+            "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
+            "default": true
+          },
           "project": {
             "anyOf": [
               {
@@ -9334,6 +9380,12 @@
             "title": "Output Format",
             "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura.",
             "default": "json"
+          },
+          "wait": {
+            "type": "boolean",
+            "title": "Wait",
+            "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
+            "default": true
           },
           "project": {
             "anyOf": [
@@ -11986,13 +12038,13 @@
             "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa).",
             "default": "json"
           },
-          "face_options": {
-            "$ref": "#/components/schemas/FaceRequestOptions"
-          },
           "wait": {
             "type": "boolean",
             "title": "Wait",
             "default": false
+          },
+          "face_options": {
+            "$ref": "#/components/schemas/FaceRequestOptions"
           },
           "datalake": {
             "anyOf": [
@@ -13202,17 +13254,17 @@
             "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura.",
             "default": "json"
           },
-          "mode": {
-            "type": "string",
-            "const": "single",
-            "title": "Mode",
-            "default": "single"
-          },
           "wait": {
             "type": "boolean",
             "title": "Wait",
             "description": "false cria um job e retorna 202; true espera pelo resultado (sujeito ao timeout de visão).",
             "default": false
+          },
+          "mode": {
+            "type": "string",
+            "const": "single",
+            "title": "Mode",
+            "default": "single"
           }
         },
         "additionalProperties": false,
@@ -13449,6 +13501,12 @@
             "title": "Output Format",
             "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura.",
             "default": "json"
+          },
+          "wait": {
+            "type": "boolean",
+            "title": "Wait",
+            "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
+            "default": true
           },
           "task": {
             "type": "string",
@@ -13819,6 +13877,11 @@
             "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa).",
             "default": "json"
           },
+          "wait": {
+            "type": "boolean",
+            "title": "Wait",
+            "default": false
+          },
           "mode": {
             "type": "string",
             "const": "full",
@@ -13826,11 +13889,6 @@
           },
           "full_options": {
             "$ref": "#/components/schemas/ImageFullOptions"
-          },
-          "wait": {
-            "type": "boolean",
-            "title": "Wait",
-            "default": false
           },
           "datalake": {
             "anyOf": [
@@ -14604,6 +14662,12 @@
             "title": "Output Format",
             "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura.",
             "default": "json"
+          },
+          "wait": {
+            "type": "boolean",
+            "title": "Wait",
+            "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
+            "default": true
           }
         },
         "type": "object",

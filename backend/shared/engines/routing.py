@@ -41,9 +41,9 @@ REMOTE_ADAPTERS = frozenset({"modal"})
 BAD_HEALTH = ("unhealthy", "exhausted", "degraded")
 # Threads of worker-remote kept for control tasks (test, cancel, reconcile)
 REMOTE_CONTROL_THREADS = 2
-# Every feature has a routed entry point (spec 0003, slice 8): transcription jobs and
-# document pages through the backlog (dispatch.submit), vision requests inline in the
-# API (dispatch.place_now). Remote routes are transcription-only for now: Modal can
+# Every feature has a routed entry point (spec 0003, slice 8): transcription jobs,
+# document pages and /images/describe|ocr through the backlog (dispatch.submit),
+# /images/analyze inline in the API (dispatch.place_now). Remote routes are transcription-only for now: Modal can
 # hold a vision binding and deploy the ingestify-vision app (vision-remote F3), but
 # no executor sends vision work to it yet, so Docling and vision routes stay local.
 ROUTABLE_FEATURES = frozenset({"transcription", "document_conversion", "vision"})

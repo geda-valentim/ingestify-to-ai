@@ -587,6 +587,12 @@ IMAGE_PURGE_SOURCE_DESCRIPTION = _IMAGE_PURGE_SOURCE_BASE + (
     " A resposta síncrona ainda ecoa `image_base64` no topo: vem dos bytes desta "
     "requisição, não de uma cópia guardada."
 )
+# /images/describe and /images/ocr (+ /upload)
+IMAGE_WAIT_DESCRIPTION = (
+    "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa "
+    "de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; "
+    "o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result."
+)
 # /images/analyze (+ /upload): mode=single or mode=full
 IMAGE_ANALYZE_PURGE_SOURCE_DESCRIPTION = _IMAGE_PURGE_SOURCE_BASE + (
     " mode=single com wait=true: a resposta ainda ecoa `image_base64` no topo (vem "
@@ -640,6 +646,7 @@ class ImageDescribeRequest(BaseModel):
     folder_id: Optional[str] = Field(None, description="ID de uma pasta existente do projeto.")
     purge_source: bool = Field(False, description=IMAGE_PURGE_SOURCE_DESCRIPTION)
     output_format: ImageOutputFormat = Field("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION)
+    wait: bool = Field(True, description=IMAGE_WAIT_DESCRIPTION)
     task: Literal[
         "<MORE_DETAILED_CAPTION>",
         "<DETAILED_CAPTION>",
@@ -677,6 +684,7 @@ class ImageOcrRequest(BaseModel):
     folder_id: Optional[str] = Field(None, description="ID de uma pasta existente do projeto.")
     purge_source: bool = Field(False, description=IMAGE_PURGE_SOURCE_DESCRIPTION)
     output_format: ImageOutputFormat = Field("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION)
+    wait: bool = Field(True, description=IMAGE_WAIT_DESCRIPTION)
 
 
 class OcrLine(BaseModel):

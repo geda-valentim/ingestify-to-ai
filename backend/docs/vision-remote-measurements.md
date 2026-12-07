@@ -293,3 +293,62 @@ are run by an operator (`scripts/engines.py modal-deploy --engine modal_N
   (`routing.REMOTE_ROUTABLE_FEATURES` is transcription only); the executor path
   that sends vision items to the app, the overflow threshold, `wait=false` and
   the faces queue come in later slices.
+
+## F4: describe and OCR through the vision backlog, and `wait=false`
+
+`/images/describe` and `/images/ocr` (JSON and `/upload`) now go through the
+durable backlog when the `vision` route is active, like `/transcribe`.
+Without an active vision route nothing changes: the request is sent to the
+vision queue directly and waits on the Celery result, as before. Production has
+no vision route, so this slice changes no production behaviour until an operator
+creates one.
+
+- **Entry.** The API creates the job, writes the image to the shared handoff
+  directory and calls `dispatch.submit(feature="vision", ...)`. The backlog row
+  has `subject_type="job"`: every request already is a real `Job`, so claim,
+  settle, cancel, `GET /jobs/{id}` (`queue_reason`) and the sweeper work
+  unchanged. No schema change was needed; the existing `vision_request` subject
+  stays for `/images/analyze`, which is still placed inline (`place_now`).
+- **Payload.** `dispatch.vision_payload`: the image path (never the bytes), the
+  operation (`describe` or `ocr`), the caption task, `units.images = 1` (the unit
+  a remote executor prices, F1) and the vision queue as `today_queue`.
+  `dispatch.local_task` maps the operation to one of the two vision tasks; any
+  other value is refused, so a stored payload cannot name an arbitrary task.
+- **Placement and budget.** The dispatcher places vision items like any other
+  item: steps in order, capacity from the binding, the engine's budget, the
+  step's `spend_cap` and the user's monthly remote limit (shared across
+  features, decision 4) in `_place`. Remote use follows the route's
+  `remote_allowed_for` (decision 3).
+- **Overflow (decision 5).** The existing step condition `when.min_backlog` is
+  the overflow threshold: a route like `[local] -> [modal_1..4, when
+  {min_backlog: 15}]` sends work to Modal only while at least 15 vision items
+  wait. No new option was added. Nothing is pre-warmed.
+- **Local worker.** The vision task claims the reservation before it writes any
+  state. A lost claim on a backlog item is acknowledged without running and
+  keeps the image for the attempt that will run; a job already completed or
+  cancelled is settled by the claim and its image removed. Every failure is
+  terminal (the vision task has always had `max_retries=0`); only a worker that
+  died (`lost`) or a reservation nobody claimed goes back to the backlog. After
+  it settles, the task kicks the dispatcher.
+- **Waiting (decision 6).** `wait=true` (the default) keeps the synchronous
+  contract: 200 with the result, or 504 with `job_id`/`poll_url` after
+  `VISION_REQUEST_TIMEOUT_SECONDS`. A backlogged request waits on the job in
+  Redis (status, then result) instead of a Celery result, without holding a
+  database connection. A typed failure writes `error_code` and `http_status`
+  into the job's Redis status, so the waiting request answers with the same
+  status and code as the direct path. `wait=false` answers 202 with
+  `JobCreatedResponse` at once (always JSON); the result is polled at
+  `GET /jobs/{job_id}` and `GET /jobs/{job_id}/result`.
+- **Image lifetime.** The daily orphan sweep keeps the handoff directory of
+  any job with an open vision backlog row, since an item can wait longer than
+  the sweep's one hour.
+- **Throughput note for the route.** Production runs about 1.7 vision tasks per
+  second at 0.3-0.4 s each. With a backlog each item needs a placement, and the
+  dispatcher kick is deduplicated to one per 500 ms (the periodic tick is 5 s).
+  Give the local vision binding a capacity of at least 2 (one item running, one
+  already published), and measure the queue before the route is made active.
+- **Not in this slice.** The remote gate stays closed: the dispatcher refuses a
+  remote engine for an item without `media_seconds` (`not_probed`), and
+  `routing.REMOTE_ROUTABLE_FEATURES` is transcription only. The executor path
+  that sends vision items to the Modal app, and the faces queue, come in later
+  slices.
