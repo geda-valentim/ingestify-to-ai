@@ -105,7 +105,7 @@ LOCAL = dict(
     credential_fields=[],
     fields=COMMON,
     provider_fields=[field("host_id", "Host", "text")],
-    # faces: worker-faces (CPU); a binding only, no catalog profile yet (faces-remote FC3)
+    # faces: worker-faces (CPU only), catalog profile faces-local
     features=["transcription", "document_conversion", "vision", "live-transcription", "faces"],
     actions=[
         "test",

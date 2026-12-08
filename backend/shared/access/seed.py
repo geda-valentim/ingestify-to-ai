@@ -51,6 +51,11 @@ HOST_READY_SECONDS = 30  # local driver: a host agent seen longer ago is not rea
 HOST_SEED_INTERVAL_SECONDS = 60  # manifest changes re-seed a host at most this often
 DEFAULT_IDLE_TIMEOUT = 60  # engine console default when the engine sets no scaledown window
 IDLE_TIMEOUT_MIN, IDLE_TIMEOUT_MAX = 2, 3600  # RuntimeSettings.idle_timeout_seconds bounds
+# Local features with a fixed compose service and no engine binding to copy: their capacity can
+# only be declared by profile + bind + apply (set_binding is refused on a managed engine), so
+# the seed plans them on every local engine once their catalog model is approved. worker-faces
+# runs one replica with concurrency 1, on CPU (no gpu_ref)
+IMPLIED_LOCAL_BINDINGS = {"faces": {"workers": 1, "executions_per_worker": 1}}
 
 
 def reason_text(code):
@@ -300,6 +305,15 @@ def engine_plans(db, report):
             .filter_by(engine_id=engine.id)
             .distinct()
         }
+        implied = {}
+        if engine.adapter_type == "local":
+            # Only when approved: a feature switched off leaves no skip behind
+            implied = {
+                f: b
+                for f, b in IMPLIED_LOCAL_BINDINGS.items()
+                if f in d["features"] and f not in configured and _approved_model("local", f)
+            }
+            configured |= set(implied)
         attr = db.get(EngineAttributes, engine.id)
         env = attr.environment if attr else installation_environment()
         for feature in sorted(configured):
@@ -334,7 +348,9 @@ def engine_plans(db, report):
                     continue
                 binding = {
                     k: v
-                    for k, v in (config["features"][feature] or {}).items()
+                    for k, v in (
+                        implied.get(feature) or config["features"][feature] or {}
+                    ).items()
                     if v is not None
                 }
                 gpu = next(

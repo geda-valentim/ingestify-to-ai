@@ -64,6 +64,7 @@ def _global_args(argv, subcommand):
         ("worker", None),
         ("worker-audio", None),
         ("worker-vision", None),
+        ("worker-faces", None),
     ],
 )
 def test_ps_carries_the_service_profile(agent_module, tmp_path, monkeypatch, service, profile):

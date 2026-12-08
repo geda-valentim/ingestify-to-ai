@@ -115,12 +115,64 @@ containers para o lugar errado.
 ## 1. Capacidade local (obrigatório antes da rota)
 
 Com a rota ativa, toda execução passa pelo despachante, que coloca no motor local só o que o binding
-declara. Declare a capacidade do `worker-faces` (concorrência 1 por réplica), sem GPU:
+declara. O motor `local` é gerenciado pelo controle de engines, então `set-capacity local faces`
+é recusado (`RUNTIME_OPERATION_REQUIRED`). A capacidade do `worker-faces` entra pelo caminho de
+perfil: perfil publicado → vínculo → `apply_profile` → readiness.
+
+**1a. Registrar o `worker-faces` no host agent.** O agente só opera serviços registrados. Depois do
+deploy desta mudança, re-registre o host como em "Re-registrar o host"
+([engine-control-bootstrap.md](engine-control-bootstrap.md#re-registrar-o-host)), com **os mesmos
+argumentos do registro original** e mais `--service worker-faces`:
 
 ```bash
-$E set-capacity local faces --workers 1      # ou o número de réplicas de FACES_WORKER_REPLICAS
-$E list
+python3 scripts/register_engine_host.py <argumentos originais> --service worker-faces
 ```
+
+Os argumentos originais estão no backup `/etc/ingestify/engine-host.json.$stamp` (chaves
+`host_id`, `api_url`, `manifests`, `services`, `gpu_uuids`). Não copie o arquivo para lugar
+nenhum: ele guarda o token do host. Sem o registro, o vínculo falha com `SERVICE_NOT_REGISTERED`.
+
+**1b. Perfil e vínculo.** Com `FACE_ANALYSIS_ENABLED=true` na API, o catálogo aprova o modelo
+`faces-local` (os mesmos modelos do `faces-modal`, em CPU, sem VRAM). No primeiro heartbeat do host
+re-registrado, o seed cria e publica:
+
+- `Padrão — Faces (MediaPipe + EmotiEffLib)` (seed `catalog:faces-local:local`);
+- `Local workers — faces` (seed `engine:<id do motor local>:faces`): `workers=1`,
+  `executions_per_worker=1`, réplicas desejadas e máximas 1, sem `gpu_ref`, sem CPU nem memória
+  (valem os tetos do compose, 1 CPU e 2 GiB). O seed já vincula esse perfil ao motor `local`.
+
+Para conferir ou repetir:
+
+```bash
+docker compose exec -T api python -m shared.access.seed --dry-run --json   # só mostra o plano
+docker compose exec -T api python -m shared.access.seed                    # cria, publica, vincula
+```
+
+`SERVICE_NOT_REGISTERED` ou `HOST_AGENT_NOT_READY` no item `engine:…:faces`: volte ao 1a ou
+confira o agente (`journalctl -u ingestify-engine-host-agent`). O vínculo grava só o perfil
+desejado: nada é recriado e o binding efetivo ainda não muda.
+
+**1c. Aplicar.** Em **Admin → Engines → Local workers → faces**, planeje e execute `apply_profile`
+(ou `POST /admin/engines/<id>/operation-plans` com `{"type": "apply_profile", "feature": "faces",
+...}` e depois `POST /admin/engines/<id>/operations`). O agente recria o `worker-faces` com a imagem
+registrada, `DEVICE=cpu` e `--concurrency=1`, sem GPU, e espera cada processo do Celery passar no
+readiness de faces: as mesmas verificações do heartbeat `faces:worker:heartbeat` (runtimes,
+pesos com sha256, `FACE_ANALYSIS_ENABLED`). Com `FACE_ANALYSIS_ENABLED=false` no `worker-faces`, ou
+pesos ausentes, a operação termina em `MODEL_READINESS_TIMEOUT` e nada é publicado.
+
+**Atenção:** a drenagem do `apply_profile` vale para a engine local inteira. As execuções locais
+`reserved` (transcrição, visão, páginas) voltam à fila, e a operação espera as que estão rodando.
+Rode fora de pico.
+
+Ao terminar, o binding efetivo passa a ter `faces`:
+
+```bash
+$E list        # confira: local faces workers=1
+```
+
+Depois do primeiro `apply_profile`, o `worker-faces` passa a ser um serviço gerenciado: o deploy
+não o recria mais. Depois de um deploy que mude a imagem dele, re-registre com `--use-built-image` e
+rode `apply_profile` de novo ([deploy.md](deploy.md#serviços-gerenciados-re-registrar)).
 
 ## 2. Declarar faces nas contas (CPU)
 
