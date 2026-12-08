@@ -94,7 +94,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # requested feature's app).
 # 1.20.1: patch (every engine process receives FACE_ANALYSIS_ENABLED, so a faces Modal deploy
 # no longer fails with MODEL_METADATA_CHANGED).
-API_VERSION = "1.20.1"
+# 1.20.2: patch (local faces execution profile on the managed local engine: catalog faces-local,
+# seed, readiness, worker-faces as a host service).
+API_VERSION = "1.20.2"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
