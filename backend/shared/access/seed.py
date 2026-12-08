@@ -3,7 +3,8 @@ Default execution profiles of an installation (spec 0020).
 
 Seeds, as the root user, a published profile for every approved catalog model
 ("Padrão — <model>") and for every engine x feature already configured
-("<engine> — <feature>"), then binds each engine profile to its engine when that
+("<engine> — <feature>"; on a local engine also the features of IMPLIED_LOCAL_BINDINGS, such
+as faces, once their catalog model is approved), then binds each engine profile to its engine when that
 engine/feature has no runtime profile yet. Everything goes through the library
 service (`create_profile`, `publish`, `bind`, `set_attributes`): validation,
 model fingerprint, epoch and audit stay the same as through the API. Seeding and

@@ -133,15 +133,16 @@ Os argumentos originais estão no backup `/etc/ingestify/engine-host.json.$stamp
 nenhum: ele guarda o token do host. Sem o registro, o vínculo falha com `SERVICE_NOT_REGISTERED`.
 
 **1b. Perfil e vínculo.** Com `FACE_ANALYSIS_ENABLED=true` na API, o catálogo aprova o modelo
-`faces-local` (os mesmos modelos do `faces-modal`, em CPU, sem VRAM). No primeiro heartbeat do host
-re-registrado, o seed cria e publica:
+`faces-local` (os mesmos modelos do `faces-modal`, em CPU, sem VRAM). Rode o seed: ele cria e
+publica:
 
 - `Padrão — Faces (MediaPipe + EmotiEffLib)` (seed `catalog:faces-local:local`);
 - `Local workers — faces` (seed `engine:<id do motor local>:faces`): `workers=1`,
   `executions_per_worker=1`, réplicas desejadas e máximas 1, sem `gpu_ref`, sem CPU nem memória
   (valem os tetos do compose, 1 CPU e 2 GiB). O seed já vincula esse perfil ao motor `local`.
 
-Para conferir ou repetir:
+O heartbeat do host só repete o seed quando o host volta depois de mais de 30 s calado ou quando o
+hash dos manifests muda, e o re-registro pode não causar nenhum dos dois. Por isso, rode o seed à mão:
 
 ```bash
 docker compose exec -T api python -m shared.access.seed --dry-run --json   # só mostra o plano
@@ -152,13 +153,25 @@ docker compose exec -T api python -m shared.access.seed                    # cri
 confira o agente (`journalctl -u ingestify-engine-host-agent`). O vínculo grava só o perfil
 desejado: nada é recriado e o binding efetivo ainda não muda.
 
-**1c. Aplicar.** Em **Admin → Engines → Local workers → faces**, planeje e execute `apply_profile`
-(ou `POST /admin/engines/<id>/operation-plans` com `{"type": "apply_profile", "feature": "faces",
-...}` e depois `POST /admin/engines/<id>/operations`). O agente recria o `worker-faces` com a imagem
+**1c. Aplicar.** Antes, confira que o heartbeat do `worker-faces` diz `ready: true`. O readiness do
+apply usa as mesmas verificações:
+
+```bash
+docker compose exec -T redis redis-cli --raw GET faces:worker:heartbeat   # "faces": {"enabled": true, "ready": true, ...}
+```
+
+Na página da engine `Local workers`, feature `faces`, rode a ação **Aplicar perfil**
+(`apply_profile`). Pela API: `POST /admin/engines/<id>/operation-plans` com
+`{"type": "apply_profile", "feature": "faces", "engine_version": <versão>}` e depois
+`POST /admin/engines/<id>/operations` com o `plan_id`/`plan_hash` e o header `Idempotency-Key`. O agente recria o `worker-faces` com a imagem
 registrada, `DEVICE=cpu` e `--concurrency=1`, sem GPU, e espera cada processo do Celery passar no
 readiness de faces: as mesmas verificações do heartbeat `faces:worker:heartbeat` (runtimes,
 pesos com sha256, `FACE_ANALYSIS_ENABLED`). Com `FACE_ANALYSIS_ENABLED=false` no `worker-faces`, ou
-pesos ausentes, a operação termina em `MODEL_READINESS_TIMEOUT` e nada é publicado.
+pesos ausentes, a verificação esgota em `MODEL_READINESS_TIMEOUT` (180 s) e nada é publicado. Como o
+container já foi recriado, a operação termina em `needs_attention` e o recurso
+`local:<host>:service:worker-faces` fica em manutenção: as faces da rota não são admitidas. Corrija
+o `worker-faces` e peça a recuperação da operação (`POST /admin/engine-operations/<id>/recover`).
+A recuperação só observa o estado, sem recriar nada.
 
 **Atenção:** a drenagem do `apply_profile` vale para a engine local inteira. As execuções locais
 `reserved` (transcrição, visão, páginas) voltam à fila, e a operação espera as que estão rodando.
