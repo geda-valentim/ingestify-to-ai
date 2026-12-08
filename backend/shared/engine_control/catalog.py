@@ -110,6 +110,21 @@ def profiles():
             approved=s.face_analysis_enabled and "faces" in FEATURES,
         ),
         dict(
+            # worker-faces (CPU, compose caps 1 cpu / 2 GiB): the local step of a faces route.
+            # Same models and approval rule as faces-modal, but nothing leaves the host. No
+            # GPU, so no VRAM footprint, and a binding with gpu_ref/gpu_type is refused
+            id="faces-local",
+            title="Faces (MediaPipe + EmotiEffLib)",
+            feature="faces",
+            adapters=["local"],
+            backend="mediapipe+onnxruntime",
+            model=faces_protocol.PROFILE,
+            revision=faces_protocol.manifest()["manifest_version"],
+            footprint_gb=0.0,
+            device="cpu",
+            approved=s.face_analysis_enabled and "faces" in FEATURES,
+        ),
+        dict(
             id="live-local",
             title=f"Live Whisper {s.whisper_model}",
             feature="live-transcription",

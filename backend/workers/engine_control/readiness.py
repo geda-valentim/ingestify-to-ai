@@ -96,6 +96,22 @@ def ensure():
                 describer = get_image_describer()
                 describer.describe(p, {"task": "<CAPTION>"})
             base["device"] = describer.device
+        elif feature == "faces":
+            # The same facts the faces heartbeat (faces:worker:heartbeat) and
+            # GET /images/faces/capabilities report: runtimes at the pinned versions, the
+            # native libraries load, weights present with the manifest's sha256, and
+            # FACE_ANALYSIS_ENABLED. CPU only: worker-faces never sees a GPU.
+            from workers.vision.faces import capabilities
+
+            faces = capabilities()
+            if not faces["ready"]:
+                reasons = sorted(
+                    f"{stage}:{state['reason']}"
+                    for stage, state in faces["stages"].items()
+                    if not state["ready"]
+                )
+                raise RuntimeError("Faces probe failed: " + ", ".join(reasons))
+            base["device"] = "cpu"
         else:
             raise RuntimeError("Unsupported readiness feature")
         expected = os.environ.get("INGESTIFY_EXPECTED_DEVICE", "cpu")

@@ -4,6 +4,7 @@ SERVICES = {
     "worker",
     "worker-audio",
     "worker-vision",
+    "worker-faces",  # CPU only (faces-local); compose caps 1 cpu / 2 GiB, no GPU device
     "worker-live",
     "worker-dispatch",
     "worker-remote",
