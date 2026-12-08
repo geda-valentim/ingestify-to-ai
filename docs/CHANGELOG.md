@@ -2,6 +2,21 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: capacidade local de faces pelo engine control (API 1.20.2)
+
+**Por que é patch:** sem mudança na API; destrava a configuração que a rota de faces exige.
+
+**Correção**
+- **#166:** a engine local gerenciada recusava `set-capacity local faces` e não havia perfil local
+  de faces. Agora há o perfil de catálogo `faces-local` (CPU, sem VRAM), o seed publica e vincula
+  "<engine> — faces", a prontidão de faces é verificada e o `worker-faces` pode ser registrado no
+  host agent.
+
+**Rollout**
+- Deploy; registrar o host de novo com `--service worker-faces`; rodar o seed; aplicar o perfil de
+  faces fora do pico (a drenagem vale para a engine local inteira). Depois disso o deploy não
+  recria mais o `worker-faces`: ele passa a ser gerenciado pelo host agent.
+
 ## 2026-12: faces no Modal pode ser publicado (API 1.20.1)
 
 **Por que é patch:** correção de configuração, sem mudança na API.
