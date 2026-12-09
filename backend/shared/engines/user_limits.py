@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from shared import service_tiers
 from shared.engines import budget
 from shared.models import AdminAudit, Engine, FeatureRoute, User
 
@@ -103,6 +104,10 @@ def view(db: Session, user: User, now: Optional[datetime] = None) -> Dict[str, A
     settled = budget.user_settled(db, user.id, start)
     reserved = budget.user_reserved(db, user.id, start)
     committed = settled + reserved
+    weighted = budget.user_committed_weighted(db, user.id, start)
+    # remaining_usd is what still fits under the limit, so it subtracts what the
+    # dispatcher compares with it: the weighted total with service tiers on (CA11)
+    against_limit = weighted if service_tiers.enabled() else committed
     override = _dec(user.remote_spend_limit_usd)
     features = []
     for feature, route_limit in _route_limits(db):
@@ -112,7 +117,7 @@ def view(db: Session, user: User, now: Optional[datetime] = None) -> Dict[str, A
             "route_limit_usd": _money(route_limit),
             "limit_usd": _money(limit),
             "limit_source": "user" if override is not None else ("route" if route_limit is not None else "none"),
-            "remaining_usd": _money(max(ZERO, limit - committed)) if limit is not None else None,
+            "remaining_usd": _money(max(ZERO, limit - against_limit)) if limit is not None else None,
         })
     return {
         "user_id": user.id,
@@ -122,6 +127,8 @@ def view(db: Session, user: User, now: Optional[datetime] = None) -> Dict[str, A
         "settled_usd": float(settled),
         "reserved_usd": float(reserved),
         "committed_usd": float(committed),
+        # What the dispatcher compares with the limit while service tiers are on (spec 0025 CA11)
+        "committed_weighted_usd": float(weighted),
         "features": features,
     }
 

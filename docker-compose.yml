@@ -157,6 +157,8 @@ services:
       # worker-vision; see the worker-vision service and docs/GPU.md.
       - ENABLE_IMAGE_DESCRIPTION=${ENABLE_IMAGE_DESCRIPTION:-true}
       - FACE_ANALYSIS_ENABLED=${FACE_ANALYSIS_ENABLED:-false}
+      # Service tiers (spec 0025): off = every request runs as standard, routing as before
+      - ENGINE_SERVICE_TIERS_ENABLED=${ENGINE_SERVICE_TIERS_ENABLED:-false}
       - FACE_MODEL_CACHE_DIR=${FACE_MODEL_CACHE_DIR:-/models/faces}
       - VISION_FULL_TASK_TIMEOUT_SECONDS=${VISION_FULL_TASK_TIMEOUT_SECONDS:-900}
       - VISION_QUEUE=${VISION_QUEUE:-ingestify-vision}
@@ -465,6 +467,8 @@ services:
     environment:
       - CELERY_WORKER_NAME=ingestify-dispatch
       - ENGINES_DISPATCH_BEAT=true
+      # Service tiers (spec 0025): off = every request runs as standard, routing as before
+      - ENGINE_SERVICE_TIERS_ENABLED=${ENGINE_SERVICE_TIERS_ENABLED:-false}
       - MONITORING_ENABLED=false
       - DEVICE=cpu
       - PROBE_MAX_BYTES=${PROBE_MAX_BYTES:-8388608}
@@ -488,10 +492,12 @@ services:
       context: .
       dockerfile: docker/Dockerfile.remote
     profiles: ["engines"]
-    command: celery -A workers.celery_app worker --loglevel=info --pool=threads --concurrency=${REMOTE_WORKER_CONCURRENCY:-24} -Q ingestify-remote,ingestify-remote-ctl -n ingestify-remote@%h -B --schedule /tmp/celerybeat-remote
+    command: celery -A workers.celery_app worker --loglevel=info --pool=threads --concurrency=${REMOTE_WORKER_CONCURRENCY:-32} -Q ingestify-remote,ingestify-remote-ctl -n ingestify-remote@%h -B --schedule /tmp/celerybeat-remote
     environment:
       # Engine features and catalog approvals read it (faces-modal is approved only when on)
       - FACE_ANALYSIS_ENABLED=${FACE_ANALYSIS_ENABLED:-false}
+      # Service tiers (spec 0025): off = every request runs as standard, routing as before
+      - ENGINE_SERVICE_TIERS_ENABLED=${ENGINE_SERVICE_TIERS_ENABLED:-false}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_HOST=${REDIS_HOST:-redis}
       - REDIS_PORT=${REDIS_PORT:-6379}
@@ -539,7 +545,7 @@ services:
       - VISION_CAPTION_TASK=${VISION_CAPTION_TASK:-<MORE_DETAILED_CAPTION>}
       - MONITORING_ENABLED=false
       - ENGINES_REMOTE_BEAT=true
-      - REMOTE_WORKER_CONCURRENCY=${REMOTE_WORKER_CONCURRENCY:-24}
+      - REMOTE_WORKER_CONCURRENCY=${REMOTE_WORKER_CONCURRENCY:-32}
       - REMOTE_MAX_CONCURRENT_UPLOADS=${REMOTE_MAX_CONCURRENT_UPLOADS:-4}
       - REMOTE_FACES_MAX_PREPARED=${REMOTE_FACES_MAX_PREPARED:-2}
       - ENGINE_SECRETS_PUBLIC_KEY=${ENGINE_SECRETS_PUBLIC_KEY:-}
@@ -577,6 +583,8 @@ services:
     environment:
       # Engine features and catalog approvals read it (faces-modal is approved only when on)
       - FACE_ANALYSIS_ENABLED=${FACE_ANALYSIS_ENABLED:-false}
+      # Service tiers (spec 0025): off = every request runs as standard, routing as before
+      - ENGINE_SERVICE_TIERS_ENABLED=${ENGINE_SERVICE_TIERS_ENABLED:-false}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDIS_HOST=${REDIS_HOST:-redis}
       - REDIS_PORT=${REDIS_PORT:-6379}

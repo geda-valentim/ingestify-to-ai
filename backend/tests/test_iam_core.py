@@ -109,6 +109,8 @@ EXPECTED_ROLES = {
         "platform.settings.read", "platform.settings.update", "platform.routing.read",
         "platform.routing.update", "platform.audit.read", "platform.users.read", "platform.users.update",
         "engines.remote.use",
+        # service_tier=priority (spec 0025 §4.5): platform_admin only, no new role
+        "engines.service_tier.priority",
         "iam.bindings.read", "iam.bindings.manage",
     },
     "platform_operator": {

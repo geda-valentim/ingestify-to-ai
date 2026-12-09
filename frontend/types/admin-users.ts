@@ -47,6 +47,11 @@ export interface RemoteSpend {
   reserved_usd: number;
   /** settled + reserved: the figure compared with the limit before each remote run. */
   committed_usd: number;
+  /**
+   * committed_usd with each run multiplied by its service tier's cap_weight (spec 0025;
+   * priority weighs 2 by default). With tiers on, the dispatcher compares this one with the limit.
+   */
+  committed_weighted_usd: number;
   features: RemoteSpendFeature[];
 }
 

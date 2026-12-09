@@ -282,6 +282,9 @@ def get_my_remote_spend(
 
     - `committed_usd` = `settled_usd` (liquidado) + `reserved_usd` (reservado em andamento): é o valor
       comparado com o teto antes de cada execução remota.
+    - `committed_weighted_usd`: a mesma soma com cada execução multiplicada pelo `cap_weight` do seu nível de
+      serviço (`priority` pesa 2 por padrão). Com os níveis de serviço ligados, é este o valor comparado com o
+      teto.
     - `features[].limit_usd`: o teto efetivo (`override_usd` definido por um admin, senão o
       `user_period_limit_usd` da rota; `null` = sem teto por usuário; `0` = não roda remoto).
     - O período é o da engine remota (dia de corte e fuso dela); com corte no dia 1, o mês do calendário.

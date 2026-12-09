@@ -335,6 +335,26 @@ def annotate_openapi(schema, routes):
         operation = schema['paths'][path]['post']
         operation['x-contract-notes'] = ['Operações compostas exigem Idempotency-Key. Mesma chave e payload retornam o mesmo job; payload divergente retorna 409 e job excluído retorna 410. wait=false retorna 202; wait=true pode retornar 504 mantendo o job. Full sem perfil conserva v1; v2 inclui rostos e expressões.']
         operation['responses'].update({'409': {'description': 'Chave utilizada com outra solicitação.'}, '410': {'description': 'Job da chave excluído; envie uma chave nova.'}})
+    # service_tier (spec 0025) on the image and face routes, in their envelope (`error_code`)
+    for path in ('/images/describe', '/images/describe/upload', '/images/ocr', '/images/ocr/upload',
+                 '/images/analyze', '/images/analyze/upload', '/images/faces', '/images/faces/upload'):
+        responses = schema['paths'][path]['post']['responses']
+        responses['403'] = {'description': '`{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: '
+                                           '`service_tier=priority` (ou o padrão `priority` da API key) sem a permissão '
+                                           '`engines.service_tier.priority`.'}
+        responses['422']['description'] = (
+            responses['422'].get('description', 'Validation Error') + '. Também `{"detail": {"error_code", "message", '
+            '"job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou '
+            '`SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é '
+            '`flex` e `job_id` traz o job a consultar).')
+    # default_service_tier of an API key (spec 0025), in the `detail.code` envelope
+    for path, method in (('/api-keys/', 'post'), ('/api-keys/{key_id}', 'patch')):
+        responses = schema['paths'][path][method]['responses']
+        responses['403'] = {'description': '`{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: '
+                                           '`default_service_tier=priority` sem a permissão `engines.service_tier.priority`.'}
+        responses['422']['description'] = (
+            responses['422'].get('description', 'Validation Error') + '. Também `{"detail": {"code": '
+            '"SERVICE_TIER_INVALID", "message"}}`: `default_service_tier` fora de standard|priority|flex.')
     # Public status routes: their own group instead of Conversion / "default"
     for path in ('/', '/health'):
         schema['paths'][path]['get']['tags'] = ['Status']
@@ -357,26 +377,35 @@ def annotate_openapi(schema, routes):
 
 _LOCATION_422 = ["FOLDER_LIMIT", "PROJECT_LIMIT", "PROJECT_REQUIRED", "PROJECT_ARCHIVED",
                  "INVALID_LOCATION", "INVALID_TAGS"]
+# service_tier (spec 0025): these routes take no `wait`, so SERVICE_TIER_REQUIRES_ASYNC never applies
+_TIER_403 = {403: ["SERVICE_TIER_NOT_ALLOWED"]}
 _VALIDATION_422 = "FastAPI: `{\"detail\": [...], \"code\": \"FILE_MISSING\" | \"VALIDATION_ERROR\"}`"
 _JOB_CREATION_ERRORS = {
     "upload": {
         400: ["FILE_EMPTY"],
-        422: ["INVALID_FILE_FORMAT", *_LOCATION_422, "INVALID_TRANSCRIPTION_OPTIONS", "INVALID_CALLBACK_URL"],
+        422: ["INVALID_FILE_FORMAT", *_LOCATION_422, "INVALID_TRANSCRIPTION_OPTIONS", "INVALID_CALLBACK_URL",
+              "SERVICE_TIER_INVALID"],
         503: ["QUEUE_UNAVAILABLE", "DATABASE_UNAVAILABLE", "DIARIZATION_NOT_READY"],
+        **_TIER_403,
     },
     "convert": {
         400: ["FILE_EMPTY", "INVALID_SOURCE_TYPE", "FILE_REQUIRED", "SOURCE_REQUIRED", "SOURCE_TOKEN_REQUIRED"],
-        422: ["INVALID_FILE_FORMAT", *_LOCATION_422, "INVALID_TRANSCRIPTION_OPTIONS", "INVALID_CALLBACK_URL"],
+        422: ["INVALID_FILE_FORMAT", *_LOCATION_422, "INVALID_TRANSCRIPTION_OPTIONS", "INVALID_CALLBACK_URL",
+              "SERVICE_TIER_INVALID"],
         503: ["QUEUE_UNAVAILABLE", "DATABASE_UNAVAILABLE", "DIARIZATION_NOT_READY"],
+        **_TIER_403,
     },
     "transcribe": {
         400: ["FILE_EMPTY"],
-        422: ["UNSUPPORTED_MEDIA_FORMAT", "INVALID_OUTPUT_FORMAT", *_LOCATION_422, "INVALID_TRANSCRIPTION_OPTIONS", "INVALID_CALLBACK_URL"],
+        422: ["UNSUPPORTED_MEDIA_FORMAT", "INVALID_OUTPUT_FORMAT", *_LOCATION_422, "INVALID_TRANSCRIPTION_OPTIONS",
+              "INVALID_CALLBACK_URL", "SERVICE_TIER_INVALID"],
         503: ["TRANSCRIPTION_DISABLED", "QUEUE_UNAVAILABLE", "DATABASE_UNAVAILABLE", "DIARIZATION_NOT_READY"],
+        **_TIER_403,
     },
 }
 _EXAMPLES = {
     400: ("FILE_EMPTY", "Arquivo enviado está vazio"),
+    403: ("SERVICE_TIER_NOT_ALLOWED", "service_tier=priority exige a permissão engines.service_tier.priority."),
     413: ("FILE_TOO_LARGE", "Arquivo muito grande. Máximo: 50MB"),
     422: ("FOLDER_LIMIT", "Limite de 10000 pastas atingido neste projeto"),
     500: ("JOB_CREATE_FAILED", "Erro ao criar job"),

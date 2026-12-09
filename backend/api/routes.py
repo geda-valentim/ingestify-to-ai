@@ -76,6 +76,7 @@ from shared.engines import dispatch as engine_dispatch
 from shared.engines import usage_stats
 from shared.iam.decide import Decider
 from shared import page_retry
+from shared import service_tiers
 from shared.transcription import is_media_filename
 from api.transcription_options import admission as transcription_admission, media_input_kind
 from api.openapi_docs import API_VERSION, job_creation_responses
@@ -210,8 +211,35 @@ def _checked_callback_url(callback_url) -> Optional[str]:
         raise HTTPException(status_code=422, detail={"code": "INVALID_CALLBACK_URL", "message": str(e)}) from None
 
 
+def _service_tier(request, current_user: User, db: Session, requested, *, wait: bool = False):
+    """
+    The request's service tier (spec 0025), refused in this family's envelope:
+    `{"detail": {"code": "SERVICE_TIER_*", "message"}}`. Called before anything is
+    written, so a refused tier leaves no job, file or project behind.
+    """
+    state = getattr(request, "state", None)
+    try:
+        return service_tiers.resolve(
+            requested, api_key=getattr(state, "api_key", None), wait=wait is True,
+            allowed=lambda: service_tiers.can_request_priority(db, current_user))
+    except service_tiers.ServiceTierError as exc:
+        raise _coded(exc.status_code, exc.code) from None
+
+
+def _tier_fields(tier, job: Optional[Job] = None) -> dict:
+    """
+    service_tier_requested / service_tier of a job-creating answer. A duplicate is not
+    processed again, so it reports the tier of the existing job.
+    """
+    if tier is None:
+        return {}
+    applied = service_tiers.of(getattr(job, "service_tier", None)) if job is not None else tier.applied
+    return {"service_tier_requested": tier.requested, "service_tier": applied}
+
+
 def _duplicate_response(db: Session, existing_job: Job, upload_location, message: str,
-                        purge_source: bool, callback_url: Optional[str] = None) -> JobCreatedResponse:
+                        purge_source: bool, callback_url: Optional[str] = None,
+                        tier=None) -> JobCreatedResponse:
     """
     The answer to a request for a file already processed in this project: the
     existing job. With `purge_source=true` the option is recorded on that job and,
@@ -244,6 +272,7 @@ def _duplicate_response(db: Session, existing_job: Job, upload_location, message
         duplicate=True,
         source_available=source_available(existing_job),
         **existing_job_location(db, existing_job, upload_location),
+        **_tier_fields(tier, existing_job),
     )
 
 
@@ -275,6 +304,7 @@ async def upload_and_convert(
     page_images: bool = Form(False, description=PAGE_IMAGES_FORM_DESCRIPTION),
     describe_images: bool = Form(False, description=DESCRIBE_IMAGES_FORM_DESCRIPTION),
     ocr_images: bool = Form(False, description=OCR_IMAGES_FORM_DESCRIPTION),
+    service_tier: Optional[str] = Form("auto", description=service_tiers.DESCRIPTION),
     request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("documents.convert")),
@@ -415,6 +445,7 @@ async def upload_and_convert(
     """
     tag_list = parse_tags_or_422(tags)
     callback_url = _checked_callback_url(callback_url)
+    tier = _service_tier(request, current_user, db, service_tier)
     # Where the job goes, decided before anything is written (422/404 here leave no file behind)
     plan = prepare_upload_location(db, current_user, request, location)
     redis_client = get_redis_client()
@@ -457,7 +488,7 @@ async def upload_and_convert(
             return _duplicate_response(
                 db, existing_job, upload_location,
                 render("DUPLICATE_DOCUMENT", job_id=existing_job.id),
-                purge_source, callback_url)
+                purge_source, callback_url, tier)
 
         # Generate job ID for new file
         job_id = uuid4()
@@ -501,6 +532,7 @@ async def upload_and_convert(
                 transcription_profile=transcription_profile,
                 transcription_profile_hash=transcription_profile_hash,
                 callback_url=callback_url,
+                service_tier=tier.applied,
             )
             db.add(db_job)
             set_job_tags(db_job, tag_list)
@@ -561,7 +593,8 @@ async def upload_and_convert(
                     options=options,
                 )
 
-            _enqueue_maybe_routed(filename, job_id, temp_file_path, current_user, file_size_bytes, enqueue, options=options, known_media=known_media)
+            _enqueue_maybe_routed(filename, job_id, temp_file_path, current_user, file_size_bytes, enqueue, options=options,
+                                  known_media=known_media, service_tier=tier.applied)
             logger.info(f"MAIN JOB {job_id} enqueued to Celery successfully")
 
         except ImportError as e:
@@ -606,6 +639,7 @@ async def upload_and_convert(
             message=reprocess_note or render("JOB_QUEUED"),
             project=upload_location.project_info(),
             folder=upload_location.folder_info(),
+            **_tier_fields(tier),
         )
     finally:
         # Remove the staged upload unless it was moved to the job directory
@@ -629,7 +663,7 @@ def _engine_celery():
 
 
 def _enqueue_maybe_routed(filename, job_id, file_path, user, file_size_bytes, enqueue,
-                          *, options=None, known_media=None) -> None:
+                          *, options=None, known_media=None, service_tier=None) -> None:
     """
     Send known audio/video through Compute with the durable admission options.
     Unknown sources are classified after download, using their stored snapshot.
@@ -658,6 +692,7 @@ def _enqueue_maybe_routed(filename, job_id, file_path, user, file_size_bytes, en
                                                       {**engine_dispatch.DEFAULT_TRANSCRIPTION_OPTIONS, **(options or {})},
                                                       queue),
         today=enqueue, celery=_engine_celery(), media_bytes=file_size_bytes, session_factory=SessionLocal,
+        service_tier=service_tier,
     )
 
 
@@ -795,6 +830,7 @@ async def transcribe_audio(
     diarize: Optional[bool] = Form(None, description="Identificar falantes; omitido usa o padrão do provider"),
     min_speakers: Optional[int] = Form(None, ge=1, le=20),
     max_speakers: Optional[int] = Form(None, ge=1, le=20),
+    service_tier: Optional[str] = Form("auto", description=service_tiers.DESCRIPTION),
     request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("audio.transcribe")),
@@ -896,6 +932,7 @@ async def transcribe_audio(
 
     tag_list = parse_tags_or_422(tags)
     callback_url = _checked_callback_url(callback_url)
+    tier = _service_tier(request, current_user, db, service_tier)
     redis_client = get_redis_client()
 
     filename = sanitize_upload_filename(file.filename)
@@ -955,7 +992,7 @@ async def transcribe_audio(
             return _duplicate_response(
                 db, existing_job, upload_location,
                 render("DUPLICATE_AUDIO", job_id=existing_job.id),
-                purge_source, callback_url)
+                purge_source, callback_url, tier)
 
         # Generate job ID for new file
         job_id = uuid4()
@@ -997,6 +1034,7 @@ async def transcribe_audio(
                 transcription_profile=transcription_profile,
                 transcription_profile_hash=transcription_profile_hash,
                 callback_url=callback_url,
+                service_tier=tier.applied,
             )
             db.add(db_job)
             set_job_tags(db_job, tag_list)
@@ -1070,7 +1108,7 @@ async def transcribe_audio(
                 payload=engine_dispatch.transcription_payload(job_id, temp_file_path, options,
                                                               settings.transcription_queue),
                 today=enqueue, celery=_engine_celery(), media_bytes=file_size_bytes,
-                session_factory=SessionLocal,
+                session_factory=SessionLocal, service_tier=tier.applied,
             )
             logger.info(f"AUDIO JOB {job_id} enqueued to Celery successfully")
 
@@ -1116,6 +1154,7 @@ async def transcribe_audio(
             message=reprocess_note or render("TRANSCRIPTION_JOB_QUEUED"),
             project=upload_location.project_info(),
             folder=upload_location.folder_info(),
+            **_tier_fields(tier),
         )
     finally:
         # Remove the staged upload unless it was moved to the job directory
@@ -1172,6 +1211,7 @@ async def convert_document(
     page_images: bool = Form(False, description=PAGE_IMAGES_FORM_DESCRIPTION),
     describe_images: bool = Form(False, description=DESCRIBE_IMAGES_FORM_DESCRIPTION),
     ocr_images: bool = Form(False, description=OCR_IMAGES_FORM_DESCRIPTION),
+    service_tier: Optional[str] = Form("auto", description=service_tiers.DESCRIPTION),
     request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("documents.convert")),
@@ -1264,6 +1304,7 @@ async def convert_document(
 
     tag_list = parse_tags_or_422(tags)
     callback_url = _checked_callback_url(callback_url)
+    tier = _service_tier(request, current_user, db, service_tier)
 
     known_media = media_input_kind(file.filename, file.content_type) if file else None
     image_mode, page_images = _image_options(image_mode, page_images)
@@ -1328,7 +1369,7 @@ async def convert_document(
                 return _duplicate_response(
                     db, existing_job, upload_location,
                     render("DUPLICATE_DOCUMENT", job_id=existing_job.id),
-                    purge_source, callback_url)
+                    purge_source, callback_url, tier)
 
         # Generate job ID for new conversion
         job_id = uuid4()
@@ -1370,6 +1411,7 @@ async def convert_document(
                 name=job_name,  # Save user-friendly name
                 source_type=source_type,
                 source_url=source if source_type != "file" else None,
+                service_tier=tier.applied,
                 file_size_bytes=file_size_bytes if file_size_bytes > 0 else None,
                 mime_type=mime_type,
                 file_checksum=file_checksum,  # Save checksum for deduplication (only for file uploads)
@@ -1459,7 +1501,8 @@ async def convert_document(
 
             if staging_path:
                 _enqueue_maybe_routed(filename, job_id, task_kwargs["source"], current_user, file_size_bytes,
-                                      enqueue, options=options, known_media=known_media)
+                                      enqueue, options=options, known_media=known_media,
+                                      service_tier=tier.applied)
             else:
                 enqueue()  # URL / Drive / Dropbox: audio is only recognised once the worker downloads it
             logger.info(f"MAIN JOB {job_id} enqueued to Celery successfully")
@@ -1506,6 +1549,7 @@ async def convert_document(
             message=reprocess_note or render("JOB_QUEUED"),
             project=upload_location.project_info(),
             folder=upload_location.folder_info(),
+            **_tier_fields(tier),
         )
     finally:
         # Remove the staged upload unless it was moved to the job directory
@@ -1640,6 +1684,8 @@ def get_job_status(
         "webhook": webhooks.public_state(db_job) if db_job is not None and job_type == "main" else None,
         # Children have no row of their own: they inherit the MAIN job's location
         **_job_location_refs(db, owned_job),
+        # Applied service tier (spec 0025); children show the MAIN job's, which they run at
+        "service_tier": service_tiers.of(owned_job.service_tier) if owned_job is not None else None,
     }
 
     # Add parent_job_id for child jobs (split, page, merge)
@@ -3008,6 +3054,7 @@ async def list_jobs(
             "error": job.error_message,
             "created_at": job.created_at.isoformat() if job.created_at else None,
             "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+            "service_tier": service_tiers.of(job.service_tier),  # spec 0025; old jobs read standard
         }
         if job.total_pages:
             item["total_pages"] = job.total_pages

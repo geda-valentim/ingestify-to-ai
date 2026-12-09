@@ -94,7 +94,9 @@ class RemoteSpendFeature(BaseModel):
     route_limit_usd: Optional[float] = None
     limit_usd: Optional[float] = None
     limit_source: Literal["user", "route", "none"]
-    remaining_usd: Optional[float] = None
+    remaining_usd: Optional[float] = Field(
+        None, description="Quanto ainda cabe no limite: `limit_usd` − `committed_usd`; com os níveis de serviço "
+                          "ligados, `limit_usd` − `committed_weighted_usd`, o total que o dispatcher compara.")
 
 
 class RemoteSpend(BaseModel):
@@ -110,6 +112,12 @@ class RemoteSpend(BaseModel):
     settled_usd: float
     reserved_usd: float
     committed_usd: float
+    # committed_usd with each attempt weighted by its service tier's cap_weight (spec
+    # 0025 CA11): what the dispatcher compares with the limit while tiers are on
+    committed_weighted_usd: float = Field(
+        description="`committed_usd` com cada execução multiplicada pelo `cap_weight` do seu nível de serviço "
+                    "(`priority` pesa 2 por padrão). Com os níveis de serviço ligados, é este valor que o "
+                    "dispatcher compara com o teto; os demais campos continuam em dólares.")
     features: List[RemoteSpendFeature]
 
 
@@ -180,7 +188,8 @@ def get_user_remote_spend(
     """
     Gasto do usuário em engines remotas (pagas) no período de orçamento atual: liquidado (`settled_usd`),
     reservado em andamento (`reserved_usd`) e a soma (`committed_usd`), que é o valor que o dispatcher compara
-    com o teto. `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este
+    com o teto (com os níveis de serviço ligados, compara `committed_weighted_usd`, a mesma soma ponderada pelo
+    `cap_weight` de cada nível). `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este
     usuário (o `override_usd` quando definido, senão o da rota) e quanto ainda cabe. O período é o da engine
     remota (dia de corte e fuso dela; com corte no dia 1, o mês do calendário).
     """

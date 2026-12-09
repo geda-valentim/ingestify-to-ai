@@ -1237,8 +1237,8 @@ print(desired)  # Desired snapshot only; review an operation plan to apply it.`,
           [
             x("platform_admin", "platform_admin"),
             x(
-              "Todas as permissões platform.* e iam.*, mais engines.remote.use. É o papel equivalente ao bootstrap.",
-              "Every platform.* and iam.* permission, plus engines.remote.use. Equivalent to bootstrap.",
+              "Todas as permissões platform.* e iam.*, mais engines.remote.use e engines.service_tier.priority (pedir service_tier=priority). É o papel equivalente ao bootstrap.",
+              "Every platform.* and iam.* permission, plus engines.remote.use and engines.service_tier.priority (requesting service_tier=priority). Equivalent to bootstrap.",
             ),
           ],
           [

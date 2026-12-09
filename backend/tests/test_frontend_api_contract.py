@@ -410,6 +410,22 @@ class TestDeclaredResponseShapes:
         ref = content["application/json"]["schema"]["$ref"].rsplit("/", 1)[-1]
         assert set(schema["components"]["schemas"][ref]["properties"]) >= {"job_id", "source_deleted"}
 
+    def test_job_status_carries_its_service_tier(self, schema):
+        """The job detail badge reads service_tier (spec 0025 CA13): one of the three tiers."""
+        props = schema["components"]["schemas"]["JobStatusResponse"]["properties"]
+        variants = props["service_tier"].get("anyOf", [props["service_tier"]])
+        assert any(set(v.get("enum", [])) == {"standard", "priority", "flex"} for v in variants)
+
+    def test_job_created_reports_the_applied_tier(self, schema):
+        """The upload toast compares service_tier with the tier the form asked for."""
+        props = schema["components"]["schemas"]["JobCreatedResponse"]["properties"]
+        assert {"service_tier_requested", "service_tier"} <= set(props)
+
+    def test_remote_spend_has_the_weighted_total(self, schema):
+        """The user's remote-spend card shows committed_weighted_usd next to committed_usd."""
+        props = schema["components"]["schemas"]["RemoteSpend"]["properties"]
+        assert {"committed_usd", "committed_weighted_usd"} <= set(props)
+
     def test_job_status_pages_use_page_job_info(self, schema):
         """The nullability above only helps if GET /jobs/{id} shares the model."""
         pages = schema["components"]["schemas"]["JobStatusResponse"]["properties"]["pages"]
@@ -534,8 +550,10 @@ class TestLiveResponseShapes:
         job = body["jobs"][0]
         # Exactly the fields the job cards read.
         assert set(job) >= {"job_id", "type", "status", "progress", "name",
-                            "created_at", "completed_at"}
+                            "created_at", "completed_at", "service_tier"}
         assert job["job_id"] == MAIN_JOB_ID
+        # The row's tier badge (spec 0025): a job from before tiers (NULL) reads standard
+        assert job["service_tier"] == "standard"
 
     def test_search_answers_hits_not_jobs(self, app, monkeypatch):
         """

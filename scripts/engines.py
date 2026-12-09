@@ -30,6 +30,14 @@ Manage execution engines (spec 0003) from the server shell.
         [--max-wait 21600]
     python scripts/engines.py routes set document_conversion --step local [--step "modal_1,modal_2,modal_3,modal_4 min_backlog=260"] [--user-limit-usd 5]
     python scripts/engines.py routes set vision --step local [--step "modal_1,modal_2,modal_3,modal_4 min_backlog=15"]
+    python scripts/engines.py routes set vision --step local \
+        --step "modal_1,modal_2 min_backlog=15 rule.priority.min_backlog=1 rule.flex.min_backlog=1 rule.flex.remote_queue_ahead=2" \
+        [--tier "priority cap_weight=2"] [--tier "flex max_wait=43200"]
+        Service tiers (spec 0025): a remote step may list the tiers it takes
+        (tiers=standard,priority; standard is required) and per-tier rules
+        (rule.<priority|flex>.min_wait|min_backlog|remote_queue_ahead=N) that replace
+        the step's base condition, which stays standard's. --tier sets a tier's
+        cap_weight (1-10) and max_wait (seconds). Used only with ENGINE_SERVICE_TIERS_ENABLED.
     python scripts/engines.py routes delete transcription
         Feature routes (spec 0003): with a route, the feature's items queue in the
         backlog and the dispatcher (worker-dispatch, compose profile `engines`)
@@ -244,10 +252,12 @@ def _routes(args) -> int:
                     continue
                 print(f"{v['feature']:<20} {v['state']} v{v['version']} fallback={v['dispatcher_fallback']} "
                       f"max_attempts={v['max_attempts']} on_no_engine={v['on_no_engine']} "
-                      f"max_wait={v.get('max_wait_seconds') or routing.DEFAULT_MAX_WAIT_SECONDS}s")
+                      f"max_wait={v.get('max_wait_seconds') or routing.DEFAULT_MAX_WAIT_SECONDS}s"
+                      + (f" tiers={v['tiers']}" if v.get("tiers") else ""))
                 for s in v["steps"]:
                     slugs = ",".join(e["slug"] or e["id"] for e in s["engines"])
-                    extra = " ".join(f"{k}={s[k]}" for k in ("when", "spend_cap", "scale_out_after_seconds") if s.get(k))
+                    extra = " ".join(f"{k}={s[k]}" for k in ("when", "spend_cap", "scale_out_after_seconds",
+                                                             "tiers", "tier_rules") if s.get(k))
                     print(f"  {s['position']}. [{slugs}] {s['group_strategy']} {extra}")
             return 0
         if args.action == "set":
@@ -257,6 +267,7 @@ def _routes(args) -> int:
                 fail_after_seconds=args.fail_after, remote_allowed_for=args.remote_allowed_for,
                 user_period_limit_usd=args.user_limit_usd, remote_data_notice=args.remote_data_notice,
                 max_wait_seconds=args.max_wait,
+                tiers=dict(routing.parse_tier(text) for text in args.tier) or None,
             )
             route, warnings = routing.put_route(db, args.feature, spec, version=None, actor_user_id=None,
                                                 auth_method="cli")
@@ -499,6 +510,9 @@ def main(argv=None) -> int:
     routes_set.add_argument("--max-wait", type=int,
                             help="seconds an item may wait in the backlog before it fails with QUEUE_WAIT_EXCEEDED "
                                  "(default 21600 = 6 h)")
+    routes_set.add_argument("--tier", action="append", default=[],
+                            help='a service tier\'s route-wide values, e.g. "priority cap_weight=2" or '
+                                 '"flex max_wait=43200" (spec 0025)')
     routes_delete = routes_sub.add_parser("delete")
     routes_delete.add_argument("feature")
 

@@ -7,6 +7,9 @@ from datetime import datetime
 from uuid import UUID
 from enum import Enum
 
+from shared.service_tiers import APPLIED_DESCRIPTION as SERVICE_TIER_APPLIED_DESCRIPTION
+from shared.service_tiers import DESCRIPTION as SERVICE_TIER_DESCRIPTION
+
 
 class JobType(str, Enum):
     """Tipos de jobs no sistema"""
@@ -109,6 +112,28 @@ class UploadFolderInfo(BaseModel):
     created: bool
 
 
+def _tier_as_sent(value):
+    """
+    A `service_tier` (or `default_service_tier`) of a JSON body kept as sent, so that
+    shared.service_tiers refuses anything outside the list with its own 422
+    SERVICE_TIER_INVALID in the endpoint's envelope (spec 0025 CA5). Typed `str`, a
+    number, a boolean or a list would be refused first by pydantic with the generic
+    validation error; its repr is never a valid tier.
+    """
+    if value is None or isinstance(value, str):
+        return value
+    return repr(value)
+
+
+SERVICE_TIER_REQUESTED_FIELD_DESCRIPTION = (
+    "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+)
+SERVICE_TIER_RESPONSE_FIELD_DESCRIPTION = (
+    "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão "
+    "desligados no servidor, sempre `standard`."
+)
+
+
 class JobCreatedResponse(BaseModel):
     job_id: UUID
     status: Literal["queued"]
@@ -122,6 +147,10 @@ class JobCreatedResponse(BaseModel):
     # Só em duplicatas: o original do job existente ainda existe depois deste
     # pedido? (com purge_source=true num job já completed ele é apagado agora)
     source_available: Optional[bool] = None
+    # Nível de serviço (spec 0025): o pedido e o aplicado. Numa duplicata, o aplicado
+    # é o do job existente (ele não é processado de novo)
+    service_tier_requested: Optional[str] = Field(None, description=SERVICE_TIER_REQUESTED_FIELD_DESCRIPTION)
+    service_tier: Optional[str] = Field(None, description=SERVICE_TIER_RESPONSE_FIELD_DESCRIPTION)
 
 
 class PageStatus(BaseModel):
@@ -243,6 +272,8 @@ class JobStatusResponse(BaseModel):
     datalake: Optional[dict] = None
     engine: Optional[JobEngine] = None
     queue_reason: Optional[Literal["in_queue", "starting"]] = None
+    # Nível de serviço aplicado (spec 0025); jobs filhos mostram o do job MAIN
+    service_tier: Optional[Literal["standard", "priority", "flex"]] = Field(None, description=SERVICE_TIER_APPLIED_DESCRIPTION)
 
 
 class SourceDeletedResponse(BaseModel):
@@ -475,6 +506,14 @@ class TokenData(BaseModel):
 # API Key Schemas
 # ============================================
 
+API_KEY_SERVICE_TIER_DESCRIPTION = (
+    "Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): "
+    "`standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão "
+    "`engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. "
+    "Valor fora da lista: 422 `SERVICE_TIER_INVALID`."
+)
+
+
 class APIKeyCreate(BaseModel):
     """Schema for creating API key"""
     name: str = Field(..., min_length=1, max_length=100, example="Production Server")
@@ -483,13 +522,32 @@ class APIKeyCreate(BaseModel):
         None, description="Projeto vinculado, por nome (criado se não existir). Exclusivo com project_id."
     )
     project_id: Optional[str] = Field(None, description="Projeto vinculado, por ID. Exclusivo com project.")
+    default_service_tier: Optional[str] = Field(None, description=API_KEY_SERVICE_TIER_DESCRIPTION)
+
+    _default_service_tier_as_sent = field_validator("default_service_tier", mode="before")(_tier_as_sent)
 
 
 class APIKeyProjectUpdate(BaseModel):
-    """PATCH /api-keys/{key_id}: bind the key to a project, or unbind it with null."""
+    """
+    PATCH /api-keys/{key_id}: bind the key to a project (or unbind it with null),
+    and/or set its default service tier (null clears it). A field left out is not
+    changed; at least one of them must be sent.
+    """
     project_id: Optional[str] = Field(
-        ..., description="Projeto para onde vão os uploads desta key que não dizem o projeto; null desvincula."
+        None, description="Projeto para onde vão os uploads desta key que não dizem o projeto; null desvincula. "
+                          "Omitido: o vínculo não muda."
     )
+    default_service_tier: Optional[str] = Field(
+        None, description=API_KEY_SERVICE_TIER_DESCRIPTION + " Omitido: o padrão não muda."
+    )
+
+    _default_service_tier_as_sent = field_validator("default_service_tier", mode="before")(_tier_as_sent)
+
+    @model_validator(mode="after")
+    def _something_to_change(self):
+        if not self.model_fields_set & {"project_id", "default_service_tier"}:
+            raise ValueError("envie project_id e/ou default_service_tier")
+        return self
 
 
 class APIKeyResponse(BaseModel):
@@ -500,6 +558,7 @@ class APIKeyResponse(BaseModel):
     expires_at: Optional[datetime] = None
     created_at: datetime
     project: Optional[ProjectRef] = None
+    default_service_tier: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -514,6 +573,7 @@ class APIKeyInfo(BaseModel):
     is_active: bool
     created_at: datetime
     project: Optional[ProjectRef] = None
+    default_service_tier: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -647,6 +707,11 @@ class ImageDescribeRequest(BaseModel):
     purge_source: bool = Field(False, description=IMAGE_PURGE_SOURCE_DESCRIPTION)
     output_format: ImageOutputFormat = Field("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION)
     wait: bool = Field(True, description=IMAGE_WAIT_DESCRIPTION)
+    # Plain string on purpose: an unknown value must answer 422 SERVICE_TIER_INVALID in
+    # this family's envelope, not FastAPI's generic validation error (spec 0025 CA5);
+    # a non-string is kept as sent for the same reason (_tier_as_sent)
+    service_tier: Optional[str] = Field("auto", description=SERVICE_TIER_DESCRIPTION)
+    _service_tier_as_sent = field_validator("service_tier", mode="before")(_tier_as_sent)
     task: Literal[
         "<MORE_DETAILED_CAPTION>",
         "<DETAILED_CAPTION>",
@@ -685,6 +750,9 @@ class ImageOcrRequest(BaseModel):
     purge_source: bool = Field(False, description=IMAGE_PURGE_SOURCE_DESCRIPTION)
     output_format: ImageOutputFormat = Field("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION)
     wait: bool = Field(True, description=IMAGE_WAIT_DESCRIPTION)
+    # Plain string on purpose (spec 0025 CA5): see ImageDescribeRequest.service_tier
+    service_tier: Optional[str] = Field("auto", description=SERVICE_TIER_DESCRIPTION)
+    _service_tier_as_sent = field_validator("service_tier", mode="before")(_tier_as_sent)
 
 
 class OcrLine(BaseModel):
@@ -727,6 +795,8 @@ class _ImageEchoResponse(BaseModel):
     duration_ms: int
     project: Optional[UploadProjectInfo] = None
     folder: Optional[UploadFolderInfo] = None
+    service_tier_requested: Optional[str] = Field(None, description=SERVICE_TIER_REQUESTED_FIELD_DESCRIPTION)
+    service_tier: Optional[str] = Field(None, description=SERVICE_TIER_RESPONSE_FIELD_DESCRIPTION)
 
 
 class ImageDescribeResponse(_ImageEchoResponse):

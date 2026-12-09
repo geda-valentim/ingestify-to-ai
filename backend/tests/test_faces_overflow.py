@@ -137,7 +137,7 @@ def test_the_remote_capacity_counts_faces_with_every_other_feature_of_the_accoun
                                                                           routing.parse_step(accounts)]),
                                     fingerprint_of=remote.expected_fingerprint, remote_worker_alive=lambda: True)
         assert routing.remote_capacity(db, steps) == 16  # 4 accounts x 4 features
-    assert routing.remote_threads_available() == 22  # REMOTE_WORKER_CONCURRENCY=24 - 2
+    assert routing.remote_threads_available() == 30  # REMOTE_WORKER_CONCURRENCY=32 - 2 (spec 0025 F3)
     monkeypatch.setattr(get_settings(), "remote_worker_concurrency", 17)
     with world.Session() as db, pytest.raises(routing.RouteError, match=r"remote capacity \(16\)") as exc:
         routing.validate(db, "faces", routing.RouteSpec(steps=[routing.parse_step("local"),

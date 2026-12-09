@@ -93,6 +93,9 @@ def requeue_pages(db, job: Job, pages: List[Page], *, user_id: Optional[str], re
         raise SourceNotAvailable(job.id)
 
     job_id = job.id
+    # The retried pages keep the MAIN job's tier (spec 0025 CA13b), read before the
+    # commit below expires the job's attributes
+    service_tier = job.service_tier
     previous_job = (job.status, job.completed_at, job.error_message)
     plan = []
     for page in pages:
@@ -130,7 +133,7 @@ def requeue_pages(db, job: Job, pages: List[Page], *, user_id: Optional[str], re
                 payload=engine_dispatch.page_payload(
                     page_job_id=new_id, parent_job_id=job_id, page_number=number, options={},
                     source_pdf_path=pdf_path, today_queue=today_queue),
-                today=today, celery=celery, session_factory=session_factory,
+                today=today, celery=celery, session_factory=session_factory, service_tier=service_tier,
             )
             queued.append((page, new_id))
         except Exception as e:  # noqa: BLE001 - this page is put back, the others stay queued

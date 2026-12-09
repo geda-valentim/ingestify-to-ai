@@ -225,7 +225,7 @@ def test_a_failed_page_goes_back_to_the_backlog_and_never_fails_the_document(wor
     assert run_page(first.kwargs)["status"] == "queued"  # no task.retry: the backlog decides
     with world.Session() as db:
         d = db.query(JobDispatch).filter(JobDispatch.subject_id == first.kwargs["page_job_id"]).one()
-        assert d.state == "waiting" and d.job_failures == 1 and d.not_before is not None and d.priority == 0
+        assert d.state == "waiting" and d.job_failures == 1 and d.not_before is not None and d.priority == 4
         page = db.query(Page).filter(Page.job_id == PARENT, Page.page_number == 1).one()
         assert page.status == JobStatus.PENDING
     assert world.redis.get_job_status(first.kwargs["page_job_id"])["status"] == "queued"

@@ -310,7 +310,7 @@ desliga os bindings.
 Validação: motor sem binding para a feature, motor repetido, ou passo remoto com
 `remote_allowed_for=admins` sem passo local ⇒ 422; motor remoto não pronto (pausado, saúde ruim, sem
 orçamento, `needs_redeploy`), `worker-remote` sem heartbeat, ou capacidade remota acima de
-`REMOTE_WORKER_CONCURRENCY − 2` (padrão 24 − 2 = 22) ⇒ 409. **`vision` e `document_conversion` aceitam
+`REMOTE_WORKER_CONCURRENCY − 2` (padrão 32 − 2 = 30; num passo com rajadas `flex`, spec 0025, cada conta soma também o `remote_queue_ahead` e a capacidade da feature outra vez) ⇒ 409. **`vision` e `document_conversion` aceitam
 passos Modal** (apps `ingestify-vision` e `ingestify-docling`), com três regras a mais (422): a rota
 precisa de passo local (o `/images/analyze` só roda local; páginas com imagens e retries de página
 também), um passo não mistura motor local e remoto, e um passo remoto salvo sem `when` recebe

@@ -10,6 +10,8 @@ placeable. Tests register fake executors to exercise the remote rules.
 Optional executor methods the dispatcher uses when present:
     deploy_state(engine, feature, binding)          deployed | not_deployed | needs_redeploy
     reservation_values(engine, binding, feature)    rate, price snapshot, fingerprint of the row
+    queues_ahead = True                             takes flex bursts (spec 0025 CA14): its
+                                                    estimate accepts queue_ahead=Q
 """
 
 from decimal import Decimal

@@ -26,6 +26,8 @@ import {
 } from "@/components/ui/tabs";
 import { ImageUploadOptions } from "@/components/upload/image-options";
 import { DocumentImageFields } from "@/components/upload/document-image-options";
+import { ServiceTierField } from "@/components/upload/service-tier-field";
+import { appliedTierNote } from "@/lib/service-tier";
 import { FileUpload } from "@/components/upload/file-upload";
 import { TagInput } from "@/components/tag-input";
 import { Input } from "@/components/ui/input";
@@ -43,6 +45,7 @@ import type {
   ConvertRequest,
   DocumentImageOptions,
   JobCreatedResponse,
+  RequestedServiceTier,
   UploadLocation,
   UploadRequest,
 } from "@/types/api";
@@ -87,6 +90,8 @@ function ConversionWorkspace() {
   const [customName, setCustomName] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [purgeSource, setPurgeSource] = useState(false);
+  // Spec 0025: shared by every tab; auto sends nothing (the request is the one from before tiers)
+  const [serviceTier, setServiceTier] = useState<RequestedServiceTier>("auto");
   // Documents only (docling_preset, image_mode, page_images, describe_images,
   // ocr_images): /upload and /convert take them for every source type
   const [documentImages, setDocumentImages] = useState<DocumentImageOptions>({});
@@ -165,7 +170,7 @@ function ConversionWorkspace() {
       request: { route: "upload"; body: UploadRequest } | { route: "convert"; body: ConvertRequest }
     ): Promise<JobCreatedResponse> =>
       request.route === "upload" ? jobsApi.upload(request.body) : jobsApi.convert(request.body),
-    onSuccess: (data) => {
+    onSuccess: (data, request) => {
       setUploadSuccess(data.job_id);
       if (data.project && user) writeLastProject(user.id, data.project);
       else if (project?.id && user) writeLastProject(user.id, { id: project.id, name: project.name });
@@ -179,9 +184,11 @@ function ConversionWorkspace() {
             data.source_available === false ? " (its original files were deleted)" : ""
           }`
         : "";
+      // Tiers off on the server (all standard) or a duplicate that kept its own tier
+      const tierNote = appliedTierNote(request.body.service_tier, data.service_tier);
       toast({
         title: sentTo ? `Sent to ${sentTo}` : "Upload started",
-        description: [created, duplicateNote].filter(Boolean).join(" · ") || undefined,
+        description: [created, duplicateNote, tierNote].filter(Boolean).join(" · ") || undefined,
       });
       queryClient.invalidateQueries({ queryKey: ["projects"] });
       queryClient.invalidateQueries({ queryKey: ["jobs"] });
@@ -191,6 +198,7 @@ function ConversionWorkspace() {
       setCustomName("");
       setTags([]);
       setPurgeSource(false);
+      setServiceTier("auto");
       setDocumentImages({});
       setUrlSource("");
       setGdriveSource("");
@@ -209,9 +217,10 @@ function ConversionWorkspace() {
     if (isImage && !imageValid) return;
     let image_idempotency_key: string | undefined;
     if (isImage && ["full", "faces"].includes(imageRequest.image_operation ?? "")) {
-      // purge_source is not part of the server's idempotency fingerprint: changing it
-      // must mint a new key, or the replay would return the earlier attempt unchanged
-      const signature = JSON.stringify([selectedFile.name, selectedFile.size, selectedFile.lastModified, imageRequest, tags, project, folder, purgeSource]);
+      // purge_source and service_tier are not part of the server's idempotency
+      // fingerprint: changing either must mint a new key, or the replay would return
+      // the earlier attempt unchanged
+      const signature = JSON.stringify([selectedFile.name, selectedFile.size, selectedFile.lastModified, imageRequest, tags, project, folder, purgeSource, serviceTier]);
       if (imageKey.current?.signature !== signature) imageKey.current = { signature, key: crypto.randomUUID() };
       image_idempotency_key = imageKey.current.key;
     }
@@ -228,6 +237,7 @@ function ConversionWorkspace() {
         name: isImage ? undefined : customName || undefined,
         tags,
         purge_source: purgeSource,
+        service_tier: serviceTier,
         ...toUploadLocation(project, folder),
       },
     });
@@ -256,6 +266,7 @@ function ConversionWorkspace() {
         name: customName || undefined,
         tags,
         purge_source: purgeSource,
+        service_tier: serviceTier,
         ...documentImages,
         ...toUploadLocation(project, folder),
       },
@@ -351,6 +362,13 @@ function ConversionWorkspace() {
                 onFolderChange={setFolder}
                 disabled={uploadMutation.isPending}
                 loadError={projectsQuery.isError ? formatApiError(projectsQuery.error) : null}
+              />
+
+              <ServiceTierField
+                id="serviceTier"
+                value={serviceTier}
+                onChange={setServiceTier}
+                disabled={uploadMutation.isPending}
               />
 
               <Tabs defaultValue="file" className="w-full">

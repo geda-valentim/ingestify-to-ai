@@ -31,7 +31,7 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | GET | `/auth/me/remote-spend` | JWT ou API key | Meu gasto remoto no período |
 | GET | `/api-keys/` | JWT ou API key | Listar API keys |
 | POST | `/api-keys/` | JWT ou API key | Criar API key |
-| PATCH | `/api-keys/{key_id}` | JWT ou API key | Vincular API key a um projeto |
+| PATCH | `/api-keys/{key_id}` | JWT ou API key | Vincular API key a um projeto ou mudar seu nível de serviço |
 | DELETE | `/api-keys/{key_id}` | JWT ou API key | Revogar API key |
 | GET | `/admin/stats` | Administrador (JWT ou API key) | Estatísticas do sistema |
 | GET | `/admin/jobs/stuck` | Administrador (JWT ou API key) | Listar jobs travados |
@@ -358,6 +358,9 @@ para ele em cada funcionalidade com engine remota. Mesmo formato de
 
 - `committed_usd` = `settled_usd` (liquidado) + `reserved_usd` (reservado em andamento): é o valor
   comparado com o teto antes de cada execução remota.
+- `committed_weighted_usd`: a mesma soma com cada execução multiplicada pelo `cap_weight` do seu nível de
+  serviço (`priority` pesa 2 por padrão). Com os níveis de serviço ligados, é este o valor comparado com o
+  teto.
 - `features[].limit_usd`: o teto efetivo (`override_usd` definido por um admin, senão o
   `user_period_limit_usd` da rota; `null` = sem teto por usuário; `0` = não roda remoto).
 - O período é o da engine remota (dia de corte e fuso dela); com corte no dia 1, o mês do calendário.
@@ -622,6 +625,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_upload_and_convert_upload_po
 | `page_images` | não | boolean | default=false | Se true (só PDF), cada página é renderizada como PNG (CONVERSION_PAGE_IMAGE_DPI, padrão 150) e entra em `assets` com kind `page`; não aparece no markdown. Funciona com ou sem image_mode. Mesmas regras de retenção de image_mode. Padrão false |
 | `describe_images` | não | boolean | default=false | Se true, cada figura do documento (PictureItem do Docling; nunca as páginas renderizadas) é descrita pelo modelo de visão Florence-2 e a descrição entra no markdown logo depois da figura, num blockquote `> **Figure (description, English):** ...`. As descrições saem em INGLÊS por enquanto. Funciona com image_mode `none` (o placeholder `<!-- image -->` é trocado pelo blockquote) ou `referenced` (a referência à imagem fica e o blockquote vem em seguida). Imagens iguais (mesmo sha256) são descritas uma vez; figuras menores que CONVERSION_ASSET_MIN_PX ou além de CONVERSION_FIGURE_MAX_COUNT por documento são puladas. O job fica `processing` até o texto entrar no markdown. Contagens em `figures_described` / `figures_skipped` de GET /jobs/{job_id}/result. Padrão false |
 | `ocr_images` | não | boolean | default=false | Se true, o texto dentro de cada figura é lido (Florence-2 `<OCR>`) e entra no markdown depois da figura: `> **Text in figure (OCR):** ...`. Mesmas regras de describe_images (pode ser usado junto ou sozinho). Contagem em `figures_ocr`. Padrão false |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -633,8 +637,9 @@ Respostas declaradas:
 | --- | --- | --- | --- |
 | 200 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Successful Response |
 | 400 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_EMPTY` |
+| 403 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED` |
 | 413 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_TOO_LARGE` |
-| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
+| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
 | 500 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `JOB_CREATE_FAILED` |
 | 503 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `QUEUE_UNAVAILABLE`, `DATABASE_UNAVAILABLE`, `DIARIZATION_NOT_READY` |
 | 404 | — | objeto livre | `project_id` / `folder_id` inexistente ou de outro usuário (texto, igual ao 404 de job) |
@@ -752,6 +757,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_transcribe_audio_transcribe_
 | `diarize` | não | boolean / null |  | Identificar falantes; omitido usa o padrão do provider |
 | `min_speakers` | não | integer / null |  |  |
 | `max_speakers` | não | integer / null |  |  |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -763,8 +769,9 @@ Respostas declaradas:
 | --- | --- | --- | --- |
 | 200 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Successful Response |
 | 400 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_EMPTY` |
+| 403 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED` |
 | 413 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_TOO_LARGE` |
-| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `UNSUPPORTED_MEDIA_FORMAT`, `INVALID_OUTPUT_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
+| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `UNSUPPORTED_MEDIA_FORMAT`, `INVALID_OUTPUT_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
 | 500 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `JOB_CREATE_FAILED` |
 | 503 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `TRANSCRIPTION_DISABLED`, `QUEUE_UNAVAILABLE`, `DATABASE_UNAVAILABLE`, `DIARIZATION_NOT_READY` |
 | 404 | — | objeto livre | `project_id` / `folder_id` inexistente ou de outro usuário (texto, igual ao 404 de job) |
@@ -868,6 +875,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_convert_document_convert_pos
 | `page_images` | não | boolean | default=false | Se true (só PDF), cada página é renderizada como PNG (CONVERSION_PAGE_IMAGE_DPI, padrão 150) e entra em `assets` com kind `page`; não aparece no markdown. Funciona com ou sem image_mode. Mesmas regras de retenção de image_mode. Padrão false |
 | `describe_images` | não | boolean | default=false | Se true, cada figura do documento (PictureItem do Docling; nunca as páginas renderizadas) é descrita pelo modelo de visão Florence-2 e a descrição entra no markdown logo depois da figura, num blockquote `> **Figure (description, English):** ...`. As descrições saem em INGLÊS por enquanto. Funciona com image_mode `none` (o placeholder `<!-- image -->` é trocado pelo blockquote) ou `referenced` (a referência à imagem fica e o blockquote vem em seguida). Imagens iguais (mesmo sha256) são descritas uma vez; figuras menores que CONVERSION_ASSET_MIN_PX ou além de CONVERSION_FIGURE_MAX_COUNT por documento são puladas. O job fica `processing` até o texto entrar no markdown. Contagens em `figures_described` / `figures_skipped` de GET /jobs/{job_id}/result. Padrão false |
 | `ocr_images` | não | boolean | default=false | Se true, o texto dentro de cada figura é lido (Florence-2 `<OCR>`) e entra no markdown depois da figura: `> **Text in figure (OCR):** ...`. Mesmas regras de describe_images (pode ser usado junto ou sozinho). Contagem em `figures_ocr`. Padrão false |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -879,8 +887,9 @@ Respostas declaradas:
 | --- | --- | --- | --- |
 | 200 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Successful Response |
 | 400 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_EMPTY`, `INVALID_SOURCE_TYPE`, `FILE_REQUIRED`, `SOURCE_REQUIRED`, `SOURCE_TOKEN_REQUIRED` |
+| 403 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED` |
 | 413 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_TOO_LARGE` |
-| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
+| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
 | 500 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `JOB_CREATE_FAILED` |
 | 503 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `QUEUE_UNAVAILABLE`, `DATABASE_UNAVAILABLE`, `DIARIZATION_NOT_READY` |
 | 404 | — | objeto livre | `project_id` / `folder_id` inexistente ou de outro usuário (texto, igual ao 404 de job) |
@@ -1485,6 +1494,7 @@ Content-Type: `application/json`. Esquema: [FaceAnalyzeRequest](#model-faceanaly
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta (wait=true) e o relatório trazem `image.image_base64` null. `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
 | `wait` | não | boolean | default=false |  |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `face_options` | não | [FaceRequestOptions](#model-facerequestoptions) |  |  |
 | `datalake` | não | [Destination](#model-destination) / null |  |  |
 
@@ -1494,9 +1504,10 @@ Respostas declaradas:
 | --- | --- | --- | --- |
 | 202 | application/json | [FaceAnalyzeResponse](#model-faceanalyzeresponse) / [ImageFullQueuedResponse](#model-imagefullqueuedresponse) | Successful Response |
 | 200 | text/markdown | string | Relatório facial (wait=true com output_format=markdown). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
 | 409 | — | objeto livre | Chave utilizada com outra solicitação. |
 | 410 | — | objeto livre | Job da chave excluído; envie uma chave nova. |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/faces/upload
 
@@ -1529,6 +1540,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_upload_images_faces_upload_p
 | `datalake` | não | string / null |  |  |
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta (wait=true) e o relatório trazem `image.image_base64` null. `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 
 Respostas declaradas:
 
@@ -1536,9 +1548,10 @@ Respostas declaradas:
 | --- | --- | --- | --- |
 | 202 | application/json | [FaceAnalyzeResponse](#model-faceanalyzeresponse) / [ImageFullQueuedResponse](#model-imagefullqueuedresponse) | Successful Response |
 | 200 | text/markdown | string | Relatório facial (wait=true com output_format=markdown). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
 | 409 | — | objeto livre | Chave utilizada com outra solicitação. |
 | 410 | — | objeto livre | Job da chave excluído; envie uma chave nova. |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/describe
 
@@ -1588,6 +1601,7 @@ Content-Type: `application/json`. Esquema: [ImageDescribeRequest](#model-imagede
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta síncrona ainda ecoa `image_base64` no topo: vem dos bytes desta requisição, não de uma cópia guardada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `task` | não | string | default="<MORE_DETAILED_CAPTION>"; enum=["<MORE_DETAILED_CAPTION>", "<DETAILED_CAPTION>", "<CAPTION>"] | Prompt de caption do Florence-2. |
 
 Respostas declaradas:
@@ -1597,7 +1611,8 @@ Respostas declaradas:
 | 200 | application/json | [ImageDescribeResponse](#model-imagedescriberesponse) | A descrição. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | A descrição. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/analyze
 
@@ -1648,9 +1663,10 @@ Respostas declaradas:
 | 200 | application/json | [ImageAnalyzeResponse](#model-imageanalyzeresponse) / [ImageFullAnalyzeResponse](#model-imagefullanalyzeresponse) / [ImageFullQueuedResponse](#model-imagefullqueuedresponse) / [JobCreatedResponse](#model-jobcreatedresponse) | Resultado (wait=true). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | Resultado (wait=true). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [ImageFullQueuedResponse](#model-imagefullqueuedresponse) / [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
 | 409 | — | objeto livre | Chave utilizada com outra solicitação. |
 | 410 | — | objeto livre | Job da chave excluído; envie uma chave nova. |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/analyze/upload
 
@@ -1695,6 +1711,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_analyze_image_upload_images_
 | `tags` | não | string / null |  | Tags separadas por vírgula (ex.: 'cliente-x, reunião'). Viram minúsculas; até 20 tags de até 50 caracteres. Enviar um arquivo repetido adiciona as tags ao job existente. |
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. mode=single com wait=true: a resposta ainda ecoa `image_base64` no topo (vem dos bytes desta requisição, não de uma cópia guardada). mode=full: a resposta (wait=true) e o relatório trazem `image.image_base64` null, e `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -1707,9 +1724,10 @@ Respostas declaradas:
 | 200 | application/json | [ImageAnalyzeResponse](#model-imageanalyzeresponse) / [ImageFullAnalyzeResponse](#model-imagefullanalyzeresponse) / [ImageFullQueuedResponse](#model-imagefullqueuedresponse) / [JobCreatedResponse](#model-jobcreatedresponse) | Resultado (wait=true). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | Resultado (wait=true). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [ImageFullQueuedResponse](#model-imagefullqueuedresponse) / [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
 | 409 | — | objeto livre | Chave utilizada com outra solicitação. |
 | 410 | — | objeto livre | Job da chave excluído; envie uma chave nova. |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/describe/upload
 
@@ -1735,6 +1753,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_describe_image_upload_images
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta síncrona ainda ecoa `image_base64` no topo: vem dos bytes desta requisição, não de uma cópia guardada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -1747,7 +1766,8 @@ Respostas declaradas:
 | 200 | application/json | [ImageDescribeResponse](#model-imagedescriberesponse) | A descrição. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | A descrição. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/ocr
 
@@ -1787,6 +1807,7 @@ Content-Type: `application/json`. Esquema: [ImageOcrRequest](#model-imageocrrequ
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta síncrona ainda ecoa `image_base64` no topo: vem dos bytes desta requisição, não de uma cópia guardada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 
 Respostas declaradas:
 
@@ -1795,7 +1816,8 @@ Respostas declaradas:
 | 200 | application/json | [ImageOcrResponse](#model-imageocrresponse) | O texto. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | O texto. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/ocr/upload
 
@@ -1816,6 +1838,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_ocr_image_upload_images_ocr_
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta síncrona ainda ecoa `image_base64` no topo: vem dos bytes desta requisição, não de uma cópia guardada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -1828,7 +1851,8 @@ Respostas declaradas:
 | 200 | application/json | [ImageOcrResponse](#model-imageocrresponse) | O texto. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | O texto. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### GET /images/capabilities
 
@@ -2374,7 +2398,8 @@ Create a new API key for the authenticated user
 {
   "name": "Production Server",
   "expires_in_days": 30,  // optional, null = never expires
-  "project": "Transcrições automáticas"  // optional: name (get-or-add) or "project_id"
+  "project": "Transcrições automáticas",  // optional: name (get-or-add) or "project_id"
+  "default_service_tier": "flex"  // optional: standard | priority | flex (what service_tier=auto means)
 }
 ```
 
@@ -2400,6 +2425,9 @@ does not use the binding.
 
 ## Errors:
 - 401: Not authenticated
+- 403 `SERVICE_TIER_NOT_ALLOWED`: `default_service_tier=priority` without the
+  `engines.service_tier.priority` permission
+- 422 `SERVICE_TIER_INVALID`: `default_service_tier` is not standard, priority or flex
 
 Corpo obrigatório: sim.
 
@@ -2411,29 +2439,39 @@ Content-Type: `application/json`. Esquema: [APIKeyCreate](#model-apikeycreate).
 | `expires_in_days` | não | integer / null |  |  |
 | `project` | não | string / null |  | Projeto vinculado, por nome (criado se não existir). Exclusivo com project_id. |
 | `project_id` | não | string / null |  | Projeto vinculado, por ID. Exclusivo com project. |
+| `default_service_tier` | não | string / null |  | Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`. |
 
 Respostas declaradas:
 
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 201 | application/json | [APIKeyResponse](#model-apikeyresponse) | Successful Response |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"code": "SERVICE_TIER_INVALID", "message"}}`: `default_service_tier` fora de standard&#124;priority&#124;flex. |
+| 403 | — | objeto livre | `{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: `default_service_tier=priority` sem a permissão `engines.service_tier.priority`. |
 
 ### PATCH /api-keys/{key_id}
 
-Vincular API key a um projeto
+Vincular API key a um projeto ou mudar seu nível de serviço
 
 Autorização: **JWT ou API key**. Operation ID: `update_api_key_project_api_keys__key_id__patch`.
 
-Bind the key to a project, or unbind it (`{"project_id": null}`)
+Bind the key to a project, or unbind it (`{"project_id": null}`), and/or set
+its default service tier (`{"default_service_tier": "flex"}`; null clears it).
+A field left out is not changed; send at least one.
 
 Uploads made with this key that name no project go to the bound project.
 A key without a project must send `project` on every upload (422 otherwise).
 Re-binding changes where new uploads go; a file already processed in another
 project is processed again in the new one.
 
+`default_service_tier` is what `service_tier=auto` (or no `service_tier`) means
+for requests made with this key: `standard`, `priority` or `flex`.
+
 ## Errors:
+- 403 `SERVICE_TIER_NOT_ALLOWED`: `priority` without the
+  `engines.service_tier.priority` permission
 - 404: API key or project not found (or not yours)
+- 422 `SERVICE_TIER_INVALID`: not standard, priority or flex
 
 Parâmetros:
 
@@ -2447,14 +2485,16 @@ Content-Type: `application/json`. Esquema: [APIKeyProjectUpdate](#model-apikeypr
 
 | Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- |
-| `project_id` | sim | string / null |  | Projeto para onde vão os uploads desta key que não dizem o projeto; null desvincula. |
+| `project_id` | não | string / null |  | Projeto para onde vão os uploads desta key que não dizem o projeto; null desvincula. Omitido: o vínculo não muda. |
+| `default_service_tier` | não | string / null |  | Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Omitido: o padrão não muda. |
 
 Respostas declaradas:
 
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 200 | application/json | [APIKeyInfo](#model-apikeyinfo) | Successful Response |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"code": "SERVICE_TIER_INVALID", "message"}}`: `default_service_tier` fora de standard&#124;priority&#124;flex. |
+| 403 | — | objeto livre | `{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: `default_service_tier=priority` sem a permissão `engines.service_tier.priority`. |
 
 ### DELETE /api-keys/{key_id}
 
@@ -2902,7 +2942,8 @@ Autorização: **Administrador (JWT ou API key)**. Operation ID: `get_user_remot
 
 Gasto do usuário em engines remotas (pagas) no período de orçamento atual: liquidado (`settled_usd`),
 reservado em andamento (`reserved_usd`) e a soma (`committed_usd`), que é o valor que o dispatcher compara
-com o teto. `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este
+com o teto (com os níveis de serviço ligados, compara `committed_weighted_usd`, a mesma soma ponderada pelo
+`cap_weight` de cada nível). `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este
 usuário (o `override_usd` quando definido, senão o da rota) e quanto ainda cabe. O período é o da engine
 remota (dia de corte e fuso dela; com corte no dia 1, o mês do calendário).
 
@@ -2996,6 +3037,7 @@ Content-Type: `application/json`. Esquema: [RouteUpdate](#model-routeupdate).
 | `dispatcher_fallback` | não | string | default="local_direct"; enum=["local_direct", "hold"] |  |
 | `dispatcher_down_seconds` | não | integer | default=120; minimum=30.0; maximum=3600.0 |  |
 | `max_wait_seconds` | não | integer / null |  |  |
+| `tiers` | não | object / null |  |  |
 | `version` | não | integer / null |  |  |
 | `current_password` | não | string / null |  |  |
 
@@ -4569,6 +4611,7 @@ Schema for creating API key
 | `expires_in_days` | não | integer / null |  |  |
 | `project` | não | string / null |  | Projeto vinculado, por nome (criado se não existir). Exclusivo com project_id. |
 | `project_id` | não | string / null |  | Projeto vinculado, por ID. Exclusivo com project. |
+| `default_service_tier` | não | string / null |  | Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`. |
 
 Esquema JSON completo:
 
@@ -4619,6 +4662,18 @@ Esquema JSON completo:
       ],
       "title": "Project Id",
       "description": "Projeto vinculado, por ID. Exclusivo com project."
+    },
+    "default_service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Default Service Tier",
+      "description": "Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`."
     }
   },
   "type": "object",
@@ -4645,6 +4700,7 @@ Schema for listing API keys (without the actual key)
 | `is_active` | sim | boolean |  |  |
 | `created_at` | sim | string (date-time) |  |  |
 | `project` | não | [ProjectRef](#model-projectref) / null |  |  |
+| `default_service_tier` | não | string / null |  |  |
 
 Esquema JSON completo:
 
@@ -4702,6 +4758,17 @@ Esquema JSON completo:
           "type": "null"
         }
       ]
+    },
+    "default_service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Default Service Tier"
     }
   },
   "type": "object",
@@ -4720,11 +4787,14 @@ Esquema JSON completo:
 
 ### APIKeyProjectUpdate
 
-PATCH /api-keys/{key_id}: bind the key to a project, or unbind it with null.
+PATCH /api-keys/{key_id}: bind the key to a project (or unbind it with null),
+and/or set its default service tier (null clears it). A field left out is not
+changed; at least one of them must be sent.
 
 | Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- |
-| `project_id` | sim | string / null |  | Projeto para onde vão os uploads desta key que não dizem o projeto; null desvincula. |
+| `project_id` | não | string / null |  | Projeto para onde vão os uploads desta key que não dizem o projeto; null desvincula. Omitido: o vínculo não muda. |
+| `default_service_tier` | não | string / null |  | Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Omitido: o padrão não muda. |
 
 Esquema JSON completo:
 
@@ -4741,15 +4811,24 @@ Esquema JSON completo:
         }
       ],
       "title": "Project Id",
-      "description": "Projeto para onde vão os uploads desta key que não dizem o projeto; null desvincula."
+      "description": "Projeto para onde vão os uploads desta key que não dizem o projeto; null desvincula. Omitido: o vínculo não muda."
+    },
+    "default_service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Default Service Tier",
+      "description": "Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Omitido: o padrão não muda."
     }
   },
   "type": "object",
-  "required": [
-    "project_id"
-  ],
   "title": "APIKeyProjectUpdate",
-  "description": "PATCH /api-keys/{key_id}: bind the key to a project, or unbind it with null."
+  "description": "PATCH /api-keys/{key_id}: bind the key to a project (or unbind it with null),\nand/or set its default service tier (null clears it). A field left out is not\nchanged; at least one of them must be sent."
 }
 ```
 
@@ -4767,6 +4846,7 @@ Schema for API key response (after creation)
 | `expires_at` | não | string (date-time) / null |  |  |
 | `created_at` | sim | string (date-time) |  |  |
 | `project` | não | [ProjectRef](#model-projectref) / null |  |  |
+| `default_service_tier` | não | string / null |  |  |
 
 Esquema JSON completo:
 
@@ -4812,6 +4892,17 @@ Esquema JSON completo:
           "type": "null"
         }
       ]
+    },
+    "default_service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Default Service Tier"
     }
   },
   "type": "object",
@@ -5880,6 +5971,7 @@ Esquema JSON completo:
 | `tags` | não | string / null |  | Tags separadas por vírgula (ex.: 'cliente-x, reunião'). Viram minúsculas; até 20 tags de até 50 caracteres. Enviar um arquivo repetido adiciona as tags ao job existente. |
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. mode=single com wait=true: a resposta ainda ecoa `image_base64` no topo (vem dos bytes desta requisição, não de uma cópia guardada). mode=full: a resposta (wait=true) e o relatório trazem `image.image_base64` null, e `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -6021,6 +6113,19 @@ Esquema JSON completo:
       "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa).",
       "default": "json"
     },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
+    },
     "project": {
       "anyOf": [
         {
@@ -6101,6 +6206,7 @@ Esquema JSON completo:
 | `page_images` | não | boolean | default=false | Se true (só PDF), cada página é renderizada como PNG (CONVERSION_PAGE_IMAGE_DPI, padrão 150) e entra em `assets` com kind `page`; não aparece no markdown. Funciona com ou sem image_mode. Mesmas regras de retenção de image_mode. Padrão false |
 | `describe_images` | não | boolean | default=false | Se true, cada figura do documento (PictureItem do Docling; nunca as páginas renderizadas) é descrita pelo modelo de visão Florence-2 e a descrição entra no markdown logo depois da figura, num blockquote `> **Figure (description, English):** ...`. As descrições saem em INGLÊS por enquanto. Funciona com image_mode `none` (o placeholder `<!-- image -->` é trocado pelo blockquote) ou `referenced` (a referência à imagem fica e o blockquote vem em seguida). Imagens iguais (mesmo sha256) são descritas uma vez; figuras menores que CONVERSION_ASSET_MIN_PX ou além de CONVERSION_FIGURE_MAX_COUNT por documento são puladas. O job fica `processing` até o texto entrar no markdown. Contagens em `figures_described` / `figures_skipped` de GET /jobs/{job_id}/result. Padrão false |
 | `ocr_images` | não | boolean | default=false | Se true, o texto dentro de cada figura é lido (Florence-2 `<OCR>`) e entra no markdown depois da figura: `> **Text in figure (OCR):** ...`. Mesmas regras de describe_images (pode ser usado junto ou sozinho). Contagem em `figures_ocr`. Padrão false |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -6289,6 +6395,19 @@ Esquema JSON completo:
       "description": "Se true, o texto dentro de cada figura é lido (Florence-2 `<OCR>`) e entra no markdown depois da figura: `> **Text in figure (OCR):** ...`. Mesmas regras de describe_images (pode ser usado junto ou sozinho). Contagem em `figures_ocr`. Padrão false",
       "default": false
     },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
+    },
     "project": {
       "anyOf": [
         {
@@ -6358,6 +6477,7 @@ Esquema JSON completo:
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta síncrona ainda ecoa `image_base64` no topo: vem dos bytes desta requisição, não de uma cópia guardada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -6413,6 +6533,19 @@ Esquema JSON completo:
       "title": "Wait",
       "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
       "default": true
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
     },
     "project": {
       "anyOf": [
@@ -6514,6 +6647,7 @@ Esquema JSON completo:
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta síncrona ainda ecoa `image_base64` no topo: vem dos bytes desta requisição, não de uma cópia guardada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -6563,6 +6697,19 @@ Esquema JSON completo:
       "title": "Wait",
       "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
       "default": true
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
     },
     "project": {
       "anyOf": [
@@ -6639,6 +6786,7 @@ Esquema JSON completo:
 | `diarize` | não | boolean / null |  | Identificar falantes; omitido usa o padrão do provider |
 | `min_speakers` | não | integer / null |  |  |
 | `max_speakers` | não | integer / null |  |  |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -6765,6 +6913,19 @@ Esquema JSON completo:
       ],
       "title": "Max Speakers"
     },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
+    },
     "project": {
       "anyOf": [
         {
@@ -6843,6 +7004,7 @@ Esquema JSON completo:
 | `page_images` | não | boolean | default=false | Se true (só PDF), cada página é renderizada como PNG (CONVERSION_PAGE_IMAGE_DPI, padrão 150) e entra em `assets` com kind `page`; não aparece no markdown. Funciona com ou sem image_mode. Mesmas regras de retenção de image_mode. Padrão false |
 | `describe_images` | não | boolean | default=false | Se true, cada figura do documento (PictureItem do Docling; nunca as páginas renderizadas) é descrita pelo modelo de visão Florence-2 e a descrição entra no markdown logo depois da figura, num blockquote `> **Figure (description, English):** ...`. As descrições saem em INGLÊS por enquanto. Funciona com image_mode `none` (o placeholder `<!-- image -->` é trocado pelo blockquote) ou `referenced` (a referência à imagem fica e o blockquote vem em seguida). Imagens iguais (mesmo sha256) são descritas uma vez; figuras menores que CONVERSION_ASSET_MIN_PX ou além de CONVERSION_FIGURE_MAX_COUNT por documento são puladas. O job fica `processing` até o texto entrar no markdown. Contagens em `figures_described` / `figures_skipped` de GET /jobs/{job_id}/result. Padrão false |
 | `ocr_images` | não | boolean | default=false | Se true, o texto dentro de cada figura é lido (Florence-2 `<OCR>`) e entra no markdown depois da figura: `> **Text in figure (OCR):** ...`. Mesmas regras de describe_images (pode ser usado junto ou sozinho). Contagem em `figures_ocr`. Padrão false |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -7008,6 +7170,19 @@ Esquema JSON completo:
       "description": "Se true, o texto dentro de cada figura é lido (Florence-2 `<OCR>`) e entra no markdown depois da figura: `> **Text in figure (OCR):** ...`. Mesmas regras de describe_images (pode ser usado junto ou sozinho). Contagem em `figures_ocr`. Padrão false",
       "default": false
     },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
+    },
     "project": {
       "anyOf": [
         {
@@ -7082,6 +7257,7 @@ Esquema JSON completo:
 | `datalake` | não | string / null |  |  |
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta (wait=true) e o relatório trazem `image.image_base64` null. `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 
 Esquema JSON completo:
 
@@ -7190,6 +7366,19 @@ Esquema JSON completo:
       "title": "Output Format",
       "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa).",
       "default": "json"
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
     }
   },
   "type": "object",
@@ -9771,6 +9960,7 @@ Esquema JSON completo:
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta (wait=true) e o relatório trazem `image.image_base64` null. `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
 | `wait` | não | boolean | default=false |  |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `face_options` | não | [FaceRequestOptions](#model-facerequestoptions) |  |  |
 | `datalake` | não | [Destination](#model-destination) / null |  |  |
 
@@ -9879,6 +10069,19 @@ Esquema JSON completo:
       "type": "boolean",
       "title": "Wait",
       "default": false
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
     },
     "face_options": {
       "$ref": "#/components/schemas/FaceRequestOptions"
@@ -11171,6 +11374,7 @@ Esquema JSON completo:
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. mode=single com wait=true: a resposta ainda ecoa `image_base64` no topo (vem dos bytes desta requisição, não de uma cópia guardada). mode=full: a resposta (wait=true) e o relatório trazem `image.image_base64` null, e `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=false | false cria um job e retorna 202; true espera pelo resultado (sujeito ao timeout de visão). |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `mode` | não | string | default="single"; const="single" |  |
 
 Esquema JSON completo:
@@ -11428,6 +11632,19 @@ Esquema JSON completo:
       "description": "false cria um job e retorna 202; true espera pelo resultado (sujeito ao timeout de visão).",
       "default": false
     },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
+    },
     "mode": {
       "type": "string",
       "const": "single",
@@ -11462,6 +11679,8 @@ Esquema JSON completo:
 | `duration_ms` | sim | integer |  |  |
 | `project` | não | [UploadProjectInfo](#model-uploadprojectinfo) / null |  |  |
 | `folder` | não | [UploadFolderInfo](#model-uploadfolderinfo) / null |  |  |
+| `service_tier_requested` | não | string / null |  | O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro. |
+| `service_tier` | não | string / null |  | O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`. |
 | `task` | sim | string | enum=["<CAPTION>", "<DETAILED_CAPTION>", "<MORE_DETAILED_CAPTION>", "<OCR>", "<OCR_WITH_REGION>", "<OD>", "<DENSE_REGION_CAPTION>", "<REGION_PROPOSAL>", "<CAPTION_TO_PHRASE_GROUNDING>", "<REFERRING_EXPRESSION_SEGMENTATION>", "<REGION_TO_SEGMENTATION>", "<OPEN_VOCABULARY_DETECTION>", "<REGION_TO_CATEGORY>", "<REGION_TO_DESCRIPTION>", "<REGION_TO_OCR>"] |  |
 | `text` | sim | string |  |  |
 | `output` | sim | object / string |  |  |
@@ -11532,6 +11751,30 @@ Esquema JSON completo:
           "type": "null"
         }
       ]
+    },
+    "service_tier_requested": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier Requested",
+      "description": "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`."
     },
     "task": {
       "type": "string",
@@ -11621,6 +11864,7 @@ Corpo JSON de `POST /images/describe`.
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta síncrona ainda ecoa `image_base64` no topo: vem dos bytes desta requisição, não de uma cópia guardada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `task` | não | string | default="<MORE_DETAILED_CAPTION>"; enum=["<MORE_DETAILED_CAPTION>", "<DETAILED_CAPTION>", "<CAPTION>"] | Prompt de caption do Florence-2. |
 
 Esquema JSON completo:
@@ -11730,6 +11974,19 @@ Esquema JSON completo:
       "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
       "default": true
     },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
+    },
     "task": {
       "type": "string",
       "enum": [
@@ -11771,6 +12028,8 @@ Resposta de `POST /images/describe` e `/images/describe/upload`.
 | `duration_ms` | sim | integer |  |  |
 | `project` | não | [UploadProjectInfo](#model-uploadprojectinfo) / null |  |  |
 | `folder` | não | [UploadFolderInfo](#model-uploadfolderinfo) / null |  |  |
+| `service_tier_requested` | não | string / null |  | O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro. |
+| `service_tier` | não | string / null |  | O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`. |
 | `description` | sim | string |  |  |
 | `task` | sim | string |  |  |
 
@@ -11838,6 +12097,30 @@ Esquema JSON completo:
           "type": "null"
         }
       ]
+    },
+    "service_tier_requested": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier Requested",
+      "description": "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`."
     },
     "description": {
       "type": "string",
@@ -12083,6 +12366,7 @@ Esquema JSON completo:
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. mode=single com wait=true: a resposta ainda ecoa `image_base64` no topo (vem dos bytes desta requisição, não de uma cópia guardada). mode=full: a resposta (wait=true) e o relatório trazem `image.image_base64` null, e `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
 | `wait` | não | boolean | default=false |  |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 | `mode` | sim | string | const="full" |  |
 | `full_options` | não | [ImageFullOptions](#model-imagefulloptions) |  |  |
 | `datalake` | não | [Destination](#model-destination) / null |  |  |
@@ -12192,6 +12476,19 @@ Esquema JSON completo:
       "type": "boolean",
       "title": "Wait",
       "default": false
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
     },
     "mode": {
       "type": "string",
@@ -12388,6 +12685,8 @@ Esquema JSON completo:
 | `folder` | não | [UploadFolderInfo](#model-uploadfolderinfo) / null |  |  |
 | `duplicate` | não | boolean | default=false |  |
 | `source_available` | não | boolean / null |  |  |
+| `service_tier_requested` | não | string / null |  | O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro. |
+| `service_tier` | não | string / null |  | O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`. |
 | `poll_url` | sim | string |  |  |
 | `result_url` | sim | string |  |  |
 | `attempt` | não | integer | default=1 |  |
@@ -12449,6 +12748,30 @@ Esquema JSON completo:
         }
       ],
       "title": "Source Available"
+    },
+    "service_tier_requested": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier Requested",
+      "description": "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`."
     },
     "poll_url": {
       "type": "string",
@@ -13050,6 +13373,7 @@ chamador.
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta síncrona ainda ecoa `image_base64` no topo: vem dos bytes desta requisição, não de uma cópia guardada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
 
 Esquema JSON completo:
 
@@ -13157,6 +13481,19 @@ Esquema JSON completo:
       "title": "Wait",
       "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
       "default": true
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
     }
   },
   "type": "object",
@@ -13188,6 +13525,8 @@ Resposta de `POST /images/ocr` e `/images/ocr/upload`.
 | `duration_ms` | sim | integer |  |  |
 | `project` | não | [UploadProjectInfo](#model-uploadprojectinfo) / null |  |  |
 | `folder` | não | [UploadFolderInfo](#model-uploadfolderinfo) / null |  |  |
+| `service_tier_requested` | não | string / null |  | O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro. |
+| `service_tier` | não | string / null |  | O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`. |
 | `text` | sim | string |  |  |
 | `lines` | sim | array de [OcrLine](#model-ocrline) |  |  |
 
@@ -13255,6 +13594,30 @@ Esquema JSON completo:
           "type": "null"
         }
       ]
+    },
+    "service_tier_requested": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier Requested",
+      "description": "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`."
     },
     "text": {
       "type": "string",
@@ -13380,6 +13743,8 @@ Esquema JSON completo:
 | `folder` | não | [UploadFolderInfo](#model-uploadfolderinfo) / null |  |  |
 | `duplicate` | não | boolean | default=false |  |
 | `source_available` | não | boolean / null |  |  |
+| `service_tier_requested` | não | string / null |  | O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro. |
+| `service_tier` | não | string / null |  | O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`. |
 
 Esquema JSON completo:
 
@@ -13440,6 +13805,30 @@ Esquema JSON completo:
         }
       ],
       "title": "Source Available"
+    },
+    "service_tier_requested": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier Requested",
+      "description": "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`."
     }
   },
   "type": "object",
@@ -13682,6 +14071,7 @@ Esquema JSON completo:
 | `datalake` | não | object / null |  |  |
 | `engine` | não | [JobEngine](#model-jobengine) / null |  |  |
 | `queue_reason` | não | string / null |  |  |
+| `service_tier` | não | string / null |  | Nível de serviço aplicado ao job: `standard`, `priority` ou `flex` (`standard` nos jobs antigos). |
 
 Esquema JSON completo:
 
@@ -14023,6 +14413,23 @@ Esquema JSON completo:
         }
       ],
       "title": "Queue Reason"
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "standard",
+            "priority",
+            "flex"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço aplicado ao job: `standard`, `priority` ou `flex` (`standard` nos jobs antigos)."
     }
   },
   "type": "object",
@@ -15386,6 +15793,7 @@ of each route with a remote engine. `override_usd` replaces every route's
 | `settled_usd` | sim | number |  |  |
 | `reserved_usd` | sim | number |  |  |
 | `committed_usd` | sim | number |  |  |
+| `committed_weighted_usd` | sim | number |  | `committed_usd` com cada execução multiplicada pelo `cap_weight` do seu nível de serviço (`priority` pesa 2 por padrão). Com os níveis de serviço ligados, é este valor que o dispatcher compara com o teto; os demais campos continuam em dólares. |
 | `features` | sim | array de [RemoteSpendFeature](#model-remotespendfeature) |  |  |
 
 Esquema JSON completo:
@@ -15428,6 +15836,11 @@ Esquema JSON completo:
       "type": "number",
       "title": "Committed Usd"
     },
+    "committed_weighted_usd": {
+      "type": "number",
+      "title": "Committed Weighted Usd",
+      "description": "`committed_usd` com cada execução multiplicada pelo `cap_weight` do seu nível de serviço (`priority` pesa 2 por padrão). Com os níveis de serviço ligados, é este valor que o dispatcher compara com o teto; os demais campos continuam em dólares."
+    },
     "features": {
       "items": {
         "$ref": "#/components/schemas/RemoteSpendFeature"
@@ -15444,6 +15857,7 @@ Esquema JSON completo:
     "settled_usd",
     "reserved_usd",
     "committed_usd",
+    "committed_weighted_usd",
     "features"
   ],
   "title": "RemoteSpend",
@@ -15461,7 +15875,7 @@ Esquema JSON completo:
 | `route_limit_usd` | não | number / null |  |  |
 | `limit_usd` | não | number / null |  |  |
 | `limit_source` | sim | string | enum=["user", "route", "none"] |  |
-| `remaining_usd` | não | number / null |  |  |
+| `remaining_usd` | não | number / null |  | Quanto ainda cabe no limite: `limit_usd` − `committed_usd`; com os níveis de serviço ligados, `limit_usd` − `committed_weighted_usd`, o total que o dispatcher compara. |
 
 Esquema JSON completo:
 
@@ -15512,7 +15926,8 @@ Esquema JSON completo:
           "type": "null"
         }
       ],
-      "title": "Remaining Usd"
+      "title": "Remaining Usd",
+      "description": "Quanto ainda cabe no limite: `limit_usd` − `committed_usd`; com os níveis de serviço ligados, `limit_usd` − `committed_weighted_usd`, o total que o dispatcher compara."
     }
   },
   "type": "object",
@@ -15621,6 +16036,8 @@ Esquema JSON completo:
 | `scale_out_after_seconds` | não | integer / null |  |  |
 | `when` | não | [When](#model-when) / null |  |  |
 | `spend_cap` | não | [SpendCap](#model-spendcap) / null |  |  |
+| `tiers` | não | array de string / null |  |  |
+| `tier_rules` | não | object / null |  |  |
 
 Esquema JSON completo:
 
@@ -15688,8 +16105,50 @@ Esquema JSON completo:
           "type": "null"
         }
       ]
+    },
+    "tiers": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string",
+            "enum": [
+              "priority",
+              "standard",
+              "flex"
+            ]
+          },
+          "type": "array",
+          "maxItems": 3,
+          "minItems": 1
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Tiers"
+    },
+    "tier_rules": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/components/schemas/TierRule"
+          },
+          "propertyNames": {
+            "enum": [
+              "priority",
+              "flex"
+            ]
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Tier Rules"
     }
   },
+  "additionalProperties": false,
   "type": "object",
   "required": [
     "engine_ids"
@@ -15714,6 +16173,7 @@ Esquema JSON completo:
 | `dispatcher_fallback` | não | string | default="local_direct"; enum=["local_direct", "hold"] |  |
 | `dispatcher_down_seconds` | não | integer | default=120; minimum=30.0; maximum=3600.0 |  |
 | `max_wait_seconds` | não | integer / null |  |  |
+| `tiers` | não | object / null |  |  |
 | `version` | não | integer / null |  |  |
 | `current_password` | não | string / null |  |  |
 
@@ -15825,6 +16285,27 @@ Esquema JSON completo:
         }
       ],
       "title": "Max Wait Seconds"
+    },
+    "tiers": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/components/schemas/TierSettings"
+          },
+          "propertyNames": {
+            "enum": [
+              "priority",
+              "standard",
+              "flex"
+            ]
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Tiers"
     },
     "version": {
       "anyOf": [
@@ -16339,6 +16820,107 @@ Esquema JSON completo:
   },
   "type": "object",
   "title": "TestConnection"
+}
+```
+
+<a id="model-tierrule"></a>
+
+### TierRule
+
+One tier's rules on one remote step (spec 0025 §4.3)
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `when` | não | [When](#model-when) / null |  |  |
+| `remote_queue_ahead` | não | integer / null |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "when": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/When"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "remote_queue_ahead": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "maximum": 4.0,
+          "minimum": 0.0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Remote Queue Ahead"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "title": "TierRule",
+  "description": "One tier's rules on one remote step (spec 0025 §4.3)"
+}
+```
+
+<a id="model-tiersettings"></a>
+
+### TierSettings
+
+Route-wide values of one tier (FeatureRoute.tiers); unset = the factory value
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `cap_weight` | não | number / string / null |  |  |
+| `max_wait_seconds` | não | integer / null |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "cap_weight": {
+      "anyOf": [
+        {
+          "type": "number",
+          "maximum": 10.0,
+          "minimum": 1.0
+        },
+        {
+          "type": "string",
+          "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,3}|(?=[\\d.]{1,7}0*$)\\d{0,3}\\.\\d{0,3}0*$)"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Cap Weight"
+    },
+    "max_wait_seconds": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "maximum": 2592000.0,
+          "minimum": 300.0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Max Wait Seconds"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "title": "TierSettings",
+  "description": "Route-wide values of one tier (FeatureRoute.tiers); unset = the factory value"
 }
 ```
 
@@ -17435,6 +18017,7 @@ Esquema JSON completo:
       "title": "Min Backlog"
     }
   },
+  "additionalProperties": false,
   "type": "object",
   "title": "When"
 }

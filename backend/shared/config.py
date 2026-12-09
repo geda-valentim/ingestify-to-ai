@@ -432,7 +432,12 @@ class Settings(BaseSettings):
     remote_ctl_queue: str = "ingestify-remote-ctl"
     # Threads of worker-remote: each in-flight remote item holds one while it waits.
     # Sum of remote capacity in routes must stay <= this - 2 (control tasks)
-    remote_worker_concurrency: int = 24
+    remote_worker_concurrency: int = 32
+    # Per-request service tiers (spec 0025): priority / standard / flex. Off: every
+    # valid `service_tier` is accepted and processed as standard, so routing behaves
+    # exactly as before. Read by the API (resolution), worker-dispatch, worker-remote
+    # and beat; the local workers never need it (children inherit jobs.service_tier).
+    engine_service_tiers_enabled: bool = False
     # Media sent at once (bytes go in the call: MinIO is not reachable from Modal)
     remote_max_concurrent_uploads: int = 4
     # Faces images decoded and held at once by worker-remote (faces-remote): a 50 MP image

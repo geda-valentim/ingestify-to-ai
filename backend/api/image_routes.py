@@ -96,6 +96,7 @@ from shared.schemas import (
     VisionModelInfo,
 )
 from shared.vision_capabilities import VisionTask
+from shared import service_tiers
 from starlette.responses import JSONResponse, Response
 from shared import vision_markdown
 from shared.tags import set_job_tags
@@ -210,6 +211,29 @@ def parse_tags_or_422(raw) -> List[str]:
 def _require_vision_enabled() -> None:
     if not settings.enable_image_description:
         raise _error(503, "VISION_DISABLED")
+
+
+def resolve_service_tier(http_request: Optional[Request], user: User, db: Session, requested,
+                         wait: bool) -> "service_tiers.Resolution":
+    """
+    The request's service tier (spec 0025), in this module's envelope: 422/403 with
+    `error_code` SERVICE_TIER_*. Called before anything is written (job, image,
+    project get-or-add), so a refused tier leaves nothing behind.
+    """
+    state = getattr(http_request, "state", None)
+    try:
+        return service_tiers.resolve(
+            requested, api_key=getattr(state, "api_key", None), wait=wait is True,
+            allowed=lambda: service_tiers.can_request_priority(db, user))
+    except service_tiers.ServiceTierError as exc:
+        raise _error(exc.status_code, exc.code) from None
+
+
+def _tier_fields(tier: Optional["service_tiers.Resolution"]) -> Dict[str, Any]:
+    """The response fields of a resolved tier (none when the caller resolved nothing)"""
+    if tier is None:
+        return {}
+    return {"service_tier_requested": tier.requested, "service_tier": tier.applied}
 
 
 def _location_step(fn, *args):
@@ -337,7 +361,8 @@ def _engine_celery():
     return celery_app
 
 
-def _submit_vision(kind: str, kwargs: Dict[str, Any], current_user: User, media_bytes: int):
+def _submit_vision(kind: str, kwargs: Dict[str, Any], current_user: User, media_bytes: int,
+                   service_tier: Optional[str] = None):
     """
     Hand a describe/OCR request to the vision route's backlog (spec 0003, 4.3).
 
@@ -359,7 +384,7 @@ def _submit_vision(kind: str, kwargs: Dict[str, Any], current_user: User, media_
         feature="vision", job_id=kwargs["job_id"], user_id=current_user.id,
         remote_use=lambda: can_use_remote(current_user, session_factory=SessionLocal),
         payload=payload, today=today, celery=_engine_celery(), media_bytes=media_bytes,
-        session_factory=SessionLocal,
+        session_factory=SessionLocal, service_tier=service_tier,
     )
     return outcome, sent.get("result")
 
@@ -484,6 +509,7 @@ def _create_vision_job(
     configuration: Optional[dict] = None,
     purge_source: bool = False,
     output_format: str = "json",
+    service_tier: Optional[str] = None,
 ) -> Job:
     """
     Cria o job antes do despacho, exatamente como `/transcribe`.
@@ -509,6 +535,7 @@ def _create_vision_job(
         created_at=created_at,
         project_id=location.project_id if location else None,
         folder_id=location.folder_id if location else None,
+        service_tier=service_tier,
     )
     try:
         db.add(db_job)
@@ -694,6 +721,7 @@ async def _run_vision(
     wait: bool = True,
     purge_source: bool = False,
     output_format: str = "json",
+    tier: Optional["service_tiers.Resolution"] = None,
 ) -> Dict[str, Any]:
     """
     Valida, cria o job, despacha e espera — para os quatro pontos de entrada.
@@ -725,6 +753,7 @@ async def _run_vision(
         configuration=options if kind == 'analyze' else {'task': task or (DEFAULT_VISION_CAPTION_TASK if kind == 'describe' else '<OCR_WITH_REGION>')},
         purge_source=purge_source,
         output_format=output_format,
+        service_tier=tier.applied if tier is not None else None,
     )
 
     logger.info(
@@ -750,7 +779,7 @@ async def _run_vision(
 
     if kind in ("describe", "ocr"):
         return await _run_backlogged(kind, kwargs, job_id, image_bytes, mime, checksum, safe_name,
-                                     current_user, db, db_job, location, wait)
+                                     current_user, db, db_job, location, wait, tier)
 
     # /images/analyze: with a vision route (spec 0003, slice 8) the request is placed
     # right here, without a backlog: a free slot becomes a reservation the worker
@@ -792,19 +821,22 @@ async def _run_vision(
         _mark_job_failed(job_id, db, db_job, str(e))
         raise _error(503, "CELERY_UNAVAILABLE", job_id, key="VISION_ENQUEUE_FAILED", error=e)
 
+    # /images/analyze ignores the tier (place_now: local slots only, no `when`); it is
+    # recorded on the job for display only (spec 0025 §4.4)
     return await _answer(kind, job_id, image_bytes, mime, checksum, safe_name, db, db_job, location, wait,
-                         lambda: _wait_for_result(async_result, settings.vision_request_timeout_seconds))
+                         lambda: _wait_for_result(async_result, settings.vision_request_timeout_seconds), tier)
 
 
 async def _run_backlogged(kind, kwargs, job_id, image_bytes, mime, checksum, safe_name, current_user, db,
-                          db_job, location, wait) -> Dict[str, Any]:
+                          db_job, location, wait, tier=None) -> Dict[str, Any]:
     """
     describe/OCR: through the vision route's backlog when there is one, the vision
     queue as today when there is none. No 503 here: nothing is refused at the door,
     the item waits for an engine (and the route's on_no_engine decides how long).
     """
     try:
-        outcome, async_result = _submit_vision(kind, kwargs, current_user, len(image_bytes))
+        outcome, async_result = _submit_vision(kind, kwargs, current_user, len(image_bytes),
+                                               service_tier=tier.applied if tier is not None else None)
     except ImportError as e:
         logger.error(f"Vision tasks not available: {e}")
         _discard_image(job_id)
@@ -826,18 +858,19 @@ async def _run_backlogged(kind, kwargs, job_id, image_bytes, mime, checksum, saf
         def wait_for():
             return _wait_for_job(job_id, settings.vision_request_timeout_seconds)
     return await _answer(kind, job_id, image_bytes, mime, checksum, safe_name, db, db_job, location, wait,
-                         wait_for)
+                         wait_for, tier)
 
 
 async def _answer(kind, job_id, image_bytes, mime, checksum, safe_name, db, db_job, location, wait,
-                  wait_for) -> Dict[str, Any]:
+                  wait_for, tier=None) -> Dict[str, Any]:
     """wait=false: the job, at once. wait=true: the result, or 504 with the job to poll"""
     if not wait:
         return {"job_id": job_id, "status": "queued",
                 "created_at": db_job.created_at if db_job else datetime.utcnow(),
                 "message": render("IMAGE_ANALYSIS_QUEUED"),
                 "project": location.project_info() if location else None,
-                "folder": location.folder_info() if location else None}
+                "folder": location.folder_info() if location else None,
+                **_tier_fields(tier)}
 
     # Read what the response needs from the session now, then end its transaction so the
     # connection goes back to the pool: the wait below can last
@@ -881,6 +914,7 @@ async def _answer(kind, job_id, image_bytes, mime, checksum, safe_name, db, db_j
         "duration_ms": int(payload.get("duration_ms", 0)),
         "project": project_info,
         "folder": folder_info,
+        **_tier_fields(tier),
         "_payload": payload,
         "_filename": safe_name,
     }
@@ -972,6 +1006,7 @@ async def describe_image(
     """
     _require_vision_enabled()
 
+    tier = resolve_service_tier(http_request, current_user, db, request.service_tier, request.wait)
     tags = parse_tags_or_422(request.tags)
     plan = _plan_location(db, current_user, http_request, _json_location(request))
     image_bytes = _decode_base64_image(request.image_base64)
@@ -988,6 +1023,7 @@ async def describe_image(
         purge_source=request.purge_source,
         output_format=request.output_format,
         wait=request.wait,
+        tier=tier,
     )
     return _describe_response(common, request.task, request.output_format, request.wait)
 
@@ -1033,19 +1069,20 @@ async def analyze_image(request: ImageFullAnalyzeRequest | ImageAnalyzeRequest, 
     erros continuam JSON. Não entra na Idempotency-Key.
     """
     _require_vision_enabled()
+    tier = resolve_service_tier(http_request, current_user, db, request.service_tier, request.wait)
     if isinstance(request, ImageFullAnalyzeRequest):
         from api.image_full_routes import run_full
         tags = parse_tags_or_422(request.tags)
         plan = _plan_location(db, current_user, http_request, _json_location(request))
         return await run_full(request, http_request, _decode_base64_image(request.image_base64), request.filename,
-                              current_user, db, tags, plan)
+                              current_user, db, tags, plan, tier=tier)
     options = ImageAnalyzeOptions.model_validate(request.model_dump(include=set(ImageAnalyzeOptions.model_fields)))
     tags = parse_tags_or_422(request.tags)
     plan = _plan_location(db, current_user, http_request, _json_location(request))
     common = await _run_vision(kind="analyze", image_bytes=_decode_base64_image(request.image_base64),
         filename=request.filename, task=request.task, current_user=current_user, db=db, tags=tags,
         plan=plan, path=http_request.url.path, options=options.model_dump(), wait=request.wait,
-        purge_source=request.purge_source, output_format=request.output_format)
+        purge_source=request.purge_source, output_format=request.output_format, tier=tier)
     return _analyze_response(common, request.wait, request.output_format)
 
 
@@ -1066,6 +1103,7 @@ async def analyze_image_upload(
     tags: Optional[str] = Form(None, description=TAGS_FORM_DESCRIPTION),
     purge_source: bool = Form(False, description=IMAGE_ANALYZE_PURGE_SOURCE_DESCRIPTION),
     output_format: ImageOutputFormat = Form("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION + IMAGE_OUTPUT_FORMAT_IDEMPOTENCY),
+    service_tier: Optional[str] = Form("auto", description=service_tiers.DESCRIPTION),
     http_request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("images.analyze")), db: Session = Depends(get_db),
@@ -1084,10 +1122,11 @@ async def analyze_image_upload(
     _require_vision_enabled()
     if mode not in ('single', 'full'):
         raise _error(422, 'INVALID_VISION_OPTIONS', key='IMAGE_MODE_INVALID')
+    tier = resolve_service_tier(http_request, current_user, db, service_tier, wait)
     if mode == 'full':
         from api.image_full_routes import run_full
         fields = await http_request.form()
-        allowed = {'file', 'mode', 'full_options', 'datalake', 'wait', 'tags', 'purge_source', 'output_format', 'project', 'project_id', 'folder', 'folder_id'}
+        allowed = {'file', 'mode', 'full_options', 'datalake', 'wait', 'tags', 'purge_source', 'output_format', 'project', 'project_id', 'folder', 'folder_id', 'service_tier'}
         if set(fields) - allowed:
             raise _error(422, 'INVALID_VISION_OPTIONS', key='IMAGE_FIELDS_INCOMPATIBLE_FULL',
                          fields=', '.join(sorted(set(fields)-allowed)))
@@ -1101,7 +1140,8 @@ async def analyze_image_upload(
             raise _error(422, 'INVALID_VISION_OPTIONS', detail=str(exc)) from exc
         plan = _plan_location(db, current_user, http_request, location)
         data = await file.read(settings.vision_max_image_size_mb * 1024 * 1024 + 1)
-        return await run_full(full, http_request, data, file.filename, current_user, db, parse_tags_or_422(tags), plan)
+        return await run_full(full, http_request, data, file.filename, current_user, db, parse_tags_or_422(tags), plan,
+                              tier=tier)
     if full_options is not None or datalake is not None:
         raise _error(422, 'INVALID_VISION_OPTIONS', key='IMAGE_OPTIONS_REQUIRE_FULL')
     try:
@@ -1116,7 +1156,7 @@ async def analyze_image_upload(
     common = await _run_vision(kind="analyze", image_bytes=image_bytes, filename=file.filename,
         task=options.task, current_user=current_user, db=db, tags=tag_list,
         plan=plan, path=http_request.url.path, options=options.model_dump(), wait=wait,
-        purge_source=purge_source, output_format=output_format)
+        purge_source=purge_source, output_format=output_format, tier=tier)
     return _analyze_response(common, wait, output_format)
 
 
@@ -1136,6 +1176,7 @@ async def describe_image_upload(
     purge_source: bool = Form(False, description=IMAGE_PURGE_SOURCE_DESCRIPTION),
     output_format: ImageOutputFormat = Form("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION),
     wait: bool = Form(True, description=IMAGE_WAIT_DESCRIPTION),
+    service_tier: Optional[str] = Form("auto", description=service_tiers.DESCRIPTION),
     http_request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("images.analyze")),
@@ -1156,6 +1197,7 @@ async def describe_image_upload(
     if task not in VISION_CAPTION_TASKS:
         raise _error(422, "UNSUPPORTED_CAPTION_TASK", task=task)
 
+    tier = resolve_service_tier(http_request, current_user, db, service_tier, wait)
     tag_list = parse_tags_or_422(tags)
     plan = _plan_location(db, current_user, http_request, location)
     image_bytes = await file.read()
@@ -1172,6 +1214,7 @@ async def describe_image_upload(
         purge_source=purge_source,
         output_format=output_format,
         wait=wait,
+        tier=tier,
     )
     return _describe_response(common, task, output_format, wait)
 
@@ -1204,6 +1247,7 @@ async def ocr_image(
     """
     _require_vision_enabled()
 
+    tier = resolve_service_tier(http_request, current_user, db, request.service_tier, request.wait)
     tags = parse_tags_or_422(request.tags)
     plan = _plan_location(db, current_user, http_request, _json_location(request))
     image_bytes = _decode_base64_image(request.image_base64)
@@ -1220,6 +1264,7 @@ async def ocr_image(
         purge_source=request.purge_source,
         output_format=request.output_format,
         wait=request.wait,
+        tier=tier,
     )
     return _ocr_response(common, request.output_format, request.wait)
 
@@ -1233,6 +1278,7 @@ async def ocr_image_upload(
     purge_source: bool = Form(False, description=IMAGE_PURGE_SOURCE_DESCRIPTION),
     output_format: ImageOutputFormat = Form("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION),
     wait: bool = Form(True, description=IMAGE_WAIT_DESCRIPTION),
+    service_tier: Optional[str] = Form("auto", description=service_tiers.DESCRIPTION),
     http_request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("images.analyze")),
@@ -1241,6 +1287,7 @@ async def ocr_image_upload(
     """Igual a `POST /images/ocr`, com a imagem em `multipart/form-data`."""
     _require_vision_enabled()
 
+    tier = resolve_service_tier(http_request, current_user, db, service_tier, wait)
     tag_list = parse_tags_or_422(tags)
     plan = _plan_location(db, current_user, http_request, location)
     image_bytes = await file.read()
@@ -1257,6 +1304,7 @@ async def ocr_image_upload(
         purge_source=purge_source,
         output_format=output_format,
         wait=wait,
+        tier=tier,
     )
     return _ocr_response(common, output_format, wait)
 

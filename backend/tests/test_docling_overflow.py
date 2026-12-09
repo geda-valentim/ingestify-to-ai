@@ -122,7 +122,7 @@ def test_a_modal_account_with_another_docling_or_without_the_app_is_refused(worl
 
 
 def test_four_accounts_with_all_three_features_fit_worker_remote(world):  # noqa: F811
-    """REMOTE_WORKER_CONCURRENCY 24 (G1): 4 accounts x (transcription + vision + pages) x 1 slot = 12 <= 22"""
+    """REMOTE_WORKER_CONCURRENCY 32 (G1; 24 before spec 0025): 4 accounts x (transcription + vision + pages) x 1 slot = 12 <= 30"""
     add_modal(world)
     with world.Session() as db:
         engine = db.get(Engine, MODAL)

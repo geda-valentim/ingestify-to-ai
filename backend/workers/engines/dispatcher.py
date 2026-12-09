@@ -20,9 +20,30 @@ One tick, as the leader of the epoch-fenced lease:
       skip rule (R7): an earlier candidate passed over while a later one took engine
         M counts a skip only if it could run on M once M's work settled; at 10 it
         reserves M (blocked_engine_id) - every other candidate of the tick, requeued
-        (priority 0) ones included, stops going to M; others go on. A reservation
+        ones included, stops going to M; others go on. A reservation
         that has not placed its item after 30 more skips or 30 minutes is released
     routes being removed (`draining`) hand their backlog back to today's path
+
+Service tiers (spec 0025), only with ENGINE_SERVICE_TIERS_ENABLED (read once per
+tick); with the flag off every line below is skipped and the route runs as before:
+
+    order          priority 3 < standard 5 < flex 7 (submit), requeued at the tier's
+                   priority - 1 (ledger.requeue, flag or not)
+    candidates     + up to 4 x (capacity + Q) flex items that may go remote, when
+                   the faster tiers fill the head
+    a step         its `tiers` must hold the item's tier (else refusal "tier");
+                   its `when` is tier_rules[tier].when, else the step's base `when`
+    min_backlog    items waiting of the same or a faster tier, counted at tick start;
+                   placing a tier-N item lowers the counts of N and the slower tiers
+    reservations   judged by the holder's tier's steps and rules (R7), and never
+                   hold an engine against an item of a faster tier
+    user cap       spend weighted by each tier's cap_weight (budget.user_committed_weighted),
+                   estimate x the item's cap_weight
+    flex bursts    on a remote step with tier_rules.flex.remote_queue_ahead = Q > 0, by
+                   class: a flex item fits while in_flight(all) < capacity + Q, any other
+                   while in_flight(not flex) < capacity, so flex in flight never makes a
+                   faster tier "full"; only the other tiers set or clear full_since; a
+                   flex item's reservation (and so its deadline) adds Q x image_seconds
 
 Capacity is configured slots minus in-flight ledger rows (reserved/spawning/running,
 fallback rows included) - never heartbeats. Heartbeats only decide health. A local
@@ -49,6 +70,7 @@ from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from shared import service_tiers
 from shared.engines import budget, dispatch, feature_health, ledger, pricing, routing, user_limits
 from shared.engines.capacity import bindings, deploy_state, placement_limit
 from shared.engines.store import in_flight
@@ -116,6 +138,65 @@ class _Tick:
     remote_use: Dict[Optional[str], bool] = field(default_factory=dict)
     # users.remote_spend_limit_usd of each item's user, read at most once per tick
     spend_override: Dict[Optional[str], Optional[Decimal]] = field(default_factory=dict)
+    # ENGINE_SERVICE_TIERS_ENABLED, read once per tick (spec 0025): off = tiers ignored
+    tiers_on: bool = False
+    # Tier rank of each candidate holding a reservation (blocked_engine_id): a
+    # reservation never holds an engine against a faster tier (CA10b)
+    holder_rank: Dict[int, int] = field(default_factory=dict)
+
+
+@dataclass
+class _Backlog:
+    """
+    The `min_backlog` count of a feature, read once at the start of its tick (CA10).
+    Without tiers: every waiting item, as before. With them: the items waiting of
+    the item's tier or a faster one, so 500 flex items never push 3 standard ones
+    over a standard threshold. Placing an item lowers its tier's raw count, so the
+    counts of that tier and of every slower one drop by one.
+    """
+    total: int
+    by_tier: Dict[str, int]
+    tiers_on: bool
+
+    def for_item(self, cand: JobDispatch) -> int:
+        if not self.tiers_on:
+            return self.total
+        return self._up_to(service_tiers.rank_of(cand.service_tier))
+
+    def for_step(self, step: dict, cand: JobDispatch) -> int:
+        """
+        The count the step's `when` for this item is judged with. A rule of the item's
+        own tier (tier_rules[tier].when): its tier's count (for_item). The base `when`
+        is standard's (§4.3), so it is judged with the count of standard or of the
+        item's tier, whichever is slower: on a route saved before service tiers a
+        priority item sees the standard items too and is never passed by them (CA2),
+        while flex items still never push standard over its threshold (CA10).
+        """
+        if not self.tiers_on or _tier_rule_when(step, cand):
+            return self.for_item(cand)
+        return self._up_to(max(service_tiers.rank_of(cand.service_tier),
+                               service_tiers.rank_of(service_tiers.STANDARD)))
+
+    def _up_to(self, rank: int) -> int:
+        return sum(n for tier, n in self.by_tier.items() if service_tiers.rank_of(tier) <= rank)
+
+    def placed(self, cand: JobDispatch) -> None:
+        self.total -= 1
+        tier = service_tiers.of(cand.service_tier)
+        self.by_tier[tier] = self.by_tier.get(tier, 0) - 1
+
+
+def _read_backlog(db: Session, feature: str, tiers_on: bool) -> _Backlog:
+    if not tiers_on:
+        total = db.query(func.count(JobDispatch.id)).filter(
+            JobDispatch.feature == feature, JobDispatch.state == "waiting").scalar() or 0
+        return _Backlog(total, {}, False)
+    by_tier: Dict[str, int] = {}
+    for tier, n in (db.query(JobDispatch.service_tier, func.count(JobDispatch.id))
+                    .filter(JobDispatch.feature == feature, JobDispatch.state == "waiting")
+                    .group_by(JobDispatch.service_tier)):
+        by_tier[service_tiers.of(tier)] = by_tier.get(service_tiers.of(tier), 0) + (n or 0)
+    return _Backlog(sum(by_tier.values()), by_tier, True)
 
 
 def _session(session_factory) -> Session:
@@ -201,7 +282,7 @@ def run_tick(*, celery, session_factory=None, holder: Optional[str] = None, kind
             return result
         result.led, result.epoch = True, epoch
         tick = _Tick(celery, session_factory, epoch, "watchdog" if kind == "watchdog" else "dispatcher", now,
-                     local_only, alive or _default_alive, result)
+                     local_only, alive or _default_alive, result, tiers_on=service_tiers.enabled())
         try:
             routes = routing.load_routes(db)
             db.commit()
@@ -320,16 +401,47 @@ def _mirror(changes, redis_client) -> None:
 # --- one feature ---------------------------------------------------------------------
 
 
-def _candidates(db: Session, feature: str, now: datetime, with_remote: bool) -> List[JobDispatch]:
+def _candidates(db: Session, feature: str, now: datetime, with_remote: bool, flex_limit: int = 0) -> List[JobDispatch]:
     base = (db.query(JobDispatch)
             .filter(JobDispatch.feature == feature, JobDispatch.state == "waiting",
                     or_(JobDispatch.not_before.is_(None), JobDispatch.not_before <= now))
             .order_by(JobDispatch.priority, JobDispatch.enqueued_at, JobDispatch.id))
-    rows = {d.id: d for d in base.limit(HEAD).all()}
+    head = base.limit(HEAD).all()
+    rows = {d.id: d for d in head}
     if with_remote:
         for d in base.filter(JobDispatch.remote_allowed.is_(True)).limit(HEAD).all():
             rows.setdefault(d.id, d)
+    if (flex_limit and len(head) >= HEAD
+            and sum(service_tiers.of(d.service_tier) == service_tiers.FLEX for d in rows.values()) < flex_limit):
+        # The faster tiers fill the head (spec 0025 §4.7 item 5): without this, flex
+        # items that only the remote steps would take wait until the head drains,
+        # however idle those steps are. Their own query, bounded by what the remote
+        # steps open to flex can hold (4 x (capacity + remote_queue_ahead)). It runs
+        # while fewer flex rows than that were read: one or two flex items in the head
+        # must not cap a burst at those
+        for d in (base.filter(JobDispatch.remote_allowed.is_(True),
+                              JobDispatch.service_tier == service_tiers.FLEX).limit(flex_limit).all()):
+            rows.setdefault(d.id, d)
     return sorted(rows.values(), key=lambda d: (d.priority, d.enqueued_at, d.id))
+
+
+def _flex_limit(tick: _Tick, route: routing.RouteSnapshot, engines: Dict[str, Engine]) -> int:
+    """How many flex candidates the extra query reads: 4 x (capacity + Q) of the remote steps open to flex"""
+    if not tick.tiers_on or tick.local_only:
+        return 0
+    total = 0
+    for step in route.steps:
+        if not _tier_allowed(step, service_tiers.FLEX):
+            continue
+        ahead = routing.flex_queue_ahead(step)
+        for engine_id in step["engine_ids"]:
+            engine = engines.get(engine_id)
+            executor = executors.get(engine.adapter_type) if engine is not None else None
+            binding = bindings(engine.config or {}).get(route.feature) if engine is not None else None
+            if executor is None or binding is None or not _remote(engine, executor):
+                continue
+            total += binding.capacity + ahead
+    return 4 * total
 
 
 def _place_feature(tick: _Tick, route: routing.RouteSnapshot) -> None:
@@ -344,11 +456,10 @@ def _place_feature(tick: _Tick, route: routing.RouteSnapshot) -> None:
             else:
                 tick.feature_unhealthy[(engine.id, route.feature)] = bool(
                     feature_health.problem(db, engine.id, route.feature, tick.now))
-        candidates = _candidates(db, route.feature, tick.now, with_remote)
+        candidates = _candidates(db, route.feature, tick.now, with_remote, _flex_limit(tick, route, engines))
         if not candidates:
             return
-        backlog = db.query(func.count(JobDispatch.id)).filter(
-            JobDispatch.feature == route.feature, JobDispatch.state == "waiting").scalar() or 0
+        backlog = _read_backlog(db, route.feature, tick.tiers_on)
         db.commit()
 
         blocked = _reservations(tick, db, route, candidates, engines)  # engine id -> the candidate holding it
@@ -356,11 +467,11 @@ def _place_feature(tick: _Tick, route: routing.RouteSnapshot) -> None:
         for cand in candidates:
             placed_on, refusals = _try_place(tick, db, route, cand, engines, backlog, blocked)
             if placed_on is not None:
-                backlog -= 1
+                backlog.placed(cand)
                 for engine_id in [e for e, holder in blocked.items() if holder == cand.id]:
                     del blocked[engine_id]  # placed (there or elsewhere): its reservation is gone
                 for earlier in unplaced:
-                    _count_skip(tick, db, route, earlier, placed_on, engines, blocked)
+                    _count_skip(tick, db, route, earlier, placed_on, engines, blocked, backlog)
             else:
                 unplaced.append(cand)
                 _unplaceable(tick, db, route, cand, refusals)
@@ -368,9 +479,21 @@ def _place_feature(tick: _Tick, route: routing.RouteSnapshot) -> None:
         db.close()
 
 
-def _conditions_hold(step: dict, cand: JobDispatch, backlog: int, now: datetime) -> Optional[str]:
-    """Which condition lets the item use this step ("order" without conditions); None if none holds"""
-    when = step.get("when") or {}
+def _tier_allowed(step: dict, tier: str) -> bool:
+    """A step's `tiers` (spec 0025 CA9): absent = every tier; validation keeps it off local steps"""
+    tiers = step.get("tiers")
+    return not tiers or tier in tiers
+
+
+def _conditions_hold(step: dict, cand: JobDispatch, backlog: int, now: datetime,
+                     tiers_on: bool = False) -> Optional[str]:
+    """
+    Which condition lets the item use this step ("order" without conditions); None if none holds.
+    With service tiers on, the item's tier rule (`tier_rules[tier].when`) replaces the
+    step's base `when`, which is standard's (spec 0025 §4.3); `backlog` is then the
+    count that `when` is judged with (_Backlog.for_step).
+    """
+    when = (_tier_rule_when(step, cand) if tiers_on else None) or step.get("when") or {}
     if not when:
         return "order"
     if when.get("min_wait_seconds") is not None and (now - cand.enqueued_at).total_seconds() >= when["min_wait_seconds"]:
@@ -378,6 +501,12 @@ def _conditions_hold(step: dict, cand: JobDispatch, backlog: int, now: datetime)
     if when.get("min_backlog") is not None and backlog >= when["min_backlog"]:
         return "min_backlog"
     return None
+
+
+def _tier_rule_when(step: dict, cand: JobDispatch) -> Optional[dict]:
+    """The `when` of the item's own tier on this step (tier_rules[tier].when), None without one"""
+    rule = (step.get("tier_rules") or {}).get(service_tiers.of(cand.service_tier)) or {}
+    return rule.get("when") or None
 
 
 def _excluded(cand: JobDispatch, engine_id: str, now: datetime) -> bool:
@@ -451,16 +580,57 @@ def _ineligible(tick: _Tick, engine: Engine, cand: JobDispatch, feature: str, bl
     max_media = (engine.config or {}).get("max_media_seconds")
     if max_media and cand.media_seconds is not None and float(cand.media_seconds) > float(max_media):
         return "too_long"
-    if blocked.get(engine.id) not in (None, cand.id):
+    if _blocked_for(tick, blocked, engine.id, cand):
         return "blocked"
     return None
 
 
-def _estimate(executor, engine: Engine, binding, cand: JobDispatch, db: Session) -> Decimal:
-    """The executor's reservation for the item; remote ones read the key's learned speed through `db`"""
+def _blocked_for(tick: _Tick, blocked: Dict[str, int], engine_id: str, cand: JobDispatch) -> bool:
+    """
+    Another candidate's reservation holds the engine against this one. Never against
+    an item of a faster tier (spec 0025 CA10b): a flex item that earned a reservation
+    must not keep a priority item off the engine.
+    """
+    holder = blocked.get(engine_id)
+    if holder in (None, cand.id):
+        return False
+    if tick.tiers_on:
+        rank = service_tiers.rank_of(cand.service_tier)
+        if rank < tick.holder_rank.get(holder, rank):
+            return False
+    return True
+
+
+def _estimate(executor, engine: Engine, binding, cand: JobDispatch, db: Session, queue_ahead: int = 0) -> Decimal:
+    """
+    The executor's reservation for the item; remote ones read the key's learned speed
+    through `db`. `queue_ahead` (a flex burst's Q, spec 0025 CA15b) is passed only when
+    above 0, so an executor that never bursts keeps its signature.
+    """
+    extra = {"queue_ahead": queue_ahead} if queue_ahead else {}
     if getattr(executor, "wants_db", False):
-        return executor.estimate(engine, binding, cand, db=db)
-    return executor.estimate(engine, binding, cand)
+        return executor.estimate(engine, binding, cand, db=db, **extra)
+    return executor.estimate(engine, binding, cand, **extra)
+
+
+def _bursts(tick: _Tick, step: dict, executor) -> bool:
+    """
+    The step sends flex bursts to this engine (spec 0025 CA14): service tiers on, a
+    remote executor that takes them (`queues_ahead`: the Modal one) and
+    tier_rules.flex.remote_queue_ahead > 0. Everywhere else the
+    engine keeps one in-flight count for every tier, as before: with Q = 0 a split by
+    class would let a remote account run twice its capacity, and a local engine's
+    capacity is its hardware.
+    """
+    return bool(tick.tiers_on and getattr(executor, "remote", False) and getattr(executor, "queues_ahead", False)
+                and routing.flex_queue_ahead(step) > 0)
+
+
+def _queue_ahead(tick: _Tick, step: dict, executor, cand: JobDispatch) -> int:
+    """Q of this placement: the step's flex queue-ahead for a flex item of a bursting step, else 0"""
+    if not _bursts(tick, step, executor) or service_tiers.of(cand.service_tier) != service_tiers.FLEX:
+        return 0
+    return routing.flex_queue_ahead(step)
 
 
 def _latest_job_rows(db: Session, engines: List[Engine], feature: str, now: datetime) -> Dict[str, datetime]:
@@ -494,7 +664,7 @@ def _group_order(tick: _Tick, db: Session, step: dict, engines: List[Engine], ca
     return engines[i:] + engines[:i]
 
 
-def _try_place(tick: _Tick, db: Session, route, cand: JobDispatch, engines: Dict[str, Engine], backlog: int,
+def _try_place(tick: _Tick, db: Session, route, cand: JobDispatch, engines: Dict[str, Engine], backlog: "_Backlog",
                blocked: Dict[str, int]) -> Tuple[Optional[Engine], Set[str]]:
     refusals: Set[str] = set()
     for index, step in enumerate(route.steps):
@@ -503,7 +673,12 @@ def _try_place(tick: _Tick, db: Session, route, cand: JobDispatch, engines: Dict
             step_engines = [e for e in step_engines if e.adapter_type == "local"]
         if not step_engines:
             continue
-        reason = _conditions_hold(step, cand, backlog, tick.now)
+        if tick.tiers_on and not _tier_allowed(step, service_tiers.of(cand.service_tier)):
+            # Not transient: the step never takes this tier (CA9), so with nothing else
+            # left the item is unplaceable and on_no_engine decides
+            refusals.add("tier")
+            continue
+        reason = _conditions_hold(step, cand, backlog.for_step(step, cand), tick.now, tick.tiers_on)
         if reason is None:
             refusals.add("conditions")
             continue
@@ -518,7 +693,8 @@ def _try_place(tick: _Tick, db: Session, route, cand: JobDispatch, engines: Dict
             refusals.add(outcome)
             if outcome == "conflict":
                 return None, refusals
-            if outcome == "full" and step.get("group_strategy") == "fill_first" and not _scaled_out(db, engine, route.feature, step, tick.now):
+            if (outcome == "full" and step.get("group_strategy") == "fill_first"
+                    and not _scales_out(tick, db, engine, route.feature, step, cand)):
                 break  # the current engine is full but not for long enough: the group waits for it
     return None, refusals
 
@@ -589,9 +765,18 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
         # step (the local path) is tried, else on_no_engine decides (hold or fail).
         return "not_remote_allowed"
     binding = bindings(engine.config or {})[feature]
-    estimate = _estimate(executor, engine, binding, cand, db)
+    bursts = _bursts(tick, step, executor)
+    is_flex = service_tiers.of(cand.service_tier) == service_tiers.FLEX
+    ahead = _queue_ahead(tick, step, executor, cand)
+    # full_since times a fill_first group's scale-out for the faster tiers: in a burst,
+    # flex items neither set nor clear it (spec 0025 §4.7), or a flex placement would
+    # erase the full_since a standard item set and the group would never scale out
+    keeps_full = not (bursts and is_flex)
+    estimate = _estimate(executor, engine, binding, cand, db, ahead)
     # Read before the engine row lock (cached per user per tick)
     user_limit = _user_limit(tick, db, route, cand) if executor.remote and cand.user_id else None
+    tier = service_tiers.of(cand.service_tier)
+    weight = _cap_weight(tick, route, cand)
     now = tick.now
     try:
         if not lease.holds(db, tick.epoch):
@@ -604,9 +789,17 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
             return "maintenance"
         # Local engines also hold their queue-ahead (items waiting on the Celery queue):
         # a step after this one (overflow) is tried only beyond running + queued
-        if in_flight(db, locked.id, feature) >= placement_limit(locked.adapter_type, feature, binding):
+        limit = placement_limit(locked.adapter_type, feature, binding)
+        if not bursts:
+            full = in_flight(db, locked.id, feature) >= limit
+        elif is_flex:  # CA14: up to capacity + Q flex items, counting everything in flight
+            full = in_flight(db, locked.id, feature) >= limit + ahead
+        else:  # CA14: the faster tiers count only what is not flex
+            full = in_flight(db, locked.id, feature, flex=False) >= limit
+        if full:
             db.rollback()
-            _set_full(db, locked.id, feature, now)
+            if keeps_full:
+                _set_full(db, locked.id, feature, now)
             return "full"
         period = budget.period_start(locked, now)
         refusal = None
@@ -617,11 +810,13 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
         elif (user_limit is not None
                 # Every route with a remote executor, `admins` too, bootstrap not exempt (0014 CA10);
                 # the user's override replaces the route's limit, 0 refuses whatever the estimate
-                and user_limits.over_limit(user_limit, budget.user_committed(db, cand.user_id, period), estimate)):
+                and user_limits.over_limit(user_limit, _user_committed(tick, db, cand.user_id, period),
+                                           estimate * weight)):
             refusal = "user_cap"
         if refusal:
             db.rollback()
-            _clear_full(db, engine.id, feature)  # it has room: a later "full" starts a new full_since
+            if keeps_full:
+                _clear_full(db, engine.id, feature)  # it has room: a later "full" starts a new full_since
             return refusal
         values = dict(
             kind="job", engine_id=locked.id, feature=feature, subject_type=cand.subject_type,
@@ -629,6 +824,8 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
             period_start=period, status="reserved", placed_by=tick.placed_by, dispatch_epoch=tick.epoch,
             gpu_type=binding.gpu_type or binding.gpu_ref, executions_per_worker=binding.executions_per_worker,
             estimated_usd=estimate, reserved_usd=estimate, rate_usd_per_s=0, heartbeat_at=now, created_at=now,
+            # The tier and the weight its spend has on the user's cap, fixed at reservation (CA11)
+            service_tier=tier, cap_weight=weight,
         )
         if hasattr(executor, "reservation_values"):  # remote: rate, price snapshot, fingerprint
             values.update(executor.reservation_values(locked, binding, feature))
@@ -652,7 +849,8 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
                        f"{engine.slug}: {type(getattr(e, 'orig', None) or e).__name__}")
         return "conflict"
 
-    _clear_full(db, engine.id, feature)
+    if keeps_full:
+        _clear_full(db, engine.id, feature)
     try:
         executor.publish(tick.celery, engine, cand, usage_id)
         dispatch.mark_published(tick.session_factory, usage_id, tick.now)
@@ -662,6 +860,22 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
     logger.info(f"[ENGINES] {feature} item {cand.id} (job {cand.job_id}) -> {engine.slug}, step {index + 1} "
                 f"({reason}), usage {usage_id}, epoch {tick.epoch}")
     return "placed"
+
+
+def _cap_weight(tick: _Tick, route, cand: JobDispatch) -> Decimal:
+    """The item's tier's cap_weight (spec 0025 CA11); 1 with service tiers off"""
+    if not tick.tiers_on:
+        return Decimal("1")
+    return route.cap_weight(cand.service_tier)
+
+
+def _user_committed(tick: _Tick, db: Session, user_id: str, period, *, include_reserved: bool = True) -> Decimal:
+    """The user's spend compared with their remote cap: weighted by tier with service tiers on (CA11)"""
+    if tick.tiers_on:
+        return budget.user_committed_weighted(db, user_id, period, include_reserved=include_reserved)
+    if include_reserved:
+        return budget.user_committed(db, user_id, period)
+    return budget.user_settled(db, user_id, period)
 
 
 def _next_attempt(db: Session, cand: JobDispatch) -> int:
@@ -706,6 +920,22 @@ def _clear_full(db: Session, engine_id: str, feature: str) -> None:
     if state is not None and state.full_since is not None:
         state.full_since = None
         db.commit()
+
+
+def _scales_out(tick: _Tick, db: Session, engine: Engine, feature: str, step: dict, cand: JobDispatch) -> bool:
+    """
+    May the item go past the full current engine of a fill_first group? The faster
+    tiers: once the engine has been full for scale_out_after_seconds (full_since). A
+    flex item of a burst neither sets nor clears full_since (spec 0025 §4.7), so it
+    cannot read it either: a flex-only load would never leave the first account, and a
+    full_since a standard item left would let flex scale out at once. It goes on once
+    its own wait reaches scale_out_after_seconds: a burst that outgrows one account
+    spreads to the next, as §4.7 expects of the 4 accounts.
+    """
+    if _queue_ahead(tick, step, executors.get(engine.adapter_type), cand):
+        after = step.get("scale_out_after_seconds", routing.DEFAULT_SCALE_OUT_AFTER_SECONDS)
+        return (tick.now - cand.enqueued_at).total_seconds() >= after
+    return _scaled_out(db, engine, feature, step, tick.now)
 
 
 def _scaled_out(db: Session, engine: Engine, feature: str, step: dict, now: datetime) -> bool:
@@ -757,12 +987,19 @@ def _unprobed(cand: JobDispatch) -> bool:
     return ((cand.payload or {}).get("units") or {}).get(unit) is None
 
 
-def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine) -> bool:
-    """Would the candidate fit on `engine` once its in-flight work settled? (R7)"""
+def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine,
+                  backlog: Optional[_Backlog] = None) -> bool:
+    """
+    Would the candidate fit on `engine` once its in-flight work settled? (R7)
+    With service tiers on, by the item's own tier (CA10b): a step whose `tiers` leave
+    it out, or whose rule for its tier does not hold, is not one it was passed over for.
+    """
     step = next((s for s in route.steps if engine.id in s["engine_ids"]), None)
     executor = executors.get(engine.adapter_type)
     binding = bindings(engine.config or {}).get(route.feature)
     if step is None or executor is None or binding is None:
+        return False
+    if tick.tiers_on and not _tier_conditions_allow(step, cand, backlog, tick.now):
         return False
     if executor.remote and (not cand.remote_allowed or _unprobed(cand)
                             or dispatch.remote_refusal(route.feature, cand.payload, cand.media_bytes)):
@@ -774,7 +1011,7 @@ def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: En
     max_media = (engine.config or {}).get("max_media_seconds")
     if max_media and cand.media_seconds is not None and float(cand.media_seconds) > float(max_media):
         return False
-    estimate = _estimate(executor, engine, binding, cand, db)
+    estimate = _estimate(executor, engine, binding, cand, db, _queue_ahead(tick, step, executor, cand))
     if not budget.could_ever_admit(db, engine, estimate, budget.period_start(engine, tick.now)):
         return False
     if executor.remote and cand.user_id:
@@ -783,15 +1020,43 @@ def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: En
         # Counting it as skipped would let it reserve an engine it can never use.
         limit = _user_limit(tick, db, route, cand)
         if limit is not None and user_limits.over_limit(
-                limit, budget.user_settled(db, cand.user_id, budget.period_start(engine, tick.now)), estimate):
+                limit, _user_committed(tick, db, cand.user_id, budget.period_start(engine, tick.now),
+                                       include_reserved=False),
+                estimate * _cap_weight(tick, route, cand)):
             return False
     return budget.spend_cap_ok(db, engine, route.feature, step.get("spend_cap"), estimate, tick.now,
                                include_reserved=False)
 
 
+def _tier_conditions_allow(step: dict, cand: JobDispatch, backlog: Optional[_Backlog], now: datetime) -> bool:
+    """
+    The step as the item's tier sees it, for the skip rule: its `tiers` must hold the
+    tier, and its `when` must be one the item can meet.
+
+    - A rule of the tier's own (tier_rules[tier].when) is judged in full.
+    - The base `when` was never judged by the skip rule: before service tiers one
+      backlog count held for every item, so the item placed instead met it, and the
+      earlier one did as well. With a count per tier that is no longer true: a standard
+      item below a `min_backlog` that a flex burst meets would earn a reservation of an
+      engine it can never use, and hold it against the flex items (CA10b). So a base
+      `min_backlog` is judged with the item's count (_Backlog.for_step). A base
+      `min_wait_seconds` is still not judged: the item's own wait grows until it holds.
+    """
+    if not _tier_allowed(step, service_tiers.of(cand.service_tier)):
+        return False
+    if backlog is None:
+        return True
+    if _tier_rule_when(step, cand):
+        return _conditions_hold(step, cand, backlog.for_step(step, cand), now, tiers_on=True) is not None
+    when = step.get("when") or {}
+    if when.get("min_backlog") is None or when.get("min_wait_seconds") is not None:
+        return True
+    return backlog.for_step(step, cand) >= when["min_backlog"]
+
+
 def _count_skip(tick: _Tick, db: Session, route, earlier: JobDispatch, engine: Engine,
-                engines: Dict[str, Engine], blocked: Dict[str, int]) -> None:
-    if not _could_run_on(tick, db, route, earlier, engine):
+                engines: Dict[str, Engine], blocked: Dict[str, int], backlog: Optional[_Backlog] = None) -> None:
+    if not _could_run_on(tick, db, route, earlier, engine, backlog):
         return
     db.execute(update(JobDispatch).where(JobDispatch.id == earlier.id, JobDispatch.state == "waiting")
                .values(skip_count=JobDispatch.skip_count + 1).execution_options(synchronize_session=False))
@@ -804,6 +1069,7 @@ def _count_skip(tick: _Tick, db: Session, route, earlier: JobDispatch, engine: E
                        .execution_options(synchronize_session=False)).rowcount
         if n:
             blocked[engine.id] = earlier.id
+            tick.holder_rank[earlier.id] = service_tiers.rank_of(earlier.service_tier)
             logger.info(f"[ENGINES] {route.feature} item {earlier.id} skipped {skips} times: "
                         f"reserves {engine.slug} until it is placed")
     db.commit()
@@ -837,7 +1103,7 @@ def _reservations(tick: _Tick, db: Session, route, candidates: List[JobDispatch]
     """
     The engines reserved by this tick's candidates (engine id -> holder), known
     before any candidate is tried. Candidates are tried by (priority, enqueued_at),
-    so a requeued item (priority 0) sorts ahead of the older item that reserved an
+    so a requeued item (its tier's priority - 1) sorts ahead of the older item that reserved an
     engine: built while trying them, the map let it take the reserved engine every
     tick (production, 2026-12-06). The first holder in order keeps an engine; a
     later one keeps its row and gets the engine once the first is placed or released.
@@ -853,6 +1119,7 @@ def _reservations(tick: _Tick, db: Session, route, candidates: List[JobDispatch]
             continue
         if _keeps_reservation(tick, db, route, cand, engines):
             blocked[cand.blocked_engine_id] = cand.id
+            tick.holder_rank[cand.id] = service_tiers.rank_of(cand.service_tier)
     return blocked
 
 

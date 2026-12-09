@@ -2,6 +2,7 @@
 import json
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from sqlalchemy.orm import Session
+from shared import service_tiers
 from shared.config import get_settings
 from shared.database import get_db
 from shared.error_catalog import render
@@ -62,11 +63,13 @@ def capabilities(user: User = Depends(require("images.analyze"))):
 async def analyze(request: FaceAnalyzeRequest, http_request: Request,
                   user: User = Depends(require("images.analyze")), db: Session = Depends(get_db),
                   idempotency_key: str = Header(..., min_length=1, max_length=128)):
-    from api.image_routes import _decode_base64_image, _plan_location, _json_location, parse_tags_or_422
+    from api.image_routes import (_decode_base64_image, _plan_location, _json_location, parse_tags_or_422,
+                                  resolve_service_tier)
     from api.image_full_routes import run_full
+    tier = resolve_service_tier(http_request, user, db, request.service_tier, request.wait)
     plan = _plan_location(db, user, http_request, _json_location(request))
     return await run_full(request, http_request, _decode_base64_image(request.image_base64), request.filename,
-                          user, db, parse_tags_or_422(request.tags), plan)
+                          user, db, parse_tags_or_422(request.tags), plan, tier=tier)
 
 
 @router.post('/upload', response_model=FaceAnalyzeResponse | ImageFullQueuedResponse, status_code=202,
@@ -79,14 +82,15 @@ async def upload(http_request: Request, file: UploadFile = File(...), face_optio
                  purge_source: bool = Form(False, description=FACE_PURGE_SOURCE_DESCRIPTION),
                  output_format: ImageOutputFormat = Form(
                      'json', description=IMAGE_OUTPUT_FORMAT_DESCRIPTION + IMAGE_OUTPUT_FORMAT_IDEMPOTENCY),
+                 service_tier: str | None = Form('auto', description=service_tiers.DESCRIPTION),
                  idempotency_key: str = Header(..., min_length=1, max_length=128),
                  user: User = Depends(require("images.analyze")), db: Session = Depends(get_db)):
-    from api.image_routes import _plan_location, _json_location
+    from api.image_routes import _plan_location, _json_location, resolve_service_tier
     from api.image_full_routes import run_full
     from shared.tags import parse_tags
     from pydantic import ValidationError
     fields = await http_request.form()
-    allowed = {'file', 'face_options', 'wait', 'project', 'project_id', 'folder', 'folder_id', 'tags', 'datalake', 'purge_source', 'output_format'}
+    allowed = {'file', 'face_options', 'wait', 'project', 'project_id', 'folder', 'folder_id', 'tags', 'datalake', 'purge_source', 'output_format', 'service_tier'}
     if set(fields)-allowed or any(len(fields.getlist(name)) != 1 for name in fields):
         raise _error(422, 'FACE_UPLOAD_FIELDS_INVALID')
     try:
@@ -97,5 +101,6 @@ async def upload(http_request: Request, file: UploadFile = File(...), face_optio
         parsed_tags = parse_tags(tags)
     except (ValueError, TypeError, ValidationError) as exc:
         raise _error(422, 'FACE_REQUEST_INVALID') from exc
+    tier = resolve_service_tier(http_request, user, db, service_tier, wait)
     plan = _plan_location(db, user, http_request, _json_location(request))
-    return await run_full(request, http_request, await file.read(get_settings().vision_max_image_size_mb * 1024 * 1024 + 1), file.filename, user, db, parsed_tags, plan)
+    return await run_full(request, http_request, await file.read(get_settings().vision_max_image_size_mb * 1024 * 1024 + 1), file.filename, user, db, parsed_tags, plan, tier=tier)

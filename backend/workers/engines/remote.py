@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from uuid import uuid4
 
+from shared import service_tiers
 from shared.config import get_settings
 from shared.engines import alerts, budget, budget_watch, dispatch, feature_health, ledger, pricing, speed
 from shared.engines.capacity import Binding, bindings, deploy_state
@@ -132,8 +133,15 @@ class RemoteExecutor:
     remote = True
 
     wants_db = True  # the estimate reads the key's learned speed (shared/engines/speed.py)
+    # Takes flex bursts (spec 0025 §4.7): the account's input queue holds Q items beyond
+    # its capacity, and the estimate reserves the wait behind them (queue_ahead)
+    queues_ahead = True
 
-    def estimate(self, engine: Engine, binding: Binding, item: JobDispatch, db=None) -> Decimal:
+    def estimate(self, engine: Engine, binding: Binding, item: JobDispatch, db=None, queue_ahead: int = 0) -> Decimal:
+        """
+        The item's reservation. `queue_ahead` is the flex burst's Q (spec 0025 CA15b): the
+        dispatcher passes it, above 0, only for a flex item on a step that queues ahead
+        """
         strategy = REMOTE_FEATURES.get(item.feature)
         if strategy is None:
             if item.feature in pricing.FEATURE_SPECS:
@@ -141,6 +149,8 @@ class RemoteExecutor:
                 raise ValueError(f"No remote executor for {item.feature!r} yet; it runs on local engines only")
             # no remote strategy: pricing refuses the feature
             return pricing.hold_usd(engine.config or {}, binding, units_of(item), feature=item.feature)
+        if queue_ahead:
+            return strategy.estimate(engine, binding, item, db, queue_ahead=queue_ahead)
         return strategy.estimate(engine, binding, item, db)
 
     def reservation_values(self, engine: Engine, binding: Binding, feature: str) -> Dict[str, Any]:
@@ -208,9 +218,11 @@ class RemoteFeature:
     # finish() already wrote the item's failure to Redis (vision); False: the ledger's change is mirrored
     mirrors_item_error = True
 
-    def estimate(self, engine: Engine, binding: Binding, item: JobDispatch, db=None) -> Decimal:
-        # Units per feature (pricing.UNITS); no learned speed yet: the worst case
-        return pricing.hold_usd(engine.config or {}, binding, units_of(item), feature=item.feature)
+    def estimate(self, engine: Engine, binding: Binding, item: JobDispatch, db=None, queue_ahead: int = 0) -> Decimal:
+        # Units per feature (pricing.UNITS); no learned speed yet: the worst case. A flex
+        # burst's Q adds the wait behind the items queued ahead (spec 0025 CA15b)
+        return pricing.hold_usd(engine.config or {}, binding, units_of(item), feature=item.feature,
+                                queue_ahead=queue_ahead)
 
     def begin(self, a: Attempt, ctx: ExecutionContext) -> None:
         """Read the request and wire progress, before the job is loaded"""
@@ -823,13 +835,14 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
                                      at_spawn=lambda: strategy.spawn_budget(attempt),
                                      **strategy.spawn_extra(attempt))
 
-        actual = pricing.settle_usd(result.usage.reported_seconds, result.usage.measured_seconds, rate)
+        actual, shared = _charge(usage, result.usage, spawned_at, rate, session_factory)
+        basis = {"cost_basis": "shared"} if shared else {}
         if not _job_open(session_factory, job_id):
             logger.warning(f"[MAIN JOB {job_id}] The job is no longer open; the remote result is discarded")
             ledger.settle_failed(usage_id, holder, error_code="CANCELLED", detail="job no longer open", counts=False,
                                  terminal=True, outcome="cancelled", session_factory=session_factory,
                                  actual_usd=actual, container_id=result.usage.container_id,
-                                 measured_seconds=result.usage.measured_seconds)
+                                 measured_seconds=result.usage.measured_seconds, **basis)
             released = True
             return "cancelled"
 
@@ -837,13 +850,14 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         released = True
         if item_error is not None:
             return _settle_item_error(usage_id, engine, holder, item_error, actual, result.usage, strategy,
-                                      session_factory, clock, redis_client=redis_client)
+                                      session_factory, clock, redis_client=redis_client, **basis)
         if strategy.check_divergence:
             _check_divergence(usage_id, result.usage)
         settled = ledger.settle_succeeded(
             usage_id, holder, measured_seconds=round(result.usage.measured_seconds, 3), session_factory=session_factory,
             actual_usd=actual, reported_seconds=round(result.usage.reported_seconds or 0, 3),
-            cost_basis="measured" if result.usage.measured_seconds >= (result.usage.reported_seconds or 0) else "reported",
+            cost_basis="shared" if shared else (
+                "measured" if result.usage.measured_seconds >= (result.usage.reported_seconds or 0) else "reported"),
             container_id=result.usage.container_id, cold_start_seconds=result.usage.cold_start_seconds,
             exec_started_at=result.usage.exec_started_at, exec_ended_at=result.usage.exec_ended_at,
             units=result.usage.units,
@@ -917,7 +931,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
 
 
 def _settle_item_error(usage_id: int, engine: Engine, holder: str, item_error, actual: Decimal, usage,
-                       strategy: RemoteFeature, session_factory, clock, redis_client=None) -> str:
+                       strategy: RemoteFeature, session_factory, clock, redis_client=None, **basis) -> str:
     """
     The call worked but the container reported the item itself with an error code
     (a vision image with a Florence code; strategy.finish already failed the job with
@@ -935,7 +949,7 @@ def _settle_item_error(usage_id: int, engine: Engine, holder: str, item_error, a
                                      measured_seconds=round(usage.measured_seconds, 3),
                                      reported_seconds=round(usage.reported_seconds or 0, 3),
                                      container_id=usage.container_id, cold_start_seconds=usage.cold_start_seconds,
-                                     units=usage.units)
+                                     units=usage.units, **basis)
     if not strategy.mirrors_item_error:
         # A page: the ledger failed it (MySQL, parent recount); its Redis status follows
         ledger.apply_job_change(redis_client, change)
@@ -950,6 +964,36 @@ def _settle_item_error(usage_id: int, engine: Engine, holder: str, item_error, a
 
 
 _settle_image_error = _settle_item_error  # the name the vision slices used
+
+
+def _charge(usage: EngineUsage, used, spawned_at: Optional[datetime], rate: Decimal,
+            session_factory) -> Tuple[Decimal, bool]:
+    """
+    What a finished call costs, and whether it was split by container (spec 0025 CA15).
+
+    Today's rule, max(reported, measured) x rate, unless the item is flex with service
+    tiers on and the ledger already holds the previous item of the same container: then
+    only the interval the container worked for this item (pricing.shared_seconds), as the
+    items ahead in a burst already pay for the time this one waited behind them. The flag
+    is checked here too: a flex row left from a period with tiers on is charged as today
+    once they are off. A failed lookup never blocks the settle: it charges as measured.
+    """
+    measured = pricing.settle_usd(used.reported_seconds, used.measured_seconds, rate)
+    if (service_tiers.of(getattr(usage, "service_tier", None)) != service_tiers.FLEX or not service_tiers.enabled()
+            or spawned_at is None or used.exec_ended_at is None):
+        return measured, False
+    try:
+        previous = ledger.previous_exec_end(usage.id, used.container_id, used.exec_started_at,
+                                            session_factory=session_factory)
+    except Exception as e:  # noqa: BLE001 - the money of a finished call must still settle
+        logger.warning(f"[ENGINES] Usage {usage.id}: previous item of the container unreadable, "
+                       f"charged as measured: {type(e).__name__}")
+        return measured, False
+    if previous is None:
+        return measured, False
+    seconds = pricing.shared_seconds(used.reported_seconds, used.measured_seconds, spawned_at,
+                                     used.exec_ended_at, previous)
+    return pricing.seconds_usd(seconds, rate), True
 
 
 def _detached(db, model, key):

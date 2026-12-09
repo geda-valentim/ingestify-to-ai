@@ -1,6 +1,7 @@
 import { useAuthStore } from "@/lib/store/auth";
 import { effectiveDoclingPreset } from "@/lib/document-preset";
 import { expireSession } from "@/lib/session";
+import { serviceTierFields } from "@/lib/service-tier";
 import type {
   SourceDeletedResponse,
   UserCreate,
@@ -252,6 +253,7 @@ export const jobsApi = {
 
     appendImageOptions(formData, request);
     appendLocation(formData, request);
+    for (const [key, value] of serviceTierFields(request.service_tier)) formData.append(key, value);
 
     // The provider's token goes in its own header: Authorization authenticates to
     // Ingestify and is never forwarded to Drive/Dropbox (the API ignores a form field)
@@ -299,6 +301,9 @@ export const jobsApi = {
         if (request.image_region) body.append("region", JSON.stringify(request.image_region));
         if (request.image_generation && Object.keys(request.image_generation).length) body.append("generation", JSON.stringify(request.image_generation));
       } else if (operation === "describe" && request.image_task) body.append("task", request.image_task);
+      // describe/ocr answer synchronously by default: flex there goes with wait=false
+      const waitsByDefault = !faces && !full && !analyze;
+      for (const [key, value] of serviceTierFields(request.service_tier, { waitsByDefault })) body.append(key, value);
       const response = await apiFetch(faces ? `${API_URL}/images/faces/upload` : analyze ? `${API_URL}/images/analyze/upload` : operation === "ocr" ? `${API_URL}/images/ocr/upload` : `${API_URL}/images/describe/upload`, {
         method: "POST", headers: { ...getHeaders(true), ...PT_LANGUAGE, ...((full || faces) ? { "Idempotency-Key": request.image_idempotency_key ?? crypto.randomUUID() } : {}) }, body,
       });
@@ -329,6 +334,7 @@ export const jobsApi = {
 
     appendImageOptions(formData, request);
     appendLocation(formData, request);
+    for (const [key, value] of serviceTierFields(request.service_tier)) formData.append(key, value);
 
     const response = await apiFetch(`${API_URL}/upload`, {
       method: "POST",

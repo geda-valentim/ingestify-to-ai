@@ -107,6 +107,10 @@ class APIKey(Base):
     # No ForeignKey on purpose (spec 0004 § 4.2): the binding is checked by the
     # application when it is written and again when it is used.
     project_id = Column(String(36), nullable=True)
+    # Tier a request made with this key gets when it says service_tier=auto (or
+    # nothing): standard | priority | flex; NULL = standard (spec 0025 §4.1).
+    # Re-checked on every use: writing priority needs the permission, using it too.
+    default_service_tier = Column(String(16), nullable=True)
 
     # Relationship
     user = relationship("User", back_populates="api_keys")
@@ -159,6 +163,11 @@ class Job(Base):
     # out of JobConfiguration.options for the same reason as the columns above.
     callback_url = Column(String(2048), nullable=True)
     webhook_state = Column(JSON, nullable=True)
+    # Applied service tier (spec 0025): standard | priority | flex, decided by the API
+    # at creation. NULL (jobs from before) reads as standard. Children (pages, the
+    # transcription after a download, a page retry) inherit it at submit from here,
+    # never through a task's kwargs.
+    service_tier = Column(String(16), nullable=True)
 
     # Image assets of a document conversion (shared/conversion_assets.py, alembic
     # c3a70024e5b1): the durable manifest {"assets": [...], "skipped": {...}}, when
@@ -481,6 +490,9 @@ class FeatureRoute(Base):
     # Longest an item may wait in the backlog (waiting/probing) before it fails with
     # QUEUE_WAIT_EXCEEDED; NULL = routing.DEFAULT_MAX_WAIT_SECONDS (6 h)
     max_wait_seconds = Column(Integer)
+    # Route-wide values per service tier (spec 0025 §4.3): {tier: {priority?,
+    # cap_weight?, max_wait_seconds?}}; NULL = the factory defaults
+    tiers = Column(JSON)
     version = Column(Integer, nullable=False, default=0)
     updated_by = Column(String(36))
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -542,6 +554,10 @@ class EngineUsage(Base):
     error_detail = Column(Text)  # redacted
     created_at = Column(Micros, default=datetime.utcnow, nullable=False)
     finished_at = Column(Micros)
+    # Tier of the item this attempt ran (spec 0025) and the weight its spend has on
+    # the user's remote cap. server_default: an INSERT from an older image still works
+    service_tier = Column(String(16), nullable=False, default="standard", server_default="standard")
+    cap_weight = Column(Numeric(6, 3), nullable=False, default=1, server_default="1")
 
     __table_args__ = (
         UniqueConstraint("subject_type", "subject_id", "attempt", name="uq_usage_subject_attempt"),
@@ -555,6 +571,9 @@ class EngineUsage(Base):
         Index("ix_usage_job", "job_id"),
         # Admin execution stats: a period of one feature (alembic a8e20028c9f5; created at boot too)
         Index("ix_usage_created_feature", "created_at", "feature"),
+        # Previous item of the same container, for the per-container split of flex
+        # bursts (spec 0025 CA15; alembic c3f30030a1b2, created at boot too)
+        Index("ix_usage_container_exec_end", "container_id", "exec_ended_at"),
     )
 
 
@@ -596,12 +615,17 @@ class JobDispatch(Base):
     unplaceable_since = Column(Micros)
     assigned_at = Column(Micros)
     error_code = Column(String(32))
+    # standard | priority | flex (spec 0025): the job's applied tier, recorded at
+    # submit; `priority` above is derived from it (3/5/7)
+    service_tier = Column(String(16), nullable=False, default="standard", server_default="standard")
     updated_at = Column(Micros, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     __table_args__ = (
         UniqueConstraint("subject_type", "subject_id", name="uq_dispatch_subject"),
         Index("ix_dispatch_feature_state_order", "feature", "state", "priority", "enqueued_at"),
         Index("ix_dispatch_feature_state_remote_order", "feature", "state", "remote_allowed", "priority", "enqueued_at"),
+        # Per-tier backlog counts and the per-tier sweeper (spec 0025; alembic c3f30030a1b2)
+        Index("ix_dispatch_feature_state_tier", "feature", "state", "service_tier"),
     )
 
 
