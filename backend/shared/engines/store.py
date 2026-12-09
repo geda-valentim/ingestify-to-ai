@@ -132,11 +132,21 @@ def set_local_gpus(db: Session, engine: Engine, gpus: list, *, version: Optional
     return engine
 
 
-def in_flight(db: Session, engine_id: str, feature: str) -> int:
-    return db.query(EngineUsage).filter(
+def in_flight(db: Session, engine_id: str, feature: str, *, flex: Optional[bool] = None) -> int:
+    """
+    Rows in flight (reserved/spawning/running) on (engine, feature). `flex` filters by
+    class for the flex bursts (spec 0025 §4.7): True counts only flex items, False
+    every other tier, None (the default) all of them as before.
+    """
+    query = db.query(EngineUsage).filter(
         EngineUsage.engine_id == engine_id, EngineUsage.feature == feature,
         EngineUsage.kind == "job", EngineUsage.status.in_(IN_FLIGHT),
-    ).count()
+    )
+    if flex is True:
+        query = query.filter(EngineUsage.service_tier == "flex")
+    elif flex is False:
+        query = query.filter(EngineUsage.service_tier != "flex")
+    return query.count()
 
 
 def engine_view(db: Session, engine: Engine, *, alive_by_feature: dict, vision_model_id: Optional[str] = None,

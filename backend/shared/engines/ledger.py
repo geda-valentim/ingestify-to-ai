@@ -721,6 +721,30 @@ def record_call(usage_id: int, holder: str, call_id: str, spawned_at: datetime, 
     return run_txn(session_factory, work)
 
 
+def previous_exec_end(usage_id: int, container_id: Optional[str], exec_started_at: Optional[datetime], *,
+                      session_factory=None) -> Optional[datetime]:
+    """
+    The end of the item the same container ran before this one (spec 0025 CA15): the
+    latest exec_ended_at of another job row on `container_id` at or before this item's
+    exec_started_at, both the container's clock. Only succeeded rows: their times are
+    the container's own report, while a failed settle may stamp the worker's clock.
+    None (no such row yet, or nothing to compare) means "charge as measured".
+    One read on ix_usage_container_exec_end.
+    """
+    if not container_id or exec_started_at is None:
+        return None
+    from sqlalchemy import func
+
+    def work(db: Session):
+        return (db.query(func.max(EngineUsage.exec_ended_at))
+                .filter(EngineUsage.container_id == container_id[:128], EngineUsage.kind == "job",
+                        EngineUsage.id != usage_id, EngineUsage.outcome == "succeeded",
+                        EngineUsage.exec_ended_at <= exec_started_at)
+                .scalar())
+
+    return run_txn(session_factory, work)
+
+
 def settle_remote_lost(usage_id: int, *, session_factory=None, now: Optional[datetime] = None,
                        error_code: str = "LOST") -> Tuple[Optional[str], Optional[JobChange]]:
     """

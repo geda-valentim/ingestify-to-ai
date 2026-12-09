@@ -117,6 +117,11 @@ class SpendCap(BaseModel):
 TIER_CAP_WEIGHT = {"priority": Decimal("2"), "standard": Decimal("1"), "flex": Decimal("1")}
 TIER_MAX_WAIT_SECONDS = {"priority": None, "standard": None, "flex": 12 * 3600}
 MAX_REMOTE_QUEUE_AHEAD = 4
+# Features whose flex items may queue ahead in a remote account (spec 0025 §4.7): the
+# reservation adds Q x image_seconds, so the feature needs a per-image price; the
+# other features keep Q = 0 (transcription, documents and faces change only priority,
+# route and deadline)
+QUEUE_AHEAD_FEATURES = frozenset({"vision"})
 TierName = Literal["priority", "standard", "flex"]
 # Tiers a step's tier_rules may override: the step's base `when` is standard's, so an
 # image from before spec 0025 (which ignores tier_rules) applies to everyone exactly
@@ -391,17 +396,35 @@ def remote_problems(engine: Engine, feature: str, fingerprint_of=None, now: Opti
     return problems
 
 
+def flex_queue_ahead(step: Dict[str, Any]) -> int:
+    """
+    Q of a stored step: the flex items each of its remote accounts may hold beyond its
+    capacity (tier_rules.flex.remote_queue_ahead, spec 0025 CA14). 0 when unset or when
+    the step's `tiers` leave flex out. Never a factory value: a route without the rule
+    keeps today's capacity, flag or not.
+    """
+    tiers = step.get("tiers")
+    if tiers and service_tiers.FLEX not in tiers:
+        return 0
+    rule = (step.get("tier_rules") or {}).get(service_tiers.FLEX) or {}
+    return max(int(rule.get("remote_queue_ahead") or 0), 0)
+
+
 def remote_capacity(db: Session, steps: List[Dict[str, Any]], overrides: Optional[Dict[str, dict]] = None) -> int:
-    """Sum of the remote capacity a set of steps can keep in flight (each remote item holds a worker-remote thread)"""
+    """
+    Sum of the remote capacity a set of steps can keep in flight (each remote item holds a
+    worker-remote thread), with the flex queue-ahead Q of each remote account (spec 0025 §4.7)
+    """
     total = 0
     for step in steps:
+        ahead = flex_queue_ahead(step)
         for engine_id in step.get("engine_ids", []):
             engine = db.get(Engine, engine_id)
             from shared.engine_control.registry import execution_mode
             if engine is None or execution_mode(engine.adapter_type) != 'remote_runner':
                 continue
             config = (overrides or {}).get(engine_id, engine.config or {})
-            total += sum(b.capacity for b in bindings(config).values())
+            total += sum(b.capacity for b in bindings(config).values()) + ahead
     return total
 
 
@@ -455,6 +478,11 @@ def validate(db: Session, feature: str, spec: RouteSpec, *, fingerprint_of=None,
             # everything a remote engine refuses must always find a local engine
             raise RouteError(f"Step {position}: tiers and tier_rules apply to remote steps only "
                              "(a local step takes every tier)")
+        flex_rule = (step.tier_rules or {}).get(service_tiers.FLEX)
+        if flex_rule is not None and flex_rule.remote_queue_ahead and feature not in QUEUE_AHEAD_FEATURES:
+            # The burst's reservation adds Q x image_seconds: only a feature priced per image has it
+            raise RouteError(f"Step {position}: remote_queue_ahead applies to "
+                             f"{', '.join(sorted(QUEUE_AHEAD_FEATURES))} only (spec 0025 §4.7)")
         if feature in OVERFLOW_MIN_BACKLOG and step_local and step_remote:
             # The overflow threshold of a remote step would also hold back the local engine
             raise RouteError(f"A {feature} step cannot mix local and remote engines: put the remote engines "

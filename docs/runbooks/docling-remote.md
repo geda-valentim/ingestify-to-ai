@@ -78,7 +78,7 @@ local.
 | Soma das capacidades remotas acima de `REMOTE_WORKER_CONCURRENCY − 2` | 409 |
 
 A capacidade remota soma **todas** as features das contas da rota. Com transcrição, visão e páginas
-em quatro contas, a soma é 12. O limite com `REMOTE_WORKER_CONCURRENCY=24` (o padrão) é 22.
+em quatro contas, a soma é 12. O limite com `REMOTE_WORKER_CONCURRENCY=32` (o padrão) é 30.
 
 ## Pré-requisitos
 

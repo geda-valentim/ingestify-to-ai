@@ -138,6 +138,8 @@ def test_remote_strategies_per_feature():
 
 
 def test_remote_worker_defaults_fit_three_remote_features():
-    assert Settings.model_fields["remote_worker_concurrency"].default == 24
+    # 32 since spec 0025 (F3): flex bursts add remote_queue_ahead items per account
+    assert Settings.model_fields["remote_worker_concurrency"].default == 32
     compose = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text()
-    assert "${REMOTE_WORKER_CONCURRENCY:-24}" in compose and "${REMOTE_WORKER_MEM_LIMIT:-4g}" in compose
+    assert "${REMOTE_WORKER_CONCURRENCY:-32}" in compose and "${REMOTE_WORKER_MEM_LIMIT:-4g}" in compose
+    assert "${REMOTE_WORKER_CONCURRENCY:-24}" not in compose

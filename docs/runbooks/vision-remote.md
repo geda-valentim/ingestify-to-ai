@@ -52,7 +52,8 @@ Nada disto está ligado em produção. Sem rota de `vision`, as requisições se
 | Soma das capacidades remotas acima de `REMOTE_WORKER_CONCURRENCY − 2` | 409 |
 
 A capacidade remota soma **todas** as features das contas da rota. Com transcrição e visão em
-quatro contas, a soma é 8, e o limite com `REMOTE_WORKER_CONCURRENCY=24` (o padrão) é 22.
+quatro contas, a soma é 8, e o limite com `REMOTE_WORKER_CONCURRENCY=32` (o padrão) é 30. Um passo com
+`tier_rules.flex.remote_queue_ahead = Q` soma Q por conta (rajadas `flex`, spec 0025).
 
 ## Pré-requisitos
 

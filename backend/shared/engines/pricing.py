@@ -344,7 +344,7 @@ def rate_usd_per_s(config: dict, binding, feature: str = TRANSCRIPTION) -> Decim
 
 
 def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None,
-             feature: str = TRANSCRIPTION) -> Decimal:
+             feature: str = TRANSCRIPTION, queue_ahead: int = 0) -> Decimal:
     """
     The reservation of one attempt (spec 0003, 4.6.6).
 
@@ -366,10 +366,13 @@ def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None,
 
     For a sectioned feature `media_seconds` is the number of units in the call
     (UNITS: vision's images) and there is no learned cost yet: always the worst
-    case, see units_hold_usd.
+    case, see units_hold_usd. `queue_ahead` (a flex burst's Q, spec 0025 CA15b) exists
+    for those features only.
     """
     if spec_for(feature).sectioned:
-        return units_hold_usd(config, binding, media_seconds, feature)
+        return units_hold_usd(config, binding, media_seconds, feature, queue_ahead=queue_ahead)
+    if queue_ahead:
+        raise ValueError(f"{feature} has no per-unit price: a flex burst cannot queue ahead on it")
     if media_seconds is None:
         raise ValueError("A remote reservation needs the media duration")
     margin = _dec(config.get("margin", DEFAULT_MARGIN))
@@ -382,9 +385,18 @@ def hold_usd(config: dict, binding, media_seconds: Optional[float], stats=None,
     return round_up(seconds * rate_usd_per_s(config, binding) * (1 + margin))
 
 
-def units_hold_usd(config: dict, binding, units, feature: str = VISION) -> Decimal:
-    """(N x unit_seconds x E + 15 + cold) x rate x (1 + margin), every call assumed cold"""
+def units_hold_usd(config: dict, binding, units, feature: str = VISION, queue_ahead: int = 0) -> Decimal:
+    """
+    ((N + Q) x unit_seconds x E + 15 + cold) x rate x (1 + margin), every call assumed cold.
+
+    Q (`queue_ahead`) is a flex burst's remote_queue_ahead (spec 0025 CA15b): the item
+    may wait in the account's input queue behind Q items already sent, and the deadline
+    is reserved / rate, so the reservation holds that wait too - otherwise a queued item
+    would be cancelled for the wait the burst itself planned. 0 for every other item.
+    """
     spec = spec_for(feature)
+    if isinstance(queue_ahead, bool) or int(queue_ahead) != queue_ahead or int(queue_ahead) < 0:
+        raise ValueError(f"queue_ahead must be 0 or more, got {queue_ahead!r}")
     if units is None or isinstance(units, bool) or int(units) != units or int(units) < 1:
         raise ValueError(f"A remote {feature} reservation needs the number of {spec.unit} (1 or more)")
     settings = feature_config(config, feature)
@@ -392,7 +404,8 @@ def units_hold_usd(config: dict, binding, units, feature: str = VISION) -> Decim
         raise ValueError(f"{int(units)} {spec.unit} exceed {spec.max_units_key} of the {feature} function")
     margin = _dec(settings.get("margin", DEFAULT_MARGIN))
     per_unit = float(settings.get(spec.unit_seconds_key) or spec.default_unit_seconds) * binding.executions_per_worker
-    seconds = _dec(int(units) * per_unit + FIXED_OVERHEAD_SECONDS + cold_start_floor(config, feature))
+    seconds = _dec((int(units) + int(queue_ahead)) * per_unit + FIXED_OVERHEAD_SECONDS
+                   + cold_start_floor(config, feature))
     return round_up(seconds * rate_usd_per_s(config, binding, feature) * (1 + margin))
 
 
@@ -435,3 +448,29 @@ def settle_usd(reported_seconds: Optional[float], measured_seconds: float, rate:
     """actual = max(reported, measured) x rate: the container cannot make itself cheaper (S7)"""
     seconds = max(float(reported_seconds or 0), float(measured_seconds or 0))
     return round_up(_dec(seconds) * _dec(rate))
+
+
+def shared_seconds(reported_seconds: Optional[float], measured_seconds: float, spawned_at,
+                   exec_ended_at, previous_ended_at) -> float:
+    """
+    The seconds a flex item of a burst is charged (spec 0025 CA15): the interval the
+    container worked for it, from the later of its spawn and the end of the previous
+    item on the same container, to its own end:
+
+        max(reported, exec_ended - max(spawned_at, previous exec_ended))
+
+    With Q items queued in the account, `measured` (spawn -> result) also counts the
+    time the container spent on the items ahead, which those items already pay for.
+    Never below `reported` (exec + cold, S7). Never above what settle_usd charges
+    today: spawned_at is the worker's clock and exec_ended the container's, so a skew
+    between them could otherwise charge the item more than measuring it would.
+    """
+    reported = float(reported_seconds or 0)
+    start = max(spawned_at, previous_ended_at)
+    worked = max((exec_ended_at - start).total_seconds(), 0.0)
+    return min(max(reported, worked), max(reported, float(measured_seconds or 0)))
+
+
+def seconds_usd(seconds: float, rate: Decimal) -> Decimal:
+    """seconds x rate, rounded up to the micro-dollar like every charge"""
+    return round_up(_dec(float(seconds)) * _dec(rate))

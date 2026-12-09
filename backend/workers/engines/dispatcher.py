@@ -39,6 +39,11 @@ tick); with the flag off every line below is skipped and the route runs as befor
                    hold an engine against an item of a faster tier
     user cap       spend weighted by each tier's cap_weight (budget.user_committed_weighted),
                    estimate x the item's cap_weight
+    flex bursts    on a remote step with tier_rules.flex.remote_queue_ahead = Q > 0, by
+                   class: a flex item fits while in_flight(all) < capacity + Q, any other
+                   while in_flight(not flex) < capacity, so flex in flight never makes a
+                   faster tier "full"; only the other tiers set or clear full_since; a
+                   flex item's reservation (and so its deadline) adds Q x image_seconds
 
 Capacity is configured slots minus in-flight ledger rows (reserved/spawning/running,
 fallback rows included) - never heartbeats. Heartbeats only decide health. A local
@@ -410,7 +415,7 @@ def _flex_limit(tick: _Tick, route: routing.RouteSnapshot, engines: Dict[str, En
     for step in route.steps:
         if not _tier_allowed(step, service_tiers.FLEX):
             continue
-        ahead = int((((step.get("tier_rules") or {}).get(service_tiers.FLEX) or {}).get("remote_queue_ahead")) or 0)
+        ahead = routing.flex_queue_ahead(step)
         for engine_id in step["engine_ids"]:
             engine = engines.get(engine_id)
             executor = executors.get(engine.adapter_type) if engine is not None else None
@@ -576,11 +581,36 @@ def _blocked_for(tick: _Tick, blocked: Dict[str, int], engine_id: str, cand: Job
     return True
 
 
-def _estimate(executor, engine: Engine, binding, cand: JobDispatch, db: Session) -> Decimal:
-    """The executor's reservation for the item; remote ones read the key's learned speed through `db`"""
+def _estimate(executor, engine: Engine, binding, cand: JobDispatch, db: Session, queue_ahead: int = 0) -> Decimal:
+    """
+    The executor's reservation for the item; remote ones read the key's learned speed
+    through `db`. `queue_ahead` (a flex burst's Q, spec 0025 CA15b) is passed only when
+    above 0, so an executor that never bursts keeps its signature.
+    """
+    extra = {"queue_ahead": queue_ahead} if queue_ahead else {}
     if getattr(executor, "wants_db", False):
-        return executor.estimate(engine, binding, cand, db=db)
-    return executor.estimate(engine, binding, cand)
+        return executor.estimate(engine, binding, cand, db=db, **extra)
+    return executor.estimate(engine, binding, cand, **extra)
+
+
+def _bursts(tick: _Tick, step: dict, executor) -> bool:
+    """
+    The step sends flex bursts to this engine (spec 0025 CA14): service tiers on, a
+    remote executor that takes them (`queues_ahead`: the Modal one) and
+    tier_rules.flex.remote_queue_ahead > 0. Everywhere else the
+    engine keeps one in-flight count for every tier, as before: with Q = 0 a split by
+    class would let a remote account run twice its capacity, and a local engine's
+    capacity is its hardware.
+    """
+    return bool(tick.tiers_on and getattr(executor, "remote", False) and getattr(executor, "queues_ahead", False)
+                and routing.flex_queue_ahead(step) > 0)
+
+
+def _queue_ahead(tick: _Tick, step: dict, executor, cand: JobDispatch) -> int:
+    """Q of this placement: the step's flex queue-ahead for a flex item of a bursting step, else 0"""
+    if not _bursts(tick, step, executor) or service_tiers.of(cand.service_tier) != service_tiers.FLEX:
+        return 0
+    return routing.flex_queue_ahead(step)
 
 
 def _latest_job_rows(db: Session, engines: List[Engine], feature: str, now: datetime) -> Dict[str, datetime]:
@@ -714,7 +744,14 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
         # step (the local path) is tried, else on_no_engine decides (hold or fail).
         return "not_remote_allowed"
     binding = bindings(engine.config or {})[feature]
-    estimate = _estimate(executor, engine, binding, cand, db)
+    bursts = _bursts(tick, step, executor)
+    is_flex = service_tiers.of(cand.service_tier) == service_tiers.FLEX
+    ahead = _queue_ahead(tick, step, executor, cand)
+    # full_since times a fill_first group's scale-out for the faster tiers: in a burst,
+    # flex items neither set nor clear it (spec 0025 §4.7), or a flex placement would
+    # erase the full_since a standard item set and the group would never scale out
+    keeps_full = not (bursts and is_flex)
+    estimate = _estimate(executor, engine, binding, cand, db, ahead)
     # Read before the engine row lock (cached per user per tick)
     user_limit = _user_limit(tick, db, route, cand) if executor.remote and cand.user_id else None
     tier = service_tiers.of(cand.service_tier)
@@ -731,9 +768,17 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
             return "maintenance"
         # Local engines also hold their queue-ahead (items waiting on the Celery queue):
         # a step after this one (overflow) is tried only beyond running + queued
-        if in_flight(db, locked.id, feature) >= placement_limit(locked.adapter_type, feature, binding):
+        limit = placement_limit(locked.adapter_type, feature, binding)
+        if not bursts:
+            full = in_flight(db, locked.id, feature) >= limit
+        elif is_flex:  # CA14: up to capacity + Q flex items, counting everything in flight
+            full = in_flight(db, locked.id, feature) >= limit + ahead
+        else:  # CA14: the faster tiers count only what is not flex
+            full = in_flight(db, locked.id, feature, flex=False) >= limit
+        if full:
             db.rollback()
-            _set_full(db, locked.id, feature, now)
+            if keeps_full:
+                _set_full(db, locked.id, feature, now)
             return "full"
         period = budget.period_start(locked, now)
         refusal = None
@@ -749,7 +794,8 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
             refusal = "user_cap"
         if refusal:
             db.rollback()
-            _clear_full(db, engine.id, feature)  # it has room: a later "full" starts a new full_since
+            if keeps_full:
+                _clear_full(db, engine.id, feature)  # it has room: a later "full" starts a new full_since
             return refusal
         values = dict(
             kind="job", engine_id=locked.id, feature=feature, subject_type=cand.subject_type,
@@ -782,7 +828,8 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
                        f"{engine.slug}: {type(getattr(e, 'orig', None) or e).__name__}")
         return "conflict"
 
-    _clear_full(db, engine.id, feature)
+    if keeps_full:
+        _clear_full(db, engine.id, feature)
     try:
         executor.publish(tick.celery, engine, cand, usage_id)
         dispatch.mark_published(tick.session_factory, usage_id, tick.now)
@@ -927,7 +974,7 @@ def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: En
     max_media = (engine.config or {}).get("max_media_seconds")
     if max_media and cand.media_seconds is not None and float(cand.media_seconds) > float(max_media):
         return False
-    estimate = _estimate(executor, engine, binding, cand, db)
+    estimate = _estimate(executor, engine, binding, cand, db, _queue_ahead(tick, step, executor, cand))
     if not budget.could_ever_admit(db, engine, estimate, budget.period_start(engine, tick.now)):
         return False
     if executor.remote and cand.user_id:
