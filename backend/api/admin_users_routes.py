@@ -94,7 +94,9 @@ class RemoteSpendFeature(BaseModel):
     route_limit_usd: Optional[float] = None
     limit_usd: Optional[float] = None
     limit_source: Literal["user", "route", "none"]
-    remaining_usd: Optional[float] = None
+    remaining_usd: Optional[float] = Field(
+        None, description="Quanto ainda cabe no limite: `limit_usd` − `committed_usd`; com os níveis de serviço "
+                          "ligados, `limit_usd` − `committed_weighted_usd`, o total que o dispatcher compara.")
 
 
 class RemoteSpend(BaseModel):

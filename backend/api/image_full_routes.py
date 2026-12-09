@@ -224,10 +224,22 @@ def _tier_fields(db, job_id, tier):
             'service_tier': service_tiers.of(job.service_tier if job is not None else tier.applied)}
 
 
+def _flex_job(db, job_id) -> bool:
+    from shared import service_tiers
+    job = db.get(Job, job_id)
+    return job is not None and service_tiers.of(job.service_tier) == service_tiers.FLEX
+
+
 async def run_full(request, http_request, image_bytes, filename, user, db, tags, plan, tier=None):
     job_id, attempt = await run_in_threadpool(submit, request, http_request, image_bytes, filename, user, db, tags,
                                               plan, tier.applied if tier is not None else None)
     tier_fields = await run_in_threadpool(_tier_fields, db, job_id, tier)
+    if request.wait and await run_in_threadpool(_flex_job, db, job_id):
+        # A replayed Idempotency-Key: the request resolved to a synchronous tier, but the
+        # job it returns runs at flex and may wait hours in the backlog. Waiting on it
+        # would sidestep CA7; the job stays queued and is polled with its id
+        from shared import service_tiers
+        raise _error(422, service_tiers.REQUIRES_ASYNC, job_id)
     if request.wait:
         # Give the request's connection back while waiting (up to the vision timeout):
         # holding it, and polling it on the event loop, exhausted the pool under load.

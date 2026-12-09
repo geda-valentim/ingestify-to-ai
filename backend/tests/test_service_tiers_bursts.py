@@ -197,6 +197,50 @@ def test_a_local_engine_never_bursts(world, tiers_on):
     assert world.in_flight(LOCAL) == 2
 
 
+def _fill_first_burst(world, scale_out_after):
+    fake, spare = world.add_remote("fake_1"), world.add_remote("fake_2")
+    world.set_route({"engine_ids": [fake, spare], "group_strategy": "fill_first",
+                     "scale_out_after_seconds": scale_out_after,
+                     "tier_rules": {"flex": {"remote_queue_ahead": 2}}})
+    return fake, spare
+
+
+def test_a_flex_burst_spreads_over_a_fill_first_group(world, tiers_on):
+    """
+    fill_first with scale_out_after_seconds=0: a flex burst that fills one account
+    (capacity 1 + Q 2) goes on to the next. Flex never sets full_since, so reading it
+    kept a flex-only load on the first account forever
+    """
+    fake, spare = _fill_first_burst(world, 0)
+    items = [add(world, "flex", wait=100 - i) for i in range(8)]
+    world.tick()
+    assert (world.in_flight(fake), world.in_flight(spare)) == (3, 3)
+    assert sum(placed(world, i) for i in items) == 6
+    assert full_since(world, fake) is None and full_since(world, spare) is None
+
+
+def test_a_flex_burst_scales_out_once_its_own_wait_reaches_the_groups_delay(world, tiers_on):
+    fake, spare = _fill_first_burst(world, 300)
+    items = [add(world, "flex", wait=10) for _ in range(5)]
+    world.tick()
+    assert (world.in_flight(fake), world.in_flight(spare)) == (3, 0)  # waited 10 s < 300 s: the group waits
+    world.tick(world.now + timedelta(seconds=300))
+    assert (world.in_flight(fake), world.in_flight(spare)) == (3, 2)
+    assert all(placed(world, i) for i in items)
+
+
+def test_a_full_since_left_by_standard_does_not_scale_flex_out(world, tiers_on):
+    """A stale full_since set by a faster tier is not the flex item's signal to leave the account"""
+    fake, spare = _fill_first_burst(world, 300)
+    with world.Session() as db:
+        db.add(EngineFeatureState(engine_id=fake, feature="transcription", updated_at=world.now,
+                                  full_since=world.now - timedelta(hours=1)))
+        db.commit()
+    [add(world, "flex", wait=10) for _ in range(4)]
+    world.tick()
+    assert (world.in_flight(fake), world.in_flight(spare)) == (3, 0)
+
+
 # --- CA15b: the hold of a flex item ----------------------------------------------------------------
 
 
@@ -388,20 +432,34 @@ def test_the_routes_remote_capacity_counts_q_per_account(world):
                                         "tier_rules": {"flex": {"remote_queue_ahead": 2}}}]
     with world.Session() as db:
         assert routing.remote_capacity(db, plain) == 16  # 4 accounts x 4 features, as before
-        assert routing.remote_capacity(db, burst) == 16 + 4 * 2  # spec 0025 §4.7: + Q per account
-        assert routing.remote_capacity(db, closed) == 16  # no flex item ever reaches the step
+        # spec 0025 §4.7: + Q per account, and the vision capacity again: flex fills it to
+        # capacity + Q, then the faster tiers still get their capacity (CA14)
+        assert routing.remote_capacity(db, burst, feature="vision") == 16 + 4 * (2 + 1)
+        assert routing.remote_capacity(db, closed, feature="vision") == 16  # no flex item ever reaches the step
     # REMOTE_WORKER_CONCURRENCY 32 - 2 control threads holds the four accounts bursting
-    assert routing.remote_threads_available() >= 24
+    assert routing.remote_threads_available() >= 28
+
+
+def test_the_remote_capacity_holds_what_the_burst_can_really_keep_in_flight(world, tiers_on):
+    """capacity 1, Q 2: 3 flex in flight, then a standard item still fits (CA14) - 4 threads, all counted"""
+    fake = burst_route(world, q=2)
+    in_flight_rows(world, fake, "flex", 3)
+    standard = add(world, "standard", wait=50)
+    world.tick()
+    assert placed(world, standard) and world.in_flight(fake) == 4
+    with world.Session() as db:
+        steps = [{"engine_ids": [fake], "tier_rules": {"flex": {"remote_queue_ahead": 2}}}]
+        assert routing.remote_capacity(db, steps, feature="transcription") == 4
 
 
 def test_the_capacity_check_refuses_a_burst_that_does_not_fit_worker_remote(world, monkeypatch):
     accounts = [_modal(world, n, {"vision": {"gpu_type": "T4", "workers": 1}}) for n in (1, 2)]
-    monkeypatch.setattr(get_settings(), "remote_worker_concurrency", 6)  # 4 threads for items
+    monkeypatch.setattr(get_settings(), "remote_worker_concurrency", 8)  # 6 threads for items
     with world.Session() as db:
         steps = [{"engine_ids": accounts, "tier_rules": {"flex": {"remote_queue_ahead": 1}}}]
-        assert routing.remote_capacity(db, steps) == 4 <= routing.remote_threads_available()
+        assert routing.remote_capacity(db, steps, feature="vision") == 6 <= routing.remote_threads_available()
         steps = [{"engine_ids": accounts, "tier_rules": {"flex": {"remote_queue_ahead": 2}}}]
-        assert routing.remote_capacity(db, steps) == 6 > routing.remote_threads_available()
+        assert routing.remote_capacity(db, steps, feature="vision") == 8 > routing.remote_threads_available()
 
 
 def test_remote_queue_ahead_is_refused_outside_vision(world):

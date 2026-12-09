@@ -249,6 +249,14 @@ se perderia mudança local. Gerenciados e `worker-live` seguem as regras acima: 
 reaplique o perfil se o aviso pedir. Use `DRY_RUN=1` antes para ver o plano. Numa retentativa,
 repita o mesmo `DEPLOY_REF` (ver "Deploy interrompido").
 
+**Alvo anterior aos níveis de serviço (spec 0025).** O padrão de `REMOTE_WORKER_CONCURRENCY`
+subiu de 24 para 32, e a validação passou a aceitar rotas com até 30 vagas remotas. O alvo antigo
+volta o `worker-remote` para 24 threads (22 para itens), mas as rotas e capacidades gravadas
+continuam valendo. Antes do rollback, confira que a soma das capacidades remotas de cada rota
+(`scripts/engines.py routes show`) cabe em 22; senão reduza as capacidades ou exporte
+`REMOTE_WORKER_CONCURRENCY=32` no ambiente do deploy. Itens que um código antigo devolve à fila
+com `priority=0` são corrigidos pelo sweeper depois que o código novo volta (2/4/6 pelo nível).
+
 **Alvo suportado.** `make deploy DEPLOY_REF=...` só vale para alvos que já contêm
 `scripts/deploy.sh`, isto é, o merge do PR #107 (`22dd189`) ou posterior. Confira com
 `git log --oneline -- scripts/deploy.sh` e `git merge-base --is-ancestor 22dd189 <ref>`. Um

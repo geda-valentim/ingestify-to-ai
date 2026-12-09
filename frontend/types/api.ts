@@ -74,7 +74,7 @@ export interface APIKeyCreate {
 
 /** `PATCH /api-keys/{id}`: rebind (or, with `null`, unbind) the key's project; fields left out are not changed. */
 export interface APIKeyUpdate {
-  project_id: string | null;
+  project_id?: string | null;
   /** Spec 0025: the key's default tier (null = standard); writing priority needs the permission. */
   default_service_tier?: ServiceTier | null;
 }

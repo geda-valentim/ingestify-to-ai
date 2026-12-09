@@ -410,10 +410,14 @@ def flex_queue_ahead(step: Dict[str, Any]) -> int:
     return max(int(rule.get("remote_queue_ahead") or 0), 0)
 
 
-def remote_capacity(db: Session, steps: List[Dict[str, Any]], overrides: Optional[Dict[str, dict]] = None) -> int:
+def remote_capacity(db: Session, steps: List[Dict[str, Any]], overrides: Optional[Dict[str, dict]] = None,
+                    feature: Optional[str] = None) -> int:
     """
     Sum of the remote capacity a set of steps can keep in flight (each remote item holds a
-    worker-remote thread), with the flex queue-ahead Q of each remote account (spec 0025 §4.7)
+    worker-remote thread). A remote account of a step taking flex bursts (spec 0025 §4.7)
+    holds more: flex fills it up to capacity + Q counting everything in flight, and the
+    faster tiers still get their `capacity` counting only what is not flex (CA14), so up
+    to 2 x capacity + Q of the route's `feature` (without it, of its largest binding).
     """
     total = 0
     for step in steps:
@@ -424,7 +428,12 @@ def remote_capacity(db: Session, steps: List[Dict[str, Any]], overrides: Optiona
             if engine is None or execution_mode(engine.adapter_type) != 'remote_runner':
                 continue
             config = (overrides or {}).get(engine_id, engine.config or {})
-            total += sum(b.capacity for b in bindings(config).values()) + ahead
+            own = bindings(config)
+            total += sum(b.capacity for b in own.values())
+            if ahead:
+                bursting = own.get(feature) if feature else None
+                total += ahead + (bursting.capacity if bursting is not None
+                                  else max((b.capacity for b in own.values()), default=0))
     return total
 
 
@@ -514,7 +523,7 @@ def validate(db: Session, feature: str, spec: RouteSpec, *, fingerprint_of=None,
             raise RouteError("No worker-remote is running to execute remote steps: "
                              "docker compose --profile engines up -d worker-remote", status=409,
                              code="REMOTE_WORKER_NOT_RUNNING")
-        needed, available = remote_capacity(db, steps), remote_threads_available()
+        needed, available = remote_capacity(db, steps, feature=feature), remote_threads_available()
         if needed > available:
             raise RouteError(f"The route's remote capacity ({needed}) exceeds what worker-remote can hold "
                              f"(REMOTE_WORKER_CONCURRENCY - {REMOTE_CONTROL_THREADS} = {available})", status=409)

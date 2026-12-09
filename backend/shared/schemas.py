@@ -112,6 +112,19 @@ class UploadFolderInfo(BaseModel):
     created: bool
 
 
+def _tier_as_sent(value):
+    """
+    A `service_tier` (or `default_service_tier`) of a JSON body kept as sent, so that
+    shared.service_tiers refuses anything outside the list with its own 422
+    SERVICE_TIER_INVALID in the endpoint's envelope (spec 0025 CA5). Typed `str`, a
+    number, a boolean or a list would be refused first by pydantic with the generic
+    validation error; its repr is never a valid tier.
+    """
+    if value is None or isinstance(value, str):
+        return value
+    return repr(value)
+
+
 SERVICE_TIER_REQUESTED_FIELD_DESCRIPTION = (
     "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
 )
@@ -511,6 +524,8 @@ class APIKeyCreate(BaseModel):
     project_id: Optional[str] = Field(None, description="Projeto vinculado, por ID. Exclusivo com project.")
     default_service_tier: Optional[str] = Field(None, description=API_KEY_SERVICE_TIER_DESCRIPTION)
 
+    _default_service_tier_as_sent = field_validator("default_service_tier", mode="before")(_tier_as_sent)
+
 
 class APIKeyProjectUpdate(BaseModel):
     """
@@ -525,6 +540,8 @@ class APIKeyProjectUpdate(BaseModel):
     default_service_tier: Optional[str] = Field(
         None, description=API_KEY_SERVICE_TIER_DESCRIPTION + " Omitido: o padrão não muda."
     )
+
+    _default_service_tier_as_sent = field_validator("default_service_tier", mode="before")(_tier_as_sent)
 
     @model_validator(mode="after")
     def _something_to_change(self):
@@ -691,8 +708,10 @@ class ImageDescribeRequest(BaseModel):
     output_format: ImageOutputFormat = Field("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION)
     wait: bool = Field(True, description=IMAGE_WAIT_DESCRIPTION)
     # Plain string on purpose: an unknown value must answer 422 SERVICE_TIER_INVALID in
-    # this family's envelope, not FastAPI's generic validation error (spec 0025 CA5)
+    # this family's envelope, not FastAPI's generic validation error (spec 0025 CA5);
+    # a non-string is kept as sent for the same reason (_tier_as_sent)
     service_tier: Optional[str] = Field("auto", description=SERVICE_TIER_DESCRIPTION)
+    _service_tier_as_sent = field_validator("service_tier", mode="before")(_tier_as_sent)
     task: Literal[
         "<MORE_DETAILED_CAPTION>",
         "<DETAILED_CAPTION>",
@@ -733,6 +752,7 @@ class ImageOcrRequest(BaseModel):
     wait: bool = Field(True, description=IMAGE_WAIT_DESCRIPTION)
     # Plain string on purpose (spec 0025 CA5): see ImageDescribeRequest.service_tier
     service_tier: Optional[str] = Field("auto", description=SERVICE_TIER_DESCRIPTION)
+    _service_tier_as_sent = field_validator("service_tier", mode="before")(_tier_as_sent)
 
 
 class OcrLine(BaseModel):

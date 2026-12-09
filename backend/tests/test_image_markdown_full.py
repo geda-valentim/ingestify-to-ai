@@ -166,3 +166,25 @@ def test_invalid_output_format_is_422(world, path, kind):
     assert response.status_code == 422
     with world.factory() as db:
         assert db.query(Job).count() == 1  # the seed only
+
+
+@pytest.mark.parametrize("path,extra", [("/images/analyze", {"mode": "full"}), ("/images/faces", {})])
+def test_a_replayed_flex_job_is_never_waited_on(world, monkeypatch, path, extra):
+    """
+    Spec 0025 CA7: the same Idempotency-Key replays the flex job whatever tier the replay
+    asks. With wait=true that would wait synchronously on a job that may queue for hours:
+    422 SERVICE_TIER_REQUIRES_ASYNC with the job's id, which is polled instead
+    """
+    from shared.config import get_settings
+    monkeypatch.setattr(get_settings(), "engine_service_tiers_enabled", True)
+    key = {"Idempotency-Key": "flex-replay"}
+    body = {**world.body, **extra}
+    queued = world.client.post(path, json={**body, "service_tier": "flex", "wait": False}, headers=key)
+    assert queued.status_code == 202, queued.text
+    assert queued.json()["service_tier"] == "flex"
+    replay = world.client.post(path, json={**body, "wait": True}, headers=key)
+    assert replay.status_code == 422, replay.text
+    assert replay.json()["detail"]["error_code"] == "SERVICE_TIER_REQUIRES_ASYNC"
+    assert replay.json()["detail"]["job_id"] == queued.json()["job_id"]
+    again = world.client.post(path, json={**body, "wait": False}, headers=key)
+    assert (again.status_code, again.json()["job_id"]) == (202, queued.json()["job_id"])

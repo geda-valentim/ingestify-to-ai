@@ -92,6 +92,25 @@ def test_a_requeued_item_comes_back_one_ahead_of_its_tier_whatever_the_flag(worl
     assert (world.item(item).state, world.item(item).priority) == ("waiting", expected)
 
 
+def test_rows_an_older_image_requeued_at_priority_0_get_their_tiers_requeue_priority(world, tiers_on):
+    """
+    The image before spec 0025 requeued with priority 0: such a flex row would sort
+    ahead of every priority item. The sweeper moves them to 2/4/6 (rolling deploy, CA3b rollback)
+    """
+    world.set_route([LOCAL])
+    flex = world.add_item(wait=500, service_tier="flex", priority=0)
+    standard = world.add_item(wait=400, service_tier="standard", priority=0)
+    priority = world.add_item(wait=300, service_tier="priority", priority=0)
+    placed_row = world.add_item(wait=200, service_tier="flex", priority=0, state="assigned")
+    plain = add(world, "standard", wait=100)
+    with world.Session() as db:
+        assert sweeper._normalize_requeued(db) == 3
+    assert [world.item(i).priority for i in (flex, standard, priority, placed_row, plain)] == [6, 4, 2, 0, 5]
+    world.tick()
+    assert placed_on(world, priority) == LOCAL and placed_on(world, standard) == LOCAL
+    assert placed_on(world, flex) is None
+
+
 def test_a_requeued_item_never_passes_a_faster_tier(world, tiers_on):
     """4 (standard, requeued) runs before the other standard items (5), never before priority (3)"""
     world.set_route([LOCAL])
@@ -218,6 +237,26 @@ def test_a_route_without_tier_settings_applies_the_base_condition_to_every_tier(
     assert placed_on(world, alone) == fake and placed_on(world, other) is None
 
 
+def test_on_a_route_without_tier_settings_priority_is_never_passed_by_standard(world, tiers_on):
+    """
+    CA2: base min_backlog=3, 1 priority and 4 standard waiting. The base `when` is
+    standard's and is judged with the standard count for priority too (5 >= 3): the
+    priority item overflows first, as before service tiers, instead of waiting (1 < 3)
+    while the standard items behind it take the remote engines.
+    """
+    fake = world.add_remote("fake_1")
+    spare = world.add_remote("fake_2")
+    world.set_route([LOCAL], {"engine_ids": [fake, spare], "when": {"min_backlog": 3}})
+    fill_local(world)
+    priority = add(world, "priority", user=ROOT, remote_allowed=True, media=10, wait=5)
+    standard = [add(world, "standard", user=ROOT, remote_allowed=True, media=10, wait=100 + i) for i in range(4)]
+    world.tick()
+    assert placed_on(world, priority) == fake
+    assert placed_on(world, standard[-1]) == spare  # the oldest standard: 4 left, still >= 3
+    assert [placed_on(world, s) for s in standard[:-1]] == [None, None, None]
+    assert world.item(priority).blocked_engine_id is None
+
+
 # --- CA10b: reservations ------------------------------------------------------------------------
 
 
@@ -291,6 +330,45 @@ def test_without_tier_settings_a_skip_counts_as_before(world, tiers_on):
     assert (world.item(patient).skip_count, world.item(patient).blocked_engine_id) == (10, fake)
 
 
+def test_a_base_min_backlog_the_item_cannot_meet_is_no_skip(world, tiers_on):
+    """
+    R7 (CA10b): the standard item's base min_backlog=15 is not met by its own count (1),
+    while the flex rule (min_backlog=1) places flex items on the remote engines. Passed
+    over there is not a skip: before the fix its 10th skip reserved fake_1, an engine it
+    can never use, against every later flex item.
+    """
+    fake = world.add_remote("fake_1")
+    spare = world.add_remote("fake_2")
+    world.set_route([LOCAL], {"engine_ids": [fake, spare], "when": {"min_backlog": 15},
+                              "tier_rules": {"flex": {"when": {"min_backlog": 1}}}})
+    fill_local(world)
+    standard = add(world, "standard", user=ROOT, remote_allowed=True, media=10, wait=500, skip_count=9)
+    flex = [add(world, "flex", user=ROOT, remote_allowed=True, media=10, wait=100 - i) for i in range(2)]
+    world.tick()
+    assert [placed_on(world, f) for f in flex] == [fake, spare]
+    assert placed_on(world, standard) is None
+    assert (world.item(standard).skip_count, world.item(standard).blocked_engine_id) == (9, None)
+
+
+def test_a_base_min_backlog_the_item_meets_still_counts_a_skip(world, tiers_on):
+    """
+    Base min_backlog=2 met by the standard count (2): the standard item, kept off fake_1
+    for now (an exclusion the skip rule never judges), is passed over by a flex item and
+    that counts as a skip, as before service tiers
+    """
+    fake = world.add_remote("fake_1")
+    world.set_route([LOCAL], {"engine_ids": [fake], "when": {"min_backlog": 2},
+                              "tier_rules": {"flex": {"when": {"min_backlog": 1}}}})
+    fill_local(world)
+    patient = add(world, "standard", user=ROOT, remote_allowed=True, media=10, wait=100, skip_count=9,
+                  exclude_engines=[{"engine_id": fake, "until": None}])
+    add(world, "standard", user=ROOT, remote_allowed=False, wait=90)
+    flex = add(world, "flex", user=ROOT, remote_allowed=True, media=10, wait=5)
+    world.tick()
+    assert placed_on(world, flex) == fake
+    assert (world.item(patient).skip_count, world.item(patient).blocked_engine_id) == (10, fake)
+
+
 # --- extra flex candidates ------------------------------------------------------------------
 
 
@@ -327,6 +405,19 @@ def test_the_flex_query_is_bounded_by_the_remote_capacity_open_to_flex(world, ti
     assert dispatcher._flex_limit(tick, closed, engines) == 0  # no remote step takes flex
     tick.tiers_on = False
     assert dispatcher._flex_limit(tick, route, engines) == 0
+
+
+def test_the_flex_query_runs_while_fewer_flex_rows_than_its_bound_were_read(world, tiers_on):
+    """One flex item in the head must not cap the burst at that item: the others are read too"""
+    fake = world.add_remote("fake_1")
+    spare = world.add_remote("fake_2")
+    world.set_route([LOCAL], {"engine_ids": [fake, spare], "tiers": ["standard", "flex"]})
+    fill_local(world)
+    for i in range(dispatcher.HEAD - 1):
+        add(world, "priority", user=ROOT, remote_allowed=True, media=10, wait=100 + i)
+    flex = [add(world, "flex", user=ROOT, remote_allowed=True, media=10, wait=50 - i) for i in range(3)]
+    world.tick()
+    assert [placed_on(world, f) for f in flex] == [fake, spare, None]
 
 
 def test_with_the_flag_off_there_is_no_flex_query(world, tiers_off):
@@ -429,6 +520,24 @@ def test_user_committed_weighted_keeps_the_dollar_figures_apart(world):
     assert view["committed_weighted_usd"] == 0.375
 
 
+@pytest.mark.parametrize("flag,remaining", [(True, 0.0), (False, 2.0)])
+def test_remaining_usd_subtracts_what_the_dispatcher_compares(world, monkeypatch, flag, remaining):
+    """
+    US$ 3 at priority (weight 2: 6 weighted) under a US$ 5 limit. With service tiers on
+    the dispatcher already refuses every remote placement, so nothing remains; off, the
+    dollars, as before
+    """
+    monkeypatch.setattr(get_settings(), "engine_service_tiers_enabled", flag)
+    world.add_remote("fake_1")
+    world.set_route([LOCAL], ["eng-fake_1"], user_period_limit_usd=Decimal("5"))
+    _settled(world, ROOT, "3", "priority", 2)
+    with world.Session() as db:
+        view = user_limits.view(db, db.get(User, ROOT), world.now)
+    assert (view["committed_usd"], view["committed_weighted_usd"]) == (3.0, 6.0)
+    [feature] = view["features"]
+    assert (feature["limit_usd"], feature["remaining_usd"]) == (5.0, remaining)
+
+
 # --- CA12: wait limit per tier -------------------------------------------------------------------
 
 
@@ -474,23 +583,40 @@ def test_with_the_flag_off_every_item_has_the_routes_limit(world, tiers_off, no_
 
 
 def test_the_backlog_alert_names_the_tier_and_its_limit(world, tiers_on, no_alerts):
+    """Flex may wait 12 h of the route's 6 h: its alert horizon doubles too (30 -> 60 min)"""
     world.set_route([LOCAL])
     add(world, "flex", wait=50 * 60)
+    assert _sweep(world)["backlog_alerts"] == 0  # a normal flex wait is no stall
+    add(world, "flex", wait=70 * 60)
     assert _sweep(world)["backlog_alerts"] == 1
     [alert] = no_alerts
-    assert alert["details"] == {"feature": "transcription", "oldest_wait_seconds": 50 * 60, "waiting": 1,
-                                "alert_after_seconds": 1800, "max_wait_seconds": 43200, "service_tier": "flex"}
+    assert alert["details"] == {"feature": "transcription", "oldest_wait_seconds": 70 * 60, "waiting": 2,
+                                "alert_after_seconds": 3600, "max_wait_seconds": 43200, "service_tier": "flex"}
 
 
 def test_older_flex_items_never_hide_a_stalled_faster_tier_from_the_alert(world, tiers_on, no_alerts):
-    """One alert per feature per hour: the fastest stalled tier is the one it reports"""
+    """Each stalled tier is alerted, the standard one with the payload of every alert before"""
     world.set_route([LOCAL])
     add(world, "standard", wait=40 * 60)
     add(world, "flex", wait=5 * 3600)
+    assert _sweep(world)["backlog_alerts"] == 2
+    assert [a["details"] for a in no_alerts] == [
+        {"feature": "transcription", "oldest_wait_seconds": 40 * 60, "waiting": 2,
+         "alert_after_seconds": 1800, "max_wait_seconds": 21600},
+        {"feature": "transcription", "oldest_wait_seconds": 5 * 3600, "waiting": 2,
+         "alert_after_seconds": 3600, "max_wait_seconds": 43200, "service_tier": "flex"}]
+
+
+def test_a_flex_alert_never_takes_the_hour_of_a_later_standard_stall(world, tiers_on, no_alerts):
+    """The dedup is per tier: a standard stall 10 min after a flex alert is still alerted"""
+    world.set_route([LOCAL])
+    add(world, "flex", wait=5 * 3600)
     assert _sweep(world)["backlog_alerts"] == 1
-    [alert] = no_alerts
-    assert alert["details"] == {"feature": "transcription", "oldest_wait_seconds": 40 * 60, "waiting": 2,
-                                "alert_after_seconds": 1800, "max_wait_seconds": 21600}
+    add(world, "standard", wait=40 * 60)
+    assert _sweep(world, world.now + timedelta(minutes=10))["backlog_alerts"] == 1  # the standard one
+    assert [a["details"].get("service_tier") for a in no_alerts] == ["flex", None]
+    # and each one stays deduplicated within its hour
+    assert _sweep(world, world.now + timedelta(minutes=20))["backlog_alerts"] == 0
 
 
 def test_the_standard_alert_keeps_its_payload(world, tiers_on, no_alerts):

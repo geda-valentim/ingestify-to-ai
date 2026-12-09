@@ -268,7 +268,7 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Validation Error. Também `{\"detail\": {\"code\": \"SERVICE_TIER_INVALID\", \"message\"}}`: `default_service_tier` fora de standard|priority|flex.",
             "content": {
               "application/json": {
                 "schema": {
@@ -276,6 +276,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "`{\"detail\": {\"code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\"}}`: `default_service_tier=priority` sem a permissão `engines.service_tier.priority`."
           }
         },
         "security": [
@@ -339,7 +342,7 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Validation Error. Também `{\"detail\": {\"code\": \"SERVICE_TIER_INVALID\", \"message\"}}`: `default_service_tier` fora de standard|priority|flex.",
             "content": {
               "application/json": {
                 "schema": {
@@ -347,6 +350,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "`{\"detail\": {\"code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\"}}`: `default_service_tier=priority` sem a permissão `engines.service_tier.priority`."
           }
         },
         "x-access": "user"
@@ -1179,7 +1185,7 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1193,6 +1199,9 @@
           },
           "410": {
             "description": "Job da chave excluído; envie uma chave nova."
+          },
+          "403": {
+            "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
         "x-access": "user",
@@ -1270,7 +1279,7 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1284,6 +1293,9 @@
           },
           "410": {
             "description": "Job da chave excluído; envie uma chave nova."
+          },
+          "403": {
+            "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
         "x-access": "user",
@@ -1945,7 +1957,7 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1953,6 +1965,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
         "security": [
@@ -2071,7 +2086,7 @@
             "description": "Accepted"
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2085,6 +2100,9 @@
           },
           "410": {
             "description": "Job da chave excluído; envie uma chave nova."
+          },
+          "403": {
+            "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
         "x-access": "user",
@@ -2190,7 +2208,7 @@
             "description": "Accepted"
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2204,6 +2222,9 @@
           },
           "410": {
             "description": "Job da chave excluído; envie uma chave nova."
+          },
+          "403": {
+            "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
         "x-access": "user",
@@ -2258,7 +2279,7 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2266,6 +2287,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
         "security": [
@@ -2325,7 +2349,7 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2333,6 +2357,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
         "security": [
@@ -2392,7 +2419,7 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2400,6 +2427,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
         "security": [
@@ -17101,7 +17131,8 @@
                 "type": "null"
               }
             ],
-            "title": "Remaining Usd"
+            "title": "Remaining Usd",
+            "description": "Quanto ainda cabe no limite: `limit_usd` − `committed_usd`; com os níveis de serviço ligados, `limit_usd` − `committed_weighted_usd`, o total que o dispatcher compara."
           }
         },
         "type": "object",

@@ -161,7 +161,23 @@ class _Backlog:
     def for_item(self, cand: JobDispatch) -> int:
         if not self.tiers_on:
             return self.total
-        rank = service_tiers.rank_of(cand.service_tier)
+        return self._up_to(service_tiers.rank_of(cand.service_tier))
+
+    def for_step(self, step: dict, cand: JobDispatch) -> int:
+        """
+        The count the step's `when` for this item is judged with. A rule of the item's
+        own tier (tier_rules[tier].when): its tier's count (for_item). The base `when`
+        is standard's (§4.3), so it is judged with the count of standard or of the
+        item's tier, whichever is slower: on a route saved before service tiers a
+        priority item sees the standard items too and is never passed by them (CA2),
+        while flex items still never push standard over its threshold (CA10).
+        """
+        if not self.tiers_on or _tier_rule_when(step, cand):
+            return self.for_item(cand)
+        return self._up_to(max(service_tiers.rank_of(cand.service_tier),
+                               service_tiers.rank_of(service_tiers.STANDARD)))
+
+    def _up_to(self, rank: int) -> int:
         return sum(n for tier, n in self.by_tier.items() if service_tiers.rank_of(tier) <= rank)
 
     def placed(self, cand: JobDispatch) -> None:
@@ -396,11 +412,13 @@ def _candidates(db: Session, feature: str, now: datetime, with_remote: bool, fle
         for d in base.filter(JobDispatch.remote_allowed.is_(True)).limit(HEAD).all():
             rows.setdefault(d.id, d)
     if (flex_limit and len(head) >= HEAD
-            and not any(service_tiers.of(d.service_tier) == service_tiers.FLEX for d in rows.values())):
+            and sum(service_tiers.of(d.service_tier) == service_tiers.FLEX for d in rows.values()) < flex_limit):
         # The faster tiers fill the head (spec 0025 §4.7 item 5): without this, flex
         # items that only the remote steps would take wait until the head drains,
         # however idle those steps are. Their own query, bounded by what the remote
-        # steps open to flex can hold (4 x (capacity + remote_queue_ahead))
+        # steps open to flex can hold (4 x (capacity + remote_queue_ahead)). It runs
+        # while fewer flex rows than that were read: one or two flex items in the head
+        # must not cap a burst at those
         for d in (base.filter(JobDispatch.remote_allowed.is_(True),
                               JobDispatch.service_tier == service_tiers.FLEX).limit(flex_limit).all()):
             rows.setdefault(d.id, d)
@@ -473,13 +491,9 @@ def _conditions_hold(step: dict, cand: JobDispatch, backlog: int, now: datetime,
     Which condition lets the item use this step ("order" without conditions); None if none holds.
     With service tiers on, the item's tier rule (`tier_rules[tier].when`) replaces the
     step's base `when`, which is standard's (spec 0025 §4.3); `backlog` is then the
-    count of the item's tier and the faster ones (_Backlog.for_item).
+    count that `when` is judged with (_Backlog.for_step).
     """
-    when = step.get("when") or {}
-    if tiers_on:
-        rule = (step.get("tier_rules") or {}).get(service_tiers.of(cand.service_tier)) or {}
-        if rule.get("when"):
-            when = rule["when"]
+    when = (_tier_rule_when(step, cand) if tiers_on else None) or step.get("when") or {}
     if not when:
         return "order"
     if when.get("min_wait_seconds") is not None and (now - cand.enqueued_at).total_seconds() >= when["min_wait_seconds"]:
@@ -487,6 +501,12 @@ def _conditions_hold(step: dict, cand: JobDispatch, backlog: int, now: datetime,
     if when.get("min_backlog") is not None and backlog >= when["min_backlog"]:
         return "min_backlog"
     return None
+
+
+def _tier_rule_when(step: dict, cand: JobDispatch) -> Optional[dict]:
+    """The `when` of the item's own tier on this step (tier_rules[tier].when), None without one"""
+    rule = (step.get("tier_rules") or {}).get(service_tiers.of(cand.service_tier)) or {}
+    return rule.get("when") or None
 
 
 def _excluded(cand: JobDispatch, engine_id: str, now: datetime) -> bool:
@@ -658,7 +678,7 @@ def _try_place(tick: _Tick, db: Session, route, cand: JobDispatch, engines: Dict
             # left the item is unplaceable and on_no_engine decides
             refusals.add("tier")
             continue
-        reason = _conditions_hold(step, cand, backlog.for_item(cand), tick.now, tick.tiers_on)
+        reason = _conditions_hold(step, cand, backlog.for_step(step, cand), tick.now, tick.tiers_on)
         if reason is None:
             refusals.add("conditions")
             continue
@@ -673,7 +693,8 @@ def _try_place(tick: _Tick, db: Session, route, cand: JobDispatch, engines: Dict
             refusals.add(outcome)
             if outcome == "conflict":
                 return None, refusals
-            if outcome == "full" and step.get("group_strategy") == "fill_first" and not _scaled_out(db, engine, route.feature, step, tick.now):
+            if (outcome == "full" and step.get("group_strategy") == "fill_first"
+                    and not _scales_out(tick, db, engine, route.feature, step, cand)):
                 break  # the current engine is full but not for long enough: the group waits for it
     return None, refusals
 
@@ -901,6 +922,22 @@ def _clear_full(db: Session, engine_id: str, feature: str) -> None:
         db.commit()
 
 
+def _scales_out(tick: _Tick, db: Session, engine: Engine, feature: str, step: dict, cand: JobDispatch) -> bool:
+    """
+    May the item go past the full current engine of a fill_first group? The faster
+    tiers: once the engine has been full for scale_out_after_seconds (full_since). A
+    flex item of a burst neither sets nor clears full_since (spec 0025 §4.7), so it
+    cannot read it either: a flex-only load would never leave the first account, and a
+    full_since a standard item left would let flex scale out at once. It goes on once
+    its own wait reaches scale_out_after_seconds: a burst that outgrows one account
+    spreads to the next, as §4.7 expects of the 4 accounts.
+    """
+    if _queue_ahead(tick, step, executors.get(engine.adapter_type), cand):
+        after = step.get("scale_out_after_seconds", routing.DEFAULT_SCALE_OUT_AFTER_SECONDS)
+        return (tick.now - cand.enqueued_at).total_seconds() >= after
+    return _scaled_out(db, engine, feature, step, tick.now)
+
+
 def _scaled_out(db: Session, engine: Engine, feature: str, step: dict, now: datetime) -> bool:
     state = db.get(EngineFeatureState, (engine.id, feature))
     after = step.get("scale_out_after_seconds", routing.DEFAULT_SCALE_OUT_AFTER_SECONDS)
@@ -994,16 +1031,27 @@ def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: En
 def _tier_conditions_allow(step: dict, cand: JobDispatch, backlog: Optional[_Backlog], now: datetime) -> bool:
     """
     The step as the item's tier sees it, for the skip rule: its `tiers` must hold the
-    tier, and a rule of the tier's own (tier_rules[tier].when) must hold. The base
-    `when` is not judged here, as the skip rule never judged it before service tiers.
+    tier, and its `when` must be one the item can meet.
+
+    - A rule of the tier's own (tier_rules[tier].when) is judged in full.
+    - The base `when` was never judged by the skip rule: before service tiers one
+      backlog count held for every item, so the item placed instead met it, and the
+      earlier one did as well. With a count per tier that is no longer true: a standard
+      item below a `min_backlog` that a flex burst meets would earn a reservation of an
+      engine it can never use, and hold it against the flex items (CA10b). So a base
+      `min_backlog` is judged with the item's count (_Backlog.for_step). A base
+      `min_wait_seconds` is still not judged: the item's own wait grows until it holds.
     """
-    tier = service_tiers.of(cand.service_tier)
-    if not _tier_allowed(step, tier):
+    if not _tier_allowed(step, service_tiers.of(cand.service_tier)):
         return False
-    rule = (step.get("tier_rules") or {}).get(tier) or {}
-    if not rule.get("when") or backlog is None:
+    if backlog is None:
         return True
-    return _conditions_hold(step, cand, backlog.for_item(cand), now, tiers_on=True) is not None
+    if _tier_rule_when(step, cand):
+        return _conditions_hold(step, cand, backlog.for_step(step, cand), now, tiers_on=True) is not None
+    when = step.get("when") or {}
+    if when.get("min_backlog") is None or when.get("min_wait_seconds") is not None:
+        return True
+    return backlog.for_step(step, cand) >= when["min_backlog"]
 
 
 def _count_skip(tick: _Tick, db: Session, route, earlier: JobDispatch, engine: Engine,

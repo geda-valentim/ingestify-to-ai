@@ -104,7 +104,7 @@ def _check_remote_threads(db: Session, engine: Engine, config: dict) -> None:
         steps = route.steps or []
         if not any(engine.id in s.get("engine_ids", []) for s in steps):
             continue
-        needed = routing.remote_capacity(db, steps, overrides={engine.id: config})
+        needed = routing.remote_capacity(db, steps, overrides={engine.id: config}, feature=route.feature)
         if needed > available:
             raise RemoteCapacityError(
                 f"The {route.feature} route would need {needed} remote slots; worker-remote holds {available} "

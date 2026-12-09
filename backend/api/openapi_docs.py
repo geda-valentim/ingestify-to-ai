@@ -335,6 +335,26 @@ def annotate_openapi(schema, routes):
         operation = schema['paths'][path]['post']
         operation['x-contract-notes'] = ['Operações compostas exigem Idempotency-Key. Mesma chave e payload retornam o mesmo job; payload divergente retorna 409 e job excluído retorna 410. wait=false retorna 202; wait=true pode retornar 504 mantendo o job. Full sem perfil conserva v1; v2 inclui rostos e expressões.']
         operation['responses'].update({'409': {'description': 'Chave utilizada com outra solicitação.'}, '410': {'description': 'Job da chave excluído; envie uma chave nova.'}})
+    # service_tier (spec 0025) on the image and face routes, in their envelope (`error_code`)
+    for path in ('/images/describe', '/images/describe/upload', '/images/ocr', '/images/ocr/upload',
+                 '/images/analyze', '/images/analyze/upload', '/images/faces', '/images/faces/upload'):
+        responses = schema['paths'][path]['post']['responses']
+        responses['403'] = {'description': '`{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: '
+                                           '`service_tier=priority` (ou o padrão `priority` da API key) sem a permissão '
+                                           '`engines.service_tier.priority`.'}
+        responses['422']['description'] = (
+            responses['422'].get('description', 'Validation Error') + '. Também `{"detail": {"error_code", "message", '
+            '"job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou '
+            '`SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é '
+            '`flex` e `job_id` traz o job a consultar).')
+    # default_service_tier of an API key (spec 0025), in the `detail.code` envelope
+    for path, method in (('/api-keys/', 'post'), ('/api-keys/{key_id}', 'patch')):
+        responses = schema['paths'][path][method]['responses']
+        responses['403'] = {'description': '`{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: '
+                                           '`default_service_tier=priority` sem a permissão `engines.service_tier.priority`.'}
+        responses['422']['description'] = (
+            responses['422'].get('description', 'Validation Error') + '. Também `{"detail": {"code": '
+            '"SERVICE_TIER_INVALID", "message"}}`: `default_service_tier` fora de standard|priority|flex.')
     # Public status routes: their own group instead of Conversion / "default"
     for path in ('/', '/health'):
         schema['paths'][path]['get']['tags'] = ['Status']

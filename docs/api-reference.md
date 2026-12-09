@@ -1504,9 +1504,10 @@ Respostas declaradas:
 | --- | --- | --- | --- |
 | 202 | application/json | [FaceAnalyzeResponse](#model-faceanalyzeresponse) / [ImageFullQueuedResponse](#model-imagefullqueuedresponse) | Successful Response |
 | 200 | text/markdown | string | Relatório facial (wait=true com output_format=markdown). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
 | 409 | — | objeto livre | Chave utilizada com outra solicitação. |
 | 410 | — | objeto livre | Job da chave excluído; envie uma chave nova. |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/faces/upload
 
@@ -1547,9 +1548,10 @@ Respostas declaradas:
 | --- | --- | --- | --- |
 | 202 | application/json | [FaceAnalyzeResponse](#model-faceanalyzeresponse) / [ImageFullQueuedResponse](#model-imagefullqueuedresponse) | Successful Response |
 | 200 | text/markdown | string | Relatório facial (wait=true com output_format=markdown). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
 | 409 | — | objeto livre | Chave utilizada com outra solicitação. |
 | 410 | — | objeto livre | Job da chave excluído; envie uma chave nova. |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/describe
 
@@ -1609,7 +1611,8 @@ Respostas declaradas:
 | 200 | application/json | [ImageDescribeResponse](#model-imagedescriberesponse) | A descrição. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | A descrição. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/analyze
 
@@ -1660,9 +1663,10 @@ Respostas declaradas:
 | 200 | application/json | [ImageAnalyzeResponse](#model-imageanalyzeresponse) / [ImageFullAnalyzeResponse](#model-imagefullanalyzeresponse) / [ImageFullQueuedResponse](#model-imagefullqueuedresponse) / [JobCreatedResponse](#model-jobcreatedresponse) | Resultado (wait=true). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | Resultado (wait=true). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [ImageFullQueuedResponse](#model-imagefullqueuedresponse) / [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
 | 409 | — | objeto livre | Chave utilizada com outra solicitação. |
 | 410 | — | objeto livre | Job da chave excluído; envie uma chave nova. |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/analyze/upload
 
@@ -1720,9 +1724,10 @@ Respostas declaradas:
 | 200 | application/json | [ImageAnalyzeResponse](#model-imageanalyzeresponse) / [ImageFullAnalyzeResponse](#model-imagefullanalyzeresponse) / [ImageFullQueuedResponse](#model-imagefullqueuedresponse) / [JobCreatedResponse](#model-jobcreatedresponse) | Resultado (wait=true). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | Resultado (wait=true). Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [ImageFullQueuedResponse](#model-imagefullqueuedresponse) / [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
 | 409 | — | objeto livre | Chave utilizada com outra solicitação. |
 | 410 | — | objeto livre | Job da chave excluído; envie uma chave nova. |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/describe/upload
 
@@ -1761,7 +1766,8 @@ Respostas declaradas:
 | 200 | application/json | [ImageDescribeResponse](#model-imagedescriberesponse) | A descrição. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | A descrição. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/ocr
 
@@ -1810,7 +1816,8 @@ Respostas declaradas:
 | 200 | application/json | [ImageOcrResponse](#model-imageocrresponse) | O texto. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | O texto. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### POST /images/ocr/upload
 
@@ -1844,7 +1851,8 @@ Respostas declaradas:
 | 200 | application/json | [ImageOcrResponse](#model-imageocrresponse) | O texto. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 200 | text/markdown | string | O texto. Com `output_format=markdown`, o mesmo resultado como `text/markdown; charset=utf-8`. |
 | 202 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Accepted |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"error_code", "message", "job_id"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto&#124;standard&#124;priority&#124;flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar). |
+| 403 | — | objeto livre | `{"detail": {"error_code": "SERVICE_TIER_NOT_ALLOWED", "message", "job_id"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`. |
 
 ### GET /images/capabilities
 
@@ -2438,7 +2446,8 @@ Respostas declaradas:
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 201 | application/json | [APIKeyResponse](#model-apikeyresponse) | Successful Response |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"code": "SERVICE_TIER_INVALID", "message"}}`: `default_service_tier` fora de standard&#124;priority&#124;flex. |
+| 403 | — | objeto livre | `{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: `default_service_tier=priority` sem a permissão `engines.service_tier.priority`. |
 
 ### PATCH /api-keys/{key_id}
 
@@ -2484,7 +2493,8 @@ Respostas declaradas:
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 200 | application/json | [APIKeyInfo](#model-apikeyinfo) | Successful Response |
-| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"code": "SERVICE_TIER_INVALID", "message"}}`: `default_service_tier` fora de standard&#124;priority&#124;flex. |
+| 403 | — | objeto livre | `{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: `default_service_tier=priority` sem a permissão `engines.service_tier.priority`. |
 
 ### DELETE /api-keys/{key_id}
 
@@ -15865,7 +15875,7 @@ Esquema JSON completo:
 | `route_limit_usd` | não | number / null |  |  |
 | `limit_usd` | não | number / null |  |  |
 | `limit_source` | sim | string | enum=["user", "route", "none"] |  |
-| `remaining_usd` | não | number / null |  |  |
+| `remaining_usd` | não | number / null |  | Quanto ainda cabe no limite: `limit_usd` − `committed_usd`; com os níveis de serviço ligados, `limit_usd` − `committed_weighted_usd`, o total que o dispatcher compara. |
 
 Esquema JSON completo:
 
@@ -15916,7 +15926,8 @@ Esquema JSON completo:
           "type": "null"
         }
       ],
-      "title": "Remaining Usd"
+      "title": "Remaining Usd",
+      "description": "Quanto ainda cabe no limite: `limit_usd` − `committed_usd`; com os níveis de serviço ligados, `limit_usd` − `committed_weighted_usd`, o total que o dispatcher compara."
     }
   },
   "type": "object",

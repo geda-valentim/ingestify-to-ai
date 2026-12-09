@@ -155,6 +155,21 @@ def test_ca5_analyze_and_faces_json_answer_error_code(client):
     assert client.db.query(Job).count() == 0
 
 
+@pytest.mark.parametrize("value", [5, True, ["flex"], {"tier": "flex"}])
+def test_ca5_a_non_string_tier_in_json_is_service_tier_invalid(client, value):
+    """Not pydantic's generic validation error: the family's envelope with SERVICE_TIER_INVALID"""
+    image = base64.b64encode(_unique(PNG)).decode()
+    for path, body in (("/images/describe", {}), ("/images/ocr", {}), ("/images/analyze", {"task": "<CAPTION>"}),
+                       ("/images/analyze", {"mode": "full"}), ("/images/faces", {})):
+        response = client.client.post(path, headers={**jwt(), "Idempotency-Key": "k1"},
+                                      json={"image_base64": image, "project": "P", "service_tier": value, **body})
+        assert response.status_code == 422, (path, response.text)
+        assert response.json()["detail"]["error_code"] == "SERVICE_TIER_INVALID", path
+    bad = client.client.post("/api-keys/", headers=jwt(), json={"name": "x", "default_service_tier": value})
+    assert (bad.status_code, bad.json()["detail"]["code"]) == (422, "SERVICE_TIER_INVALID")
+    assert client.db.query(Job).count() == 0 and client.db.query(APIKey).count() == 0
+
+
 def test_the_multipart_full_and_faces_forms_accept_the_field(client):
     files = {"file": ("foto.png", _unique(PNG), "image/png")}
     full = client.client.post("/images/analyze/upload", headers=jwt(), files=files,
@@ -269,6 +284,23 @@ def test_job_routes_store_the_applied_tier(client, tiers_on, endpoint):
     assert response.status_code == 200, response.text
     assert (response.json()["service_tier_requested"], response.json()["service_tier"]) == ("flex", "flex")
     assert job_of(client, response).service_tier == "flex"
+
+
+def test_the_api_side_transcription_submits_carry_the_applied_tier(client, tiers_on, monkeypatch):
+    """
+    CA13b's first submit: /transcribe and an audio /upload hand the applied tier to
+    dispatch.submit (which stores it with its priority: test_submit_records_the_tier_and_its_priority)
+    """
+    from api import routes
+
+    seen = []
+    monkeypatch.setattr(routes.engine_dispatch, "submit",
+                        lambda **kw: seen.append((kw["feature"], kw["job_id"], kw.get("service_tier"))))
+    transcribe = post(client, "/transcribe", {"project": "P", "service_tier": "flex"})
+    upload = client.client.post("/upload", headers=jwt(), data={"project": "P", "service_tier": "flex"},
+                                files={"file": ("talk.mp3", _unique(b"ID3audio"), "audio/mpeg")})
+    assert transcribe.status_code == 200 and upload.status_code == 200, (transcribe.text, upload.text)
+    assert seen == [("transcription", str(r.json()["job_id"]), "flex") for r in (transcribe, upload)]
 
 
 @pytest.mark.parametrize("endpoint", ["/upload", "/convert", "/transcribe"])
@@ -610,3 +642,22 @@ def test_the_flag_is_off_by_default_and_reaches_every_process_that_needs_it():
     for name in ("api", "worker-dispatch", "worker-remote", "beat"):
         assert flag in services[name]["environment"], name
 
+
+
+def test_the_openapi_documents_the_tier_errors_of_the_image_face_and_api_key_routes():
+    """A client generated from the OpenAPI learns the 403 and the SERVICE_TIER_* codes of every route taking a tier"""
+    from api.main import app
+
+    paths = app.openapi()["paths"]
+    image_routes_ = ["/images/describe", "/images/describe/upload", "/images/ocr", "/images/ocr/upload",
+                     "/images/analyze", "/images/analyze/upload", "/images/faces", "/images/faces/upload"]
+    for path in image_routes_:
+        responses = paths[path]["post"]["responses"]
+        assert "SERVICE_TIER_NOT_ALLOWED" in responses["403"]["description"], path
+        assert all(c in responses["422"]["description"]
+                   for c in ("SERVICE_TIER_INVALID", "SERVICE_TIER_REQUIRES_ASYNC")), path
+        assert "$ref" in str(responses["422"].get("content"))  # pydantic's validation body is still documented
+    for path, method in (("/api-keys/", "post"), ("/api-keys/{key_id}", "patch")):
+        responses = paths[path][method]["responses"]
+        assert "SERVICE_TIER_NOT_ALLOWED" in responses["403"]["description"]
+        assert "SERVICE_TIER_INVALID" in responses["422"]["description"]

@@ -37,7 +37,9 @@ a reservation, skips):
 With service tiers on (spec 0025 CA12) the limit is the item's tier's
 (FeatureRoute.tiers, else flex 12 h and the route's for the others), and both reads
 run tier by tier: hours-old flex items, still within their limit, never fill the
-batch and hide a standard item past its own.
+batch and hide a standard item past its own. The alert horizon of a tier whose limit
+is longer than the route's grows with it (flex: 12 h / 6 h -> 60 min), and each tier
+has its own hourly dedup: a flex alert never silences a standard or priority stall.
 
 The wait counts from the latest of: the row's enqueue, the end of its last attempt
 (a requeued item starts waiting again) and its backoff (not_before).
@@ -76,6 +78,8 @@ WAIT_BATCH = 200  # oldest backlog rows examined per feature and sweep
 STARTED_ATTEMPT = ("spawning", "running", "settled")  # `released` was never claimed: not an attempt
 BACKLOG_ALERT_EVERY_SECONDS = 3600
 BACKLOG_ALERT_KEY = "engines:backlog_alert:{feature}"  # SET NX EX: one alert per feature per hour
+# Service tiers on: priority and flex dedup apart (standard keeps the key above)
+BACKLOG_ALERT_TIER_KEY = "engines:backlog_alert:{feature}:{tier}"
 
 
 def _session(session_factory) -> Session:
@@ -129,6 +133,11 @@ def sweep(*, celery, session_factory=None, now: Optional[datetime] = None, redis
             _sweep_remote(db, celery, session_factory, remote_ids, now, counts, changes)
         _republish_probes(db, celery, now, counts)
         _sweep_benchmarks(db, now, counts)
+        try:
+            _normalize_requeued(db)
+        except Exception as e:  # ordering only: never at the cost of the rest of the sweep
+            db.rollback()
+            logger.error(f"[ENGINES] Requeue priority check failed: {type(e).__name__}: {e}")
         try:
             redis_client = _backlog_waits(db, now, counts, changes, redis_client)
         except Exception as e:  # never at the cost of the rest of the sweep (its changes are mirrored below)
@@ -215,7 +224,8 @@ def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: 
     backlog failure (ledger.fail_dispatch; the caller mirrors the change to Redis,
     which also applies purge_source; the job's webhook fires on its status change).
     The oldest item left waiting past ENGINES_BACKLOG_ALERT_MINUTES raises one alert
-    per feature per hour. Returns the Redis client it may have opened.
+    per feature per hour (per feature and tier with service tiers on, each tier with
+    its own horizon: _alert_horizon). Returns the Redis client it may have opened.
 
     Per feature: two reads of at most WAIT_BATCH rows selected by their effective
     wait (past the limit, then past the alert horizon), each with one grouped read
@@ -228,25 +238,31 @@ def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: 
     for route in routing.load_routes(db):
         if not route.active:
             continue  # a draining route hands its backlog back to today's path
-        # (oldest wait, limit, tier) of the fastest stalled tier: the alert is deduplicated
-        # per feature, and flex items (hours of wait accepted) are nearly always the oldest,
-        # so picking the oldest would hide a stalled standard or priority backlog
-        stalled_at = None
         for tier in tiers:
             limit = route.tier_wait_limit_seconds(tier) if tier else route.wait_limit_seconds
             _fail_expired(db, route, tier, limit, now, counts, changes)
-            if alert_after >= limit:
+            horizon = _alert_horizon(alert_after, limit, route.wait_limit_seconds)
+            if horizon >= limit:
                 continue  # every item past the alert horizon has just failed
-            stalled = _waiting_before(db, route.feature, now - timedelta(seconds=alert_after), tier)
+            stalled = _waiting_before(db, route.feature, now - timedelta(seconds=horizon), tier)
             since = _waiting_since(db, stalled) if stalled else {}
             db.commit()
             oldest = max(((now - since[d.id]).total_seconds() for d in stalled), default=0.0)
-            if oldest >= alert_after and stalled_at is None:
-                stalled_at = (oldest, limit, tier)
-        if stalled_at is not None:
-            oldest, limit, tier = stalled_at
-            redis_client = _alert_stalled(db, route, oldest, limit, alert_after, now, counts, redis_client, tier)
+            if oldest >= horizon:
+                redis_client = _alert_stalled(db, route, oldest, limit, horizon, now, counts, redis_client, tier)
     return redis_client
+
+
+def _alert_horizon(alert_after: int, limit: int, route_limit: int) -> int:
+    """
+    How long an item of a tier waits before it is a stall worth an alert (CA12):
+    ENGINES_BACKLOG_ALERT_MINUTES, grown in proportion for a tier allowed to wait
+    longer than the route (flex: 12 h of 6 h, so 60 min instead of 30). Never shorter:
+    a tier with a tighter limit is alerted as every other.
+    """
+    if limit <= route_limit:
+        return alert_after
+    return int(alert_after * limit / route_limit)
 
 
 def _fail_expired(db: Session, route, tier: Optional[str], limit: int, now: datetime, counts: Dict[str, int],
@@ -281,7 +297,12 @@ def _fail_expired(db: Session, route, tier: Optional[str], limit: int, now: date
 
 def _alert_stalled(db: Session, route, oldest: float, limit: int, alert_after: int, now: datetime,
                    counts: Dict[str, int], redis_client, tier: Optional[str] = None):
-    """One backlog_stalled alert per feature per hour (Redis SET NX EX); the warning is always logged"""
+    """
+    One backlog_stalled alert per feature per hour (Redis SET NX EX); the warning is
+    always logged. With service tiers on, priority and flex keep their own hour
+    (BACKLOG_ALERT_TIER_KEY), so the flex items of a bulk run never take the hour a
+    standard or priority stall needs; standard keeps the key of every alert before.
+    """
     waiting = db.query(func.count(JobDispatch.id)).filter(
         JobDispatch.feature == route.feature, JobDispatch.state.in_(("probing", "waiting"))).scalar() or 0
     db.commit()
@@ -292,8 +313,9 @@ def _alert_stalled(db: Session, route, oldest: float, limit: int, alert_after: i
         except Exception:
             redis_client = None
     try:
-        first = redis_client.client.set(BACKLOG_ALERT_KEY.format(feature=route.feature), now.isoformat(),
-                                        nx=True, ex=BACKLOG_ALERT_EVERY_SECONDS)
+        key = (BACKLOG_ALERT_KEY.format(feature=route.feature) if tier in (None, service_tiers.STANDARD)
+               else BACKLOG_ALERT_TIER_KEY.format(feature=route.feature, tier=tier))
+        first = redis_client.client.set(key, now.isoformat(), nx=True, ex=BACKLOG_ALERT_EVERY_SECONDS)
     except Exception as e:  # cannot deduplicate: stay quiet rather than alert every 30 s
         logger.warning(f"[ENGINES] backlog_stalled alert of {route.feature} skipped, Redis unavailable "
                        f"({type(e).__name__}): the oldest backlog item has waited {_duration(oldest)}")
@@ -313,6 +335,31 @@ def _alert_stalled(db: Session, route, oldest: float, limit: int, alert_after: i
                      f"{_duration(oldest)}; items fail after {_duration(limit)}",
                      details, now=now)
     return redis_client
+
+
+def _normalize_requeued(db: Session) -> int:
+    """
+    Backlog rows an image from before spec 0025 handed back with priority 0 (its
+    ledger.requeue; a rolling deploy or a rollback window) get their tier's requeue
+    priority (2/4/6, CA8b). Left at 0, a flex row would sort ahead of every priority
+    item once service tiers are on. Nothing else writes below 2; one UPDATE that
+    matches nothing on every sweep after the old image is gone. The row's version is
+    not bumped: only the order changes, and a placement in flight must not conflict.
+    """
+    from sqlalchemy import case
+
+    n = db.execute(
+        update(JobDispatch)
+        .where(JobDispatch.priority < min(service_tiers.requeue_priority_of(t) for t in service_tiers.TIERS),
+               JobDispatch.state.in_(("probing", "waiting")))
+        .values(priority=case(*((JobDispatch.service_tier == t, service_tiers.requeue_priority_of(t))
+                                for t in (service_tiers.PRIORITY, service_tiers.FLEX)),
+                              else_=service_tiers.requeue_priority_of(service_tiers.STANDARD)))
+        .execution_options(synchronize_session=False)).rowcount
+    db.commit()
+    if n:
+        logger.info(f"[ENGINES] {n} backlog rows requeued by an older image moved to their tier's requeue priority")
+    return n
 
 
 def _sweep_benchmarks(db: Session, now: datetime, counts: Dict[str, int]) -> None:
