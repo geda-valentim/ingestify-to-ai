@@ -2,6 +2,38 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: níveis de serviço `service_tier` (API 1.21.0)
+
+**Por que é minor:** parâmetro opcional novo, campos novos na resposta e códigos de erro novos.
+Nada que já existe muda de forma; sem `service_tier` o comportamento é o de antes.
+
+**Novo (#168, spec 0025)**
+- `service_tier` = `auto | standard | priority | flex` em `/images/describe`, `/images/ocr`,
+  `/images/analyze`, `/images/faces` (campo do corpo JSON ou do formulário) e em `/upload`,
+  `/convert` e `/transcribe` (campo de formulário). Não é aceito na query string.
+- Resposta traz `service_tier` (aplicado) e `service_tier_requested`; `GET /jobs/{id}` e `GET /jobs`
+  trazem `service_tier` (jobs antigos aparecem como `standard`).
+- `api_keys.default_service_tier` (POST/PATCH `/api-keys`) define o nível usado em `auto`.
+- Erros novos: `SERVICE_TIER_INVALID` (422), `SERVICE_TIER_NOT_ALLOWED` (403, `priority` exige
+  `engines.service_tier.priority`), `SERVICE_TIER_REQUIRES_ASYNC` (422, `flex` com `wait=true`).
+  Em `/images/*` vêm em `error_code`; nas demais rotas, em `detail.code`.
+- `GET /admin/users/{id}/remote-spend` e `/auth/me/remote-spend` ganham `committed_weighted_usd`;
+  com a flag ligada, `remaining_usd` desconta o gasto ponderado (`priority` pesa ×2).
+- Admin de rotas: `tiers` por rota e `tiers`/`tier_rules` por passo.
+
+**Comportamento**
+- Tudo atrás de `ENGINE_SERVICE_TIERS_ENABLED` (padrão `false`). Desligada: qualquer nível válido
+  roda como `standard` e a fila funciona como antes.
+- Ligada: prioridade 3/5/7 (priority/standard/flex); item devolvido à fila volta com a prioridade do
+  seu nível menos 1 (antes: 0). `flex` espera até 12 h e manda imagens em rajadas para o Modal.
+- `REMOTE_WORKER_CONCURRENCY` padrão passa de 24 para 32.
+
+**Rollout**
+- Migração `c3f30030a1b2` (também aplicada pelo patcher no boot). Sem redeploy no Modal: nada em
+  `modal_apps/` mudou.
+- Subir com a flag desligada. Voltar para uma versão anterior exige que a soma das capacidades
+  remotas de cada rota caiba em 22 (ver `docs/runbooks/deploy.md`).
+
 ## 2026-12: capacidade local de faces pelo engine control (API 1.20.2)
 
 **Por que é patch:** sem mudança na API; destrava a configuração que a rota de faces exige.
