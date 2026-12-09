@@ -358,6 +358,9 @@ para ele em cada funcionalidade com engine remota. Mesmo formato de
 
 - `committed_usd` = `settled_usd` (liquidado) + `reserved_usd` (reservado em andamento): é o valor
   comparado com o teto antes de cada execução remota.
+- `committed_weighted_usd`: a mesma soma com cada execução multiplicada pelo `cap_weight` do seu nível de
+  serviço (`priority` pesa 2 por padrão). Com os níveis de serviço ligados, é este o valor comparado com o
+  teto.
 - `features[].limit_usd`: o teto efetivo (`override_usd` definido por um admin, senão o
   `user_period_limit_usd` da rota; `null` = sem teto por usuário; `0` = não roda remoto).
 - O período é o da engine remota (dia de corte e fuso dela); com corte no dia 1, o mês do calendário.
@@ -2929,7 +2932,8 @@ Autorização: **Administrador (JWT ou API key)**. Operation ID: `get_user_remot
 
 Gasto do usuário em engines remotas (pagas) no período de orçamento atual: liquidado (`settled_usd`),
 reservado em andamento (`reserved_usd`) e a soma (`committed_usd`), que é o valor que o dispatcher compara
-com o teto. `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este
+com o teto (com os níveis de serviço ligados, compara `committed_weighted_usd`, a mesma soma ponderada pelo
+`cap_weight` de cada nível). `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este
 usuário (o `override_usd` quando definido, senão o da rota) e quanto ainda cabe. O período é o da engine
 remota (dia de corte e fuso dela; com corte no dia 1, o mês do calendário).
 
@@ -3023,6 +3027,7 @@ Content-Type: `application/json`. Esquema: [RouteUpdate](#model-routeupdate).
 | `dispatcher_fallback` | não | string | default="local_direct"; enum=["local_direct", "hold"] |  |
 | `dispatcher_down_seconds` | não | integer | default=120; minimum=30.0; maximum=3600.0 |  |
 | `max_wait_seconds` | não | integer / null |  |  |
+| `tiers` | não | object / null |  |  |
 | `version` | não | integer / null |  |  |
 | `current_password` | não | string / null |  |  |
 
@@ -15778,6 +15783,7 @@ of each route with a remote engine. `override_usd` replaces every route's
 | `settled_usd` | sim | number |  |  |
 | `reserved_usd` | sim | number |  |  |
 | `committed_usd` | sim | number |  |  |
+| `committed_weighted_usd` | sim | number |  | `committed_usd` com cada execução multiplicada pelo `cap_weight` do seu nível de serviço (`priority` pesa 2 por padrão). Com os níveis de serviço ligados, é este valor que o dispatcher compara com o teto; os demais campos continuam em dólares. |
 | `features` | sim | array de [RemoteSpendFeature](#model-remotespendfeature) |  |  |
 
 Esquema JSON completo:
@@ -15820,6 +15826,11 @@ Esquema JSON completo:
       "type": "number",
       "title": "Committed Usd"
     },
+    "committed_weighted_usd": {
+      "type": "number",
+      "title": "Committed Weighted Usd",
+      "description": "`committed_usd` com cada execução multiplicada pelo `cap_weight` do seu nível de serviço (`priority` pesa 2 por padrão). Com os níveis de serviço ligados, é este valor que o dispatcher compara com o teto; os demais campos continuam em dólares."
+    },
     "features": {
       "items": {
         "$ref": "#/components/schemas/RemoteSpendFeature"
@@ -15836,6 +15847,7 @@ Esquema JSON completo:
     "settled_usd",
     "reserved_usd",
     "committed_usd",
+    "committed_weighted_usd",
     "features"
   ],
   "title": "RemoteSpend",
@@ -16013,6 +16025,8 @@ Esquema JSON completo:
 | `scale_out_after_seconds` | não | integer / null |  |  |
 | `when` | não | [When](#model-when) / null |  |  |
 | `spend_cap` | não | [SpendCap](#model-spendcap) / null |  |  |
+| `tiers` | não | array de string / null |  |  |
+| `tier_rules` | não | object / null |  |  |
 
 Esquema JSON completo:
 
@@ -16080,8 +16094,50 @@ Esquema JSON completo:
           "type": "null"
         }
       ]
+    },
+    "tiers": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string",
+            "enum": [
+              "priority",
+              "standard",
+              "flex"
+            ]
+          },
+          "type": "array",
+          "maxItems": 3,
+          "minItems": 1
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Tiers"
+    },
+    "tier_rules": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/components/schemas/TierRule"
+          },
+          "propertyNames": {
+            "enum": [
+              "priority",
+              "flex"
+            ]
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Tier Rules"
     }
   },
+  "additionalProperties": false,
   "type": "object",
   "required": [
     "engine_ids"
@@ -16106,6 +16162,7 @@ Esquema JSON completo:
 | `dispatcher_fallback` | não | string | default="local_direct"; enum=["local_direct", "hold"] |  |
 | `dispatcher_down_seconds` | não | integer | default=120; minimum=30.0; maximum=3600.0 |  |
 | `max_wait_seconds` | não | integer / null |  |  |
+| `tiers` | não | object / null |  |  |
 | `version` | não | integer / null |  |  |
 | `current_password` | não | string / null |  |  |
 
@@ -16217,6 +16274,27 @@ Esquema JSON completo:
         }
       ],
       "title": "Max Wait Seconds"
+    },
+    "tiers": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/components/schemas/TierSettings"
+          },
+          "propertyNames": {
+            "enum": [
+              "priority",
+              "standard",
+              "flex"
+            ]
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Tiers"
     },
     "version": {
       "anyOf": [
@@ -16731,6 +16809,107 @@ Esquema JSON completo:
   },
   "type": "object",
   "title": "TestConnection"
+}
+```
+
+<a id="model-tierrule"></a>
+
+### TierRule
+
+One tier's rules on one remote step (spec 0025 §4.3)
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `when` | não | [When](#model-when) / null |  |  |
+| `remote_queue_ahead` | não | integer / null |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "when": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/When"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "remote_queue_ahead": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "maximum": 4.0,
+          "minimum": 0.0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Remote Queue Ahead"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "title": "TierRule",
+  "description": "One tier's rules on one remote step (spec 0025 §4.3)"
+}
+```
+
+<a id="model-tiersettings"></a>
+
+### TierSettings
+
+Route-wide values of one tier (FeatureRoute.tiers); unset = the factory value
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `cap_weight` | não | number / string / null |  |  |
+| `max_wait_seconds` | não | integer / null |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "cap_weight": {
+      "anyOf": [
+        {
+          "type": "number",
+          "maximum": 10.0,
+          "minimum": 1.0
+        },
+        {
+          "type": "string",
+          "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,3}|(?=[\\d.]{1,7}0*$)\\d{0,3}\\.\\d{0,3}0*$)"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Cap Weight"
+    },
+    "max_wait_seconds": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "maximum": 2592000.0,
+          "minimum": 300.0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Max Wait Seconds"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "title": "TierSettings",
+  "description": "Route-wide values of one tier (FeatureRoute.tiers); unset = the factory value"
 }
 ```
 
@@ -17827,6 +18006,7 @@ Esquema JSON completo:
       "title": "Min Backlog"
     }
   },
+  "additionalProperties": false,
   "type": "object",
   "title": "When"
 }

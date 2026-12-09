@@ -34,6 +34,11 @@ a reservation, skips):
     oldest item waiting longer than                     -> alert backlog_stalled, at most once
       ENGINES_BACKLOG_ALERT_MINUTES (default 30)           per feature per hour
 
+With service tiers on (spec 0025 CA12) the limit is the item's tier's
+(FeatureRoute.tiers, else flex 12 h and the route's for the others), and both reads
+run tier by tier: hours-old flex items, still within their limit, never fill the
+batch and hide a standard item past its own.
+
 The wait counts from the latest of: the row's enqueue, the end of its last attempt
 (a requeued item starts waiting again) and its backoff (not_before).
 
@@ -48,6 +53,7 @@ from typing import Dict, List, Optional, Tuple
 from sqlalchemy import exists, func, or_, update
 from sqlalchemy.orm import Session
 
+from shared import service_tiers
 from shared.config import get_settings
 from shared.engines import alerts, dispatch, ledger, routing
 from shared.models import Engine, EngineUsage, JobDispatch
@@ -179,24 +185,27 @@ def _waiting_since(db: Session, rows: List[JobDispatch]) -> Dict[int, datetime]:
     return since
 
 
-def _waiting_before(db: Session, feature: str, horizon: datetime) -> List[JobDispatch]:
+def _waiting_before(db: Session, feature: str, horizon: datetime, tier: Optional[str] = None) -> List[JobDispatch]:
     """
     The oldest WAIT_BATCH backlog rows of `feature` waiting since before `horizon`,
     selected by their effective wait (_waiting_since) in SQL: enqueued, out of
     backoff and with no started attempt of their subject ending, before the horizon.
     A row whose wait restarted (a recent attempt, a backoff) is not selected, so it
     never fills the batch and hides later rows that are past the horizon.
+    `tier` (service tiers on) reads only that tier's rows, for the same reason.
     """
     restarted = exists().where(
         EngineUsage.subject_type == JobDispatch.subject_type, EngineUsage.subject_id == JobDispatch.subject_id,
         EngineUsage.kind == "job", EngineUsage.status.in_(STARTED_ATTEMPT),
         func.coalesce(EngineUsage.finished_at, EngineUsage.created_at) > horizon)
-    return (db.query(JobDispatch)
-            .filter(JobDispatch.feature == feature, JobDispatch.state.in_(("probing", "waiting")),
-                    JobDispatch.enqueued_at <= horizon,
-                    or_(JobDispatch.not_before.is_(None), JobDispatch.not_before <= horizon),
-                    ~restarted)
-            .order_by(JobDispatch.enqueued_at, JobDispatch.id).limit(WAIT_BATCH).all())
+    q = (db.query(JobDispatch)
+         .filter(JobDispatch.feature == feature, JobDispatch.state.in_(("probing", "waiting")),
+                 JobDispatch.enqueued_at <= horizon,
+                 or_(JobDispatch.not_before.is_(None), JobDispatch.not_before <= horizon),
+                 ~restarted))
+    if tier is not None:
+        q = q.filter(JobDispatch.service_tier == tier)
+    return q.order_by(JobDispatch.enqueued_at, JobDispatch.id).limit(WAIT_BATCH).all()
 
 
 def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: list, redis_client):
@@ -210,50 +219,65 @@ def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: 
 
     Per feature: two reads of at most WAIT_BATCH rows selected by their effective
     wait (past the limit, then past the alert horizon), each with one grouped read
-    when some of them ran before. Never on the dispatcher's tick.
+    when some of them ran before (per tier, with service tiers on). Never on the
+    dispatcher's tick.
     """
-    from shared import error_catalog
-
     alert_after = max(get_settings().engines_backlog_alert_minutes, 1) * 60
+    # Service tiers off: one pass over the whole backlog with the route's limit, as before
+    tiers = service_tiers.TIERS if service_tiers.enabled() else (None,)
     for route in routing.load_routes(db):
         if not route.active:
             continue  # a draining route hands its backlog back to today's path
-        limit = route.wait_limit_seconds
-        expired = _waiting_before(db, route.feature, now - timedelta(seconds=limit))
-        since = _waiting_since(db, expired) if expired else {}
-        # The versions read with `since`: each commit below expires the rows, so a later
-        # `d.version` would be the refreshed one of an item requeued in between (its wait
-        # restarted) and the failure would pass against it. The selected version fails the CAS.
-        selected = [(d, d.id, d.version) for d in expired]
-        for d, dispatch_id, version in selected:
-            waited = (now - since[dispatch_id]).total_seconds()
-            if waited < limit:
-                continue  # an attempt ended in between: waiting again
-            message = error_catalog.describe(QUEUE_WAIT_EXCEEDED, limit=_duration(limit))[0]
-            change = ledger.fail_dispatch(db, d, QUEUE_WAIT_EXCEEDED, message, now,
-                                          from_states=("probing", "waiting"), version=version)
+        stalled_at = None  # (oldest wait, limit, tier) of the tier whose oldest item waited longest
+        for tier in tiers:
+            limit = route.tier_wait_limit_seconds(tier) if tier else route.wait_limit_seconds
+            _fail_expired(db, route, tier, limit, now, counts, changes)
+            if alert_after >= limit:
+                continue  # every item past the alert horizon has just failed
+            stalled = _waiting_before(db, route.feature, now - timedelta(seconds=alert_after), tier)
+            since = _waiting_since(db, stalled) if stalled else {}
             db.commit()
-            if change:
-                counts["wait_exceeded"] += 1
-                changes.append(change)
-                logger.warning(f"[ENGINES] {route.feature} item {d.id} (job {d.job_id}) waited "
-                               f"{_duration(waited)} in the backlog (limit {_duration(limit)}, state {d.state}, "
-                               f"placements {d.placements}, skips {d.skip_count}, reserved "
-                               f"{d.blocked_engine_id or 'nothing'}): failed {QUEUE_WAIT_EXCEEDED}")
-        db.commit()
-        if alert_after >= limit:
-            continue  # every item past the alert horizon has just failed
-        stalled = _waiting_before(db, route.feature, now - timedelta(seconds=alert_after))
-        since = _waiting_since(db, stalled) if stalled else {}
-        db.commit()
-        oldest = max(((now - since[d.id]).total_seconds() for d in stalled), default=0.0)
-        if oldest >= alert_after:
-            redis_client = _alert_stalled(db, route, oldest, limit, alert_after, now, counts, redis_client)
+            oldest = max(((now - since[d.id]).total_seconds() for d in stalled), default=0.0)
+            if oldest >= alert_after and (stalled_at is None or oldest > stalled_at[0]):
+                stalled_at = (oldest, limit, tier)
+        if stalled_at is not None:
+            oldest, limit, tier = stalled_at
+            redis_client = _alert_stalled(db, route, oldest, limit, alert_after, now, counts, redis_client, tier)
     return redis_client
 
 
+def _fail_expired(db: Session, route, tier: Optional[str], limit: int, now: datetime, counts: Dict[str, int],
+                  changes: list) -> None:
+    """Fail the backlog items (of `tier`, or all with tiers off) that waited longer than `limit`"""
+    from shared import error_catalog
+
+    expired = _waiting_before(db, route.feature, now - timedelta(seconds=limit), tier)
+    since = _waiting_since(db, expired) if expired else {}
+    # The versions read with `since`: each commit below expires the rows, so a later
+    # `d.version` would be the refreshed one of an item requeued in between (its wait
+    # restarted) and the failure would pass against it. The selected version fails the CAS.
+    selected = [(d, d.id, d.version) for d in expired]
+    for d, dispatch_id, version in selected:
+        waited = (now - since[dispatch_id]).total_seconds()
+        if waited < limit:
+            continue  # an attempt ended in between: waiting again
+        message = error_catalog.describe(QUEUE_WAIT_EXCEEDED, limit=_duration(limit))[0]
+        change = ledger.fail_dispatch(db, d, QUEUE_WAIT_EXCEEDED, message, now,
+                                      from_states=("probing", "waiting"), version=version)
+        db.commit()
+        if change:
+            counts["wait_exceeded"] += 1
+            changes.append(change)
+            logger.warning(f"[ENGINES] {route.feature} item {d.id} (job {d.job_id}"
+                           f"{f', {tier}' if tier else ''}) waited "
+                           f"{_duration(waited)} in the backlog (limit {_duration(limit)}, state {d.state}, "
+                           f"placements {d.placements}, skips {d.skip_count}, reserved "
+                           f"{d.blocked_engine_id or 'nothing'}): failed {QUEUE_WAIT_EXCEEDED}")
+    db.commit()
+
+
 def _alert_stalled(db: Session, route, oldest: float, limit: int, alert_after: int, now: datetime,
-                   counts: Dict[str, int], redis_client):
+                   counts: Dict[str, int], redis_client, tier: Optional[str] = None):
     """One backlog_stalled alert per feature per hour (Redis SET NX EX); the warning is always logged"""
     waiting = db.query(func.count(JobDispatch.id)).filter(
         JobDispatch.feature == route.feature, JobDispatch.state.in_(("probing", "waiting"))).scalar() or 0
@@ -275,11 +299,16 @@ def _alert_stalled(db: Session, route, oldest: float, limit: int, alert_after: i
         logger.warning(f"[ENGINES] {route.feature}: the oldest backlog item has waited {_duration(oldest)} "
                        f"({waiting} waiting; alert after {_duration(alert_after)}, fail after {_duration(limit)})")
         counts["backlog_alerts"] += 1
+        details = {"feature": route.feature, "oldest_wait_seconds": round(oldest), "waiting": waiting,
+                   "alert_after_seconds": alert_after, "max_wait_seconds": limit}
+        if tier not in (None, service_tiers.STANDARD):
+            # Service tiers on: the limit above is this tier's (CA12). Absent = standard,
+            # the payload of every alert before service tiers
+            details["service_tier"] = tier
         alerts.alert(alerts.BACKLOG_STALLED, None,
-                     f"{route.feature}: the oldest backlog item has waited {_duration(oldest)}; "
-                     f"items fail after {_duration(limit)}",
-                     {"feature": route.feature, "oldest_wait_seconds": round(oldest), "waiting": waiting,
-                      "alert_after_seconds": alert_after, "max_wait_seconds": limit}, now=now)
+                     f"{route.feature}: the oldest backlog item{f' ({tier})' if tier else ''} has waited "
+                     f"{_duration(oldest)}; items fail after {_duration(limit)}",
+                     details, now=now)
     return redis_client
 
 

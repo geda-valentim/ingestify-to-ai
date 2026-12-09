@@ -122,6 +122,8 @@ def view(db: Session, user: User, now: Optional[datetime] = None) -> Dict[str, A
         "settled_usd": float(settled),
         "reserved_usd": float(reserved),
         "committed_usd": float(committed),
+        # What the dispatcher compares with the limit while service tiers are on (spec 0025 CA11)
+        "committed_weighted_usd": float(budget.user_committed_weighted(db, user.id, start)),
         "features": features,
     }
 

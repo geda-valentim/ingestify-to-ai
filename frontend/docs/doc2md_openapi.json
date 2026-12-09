@@ -180,7 +180,7 @@
           "Authentication"
         ],
         "summary": "Meu gasto remoto no período",
-        "description": "O gasto do próprio usuário em engines remotas (pagas) no período de orçamento atual e o teto que vale\npara ele em cada funcionalidade com engine remota. Mesmo formato de\n`GET /admin/users/{user_id}/remote-spend`; só lê os dados de quem chama.\n\n- `committed_usd` = `settled_usd` (liquidado) + `reserved_usd` (reservado em andamento): é o valor\n  comparado com o teto antes de cada execução remota.\n- `features[].limit_usd`: o teto efetivo (`override_usd` definido por um admin, senão o\n  `user_period_limit_usd` da rota; `null` = sem teto por usuário; `0` = não roda remoto).\n- O período é o da engine remota (dia de corte e fuso dela); com corte no dia 1, o mês do calendário.",
+        "description": "O gasto do próprio usuário em engines remotas (pagas) no período de orçamento atual e o teto que vale\npara ele em cada funcionalidade com engine remota. Mesmo formato de\n`GET /admin/users/{user_id}/remote-spend`; só lê os dados de quem chama.\n\n- `committed_usd` = `settled_usd` (liquidado) + `reserved_usd` (reservado em andamento): é o valor\n  comparado com o teto antes de cada execução remota.\n- `committed_weighted_usd`: a mesma soma com cada execução multiplicada pelo `cap_weight` do seu nível de\n  serviço (`priority` pesa 2 por padrão). Com os níveis de serviço ligados, é este o valor comparado com o\n  teto.\n- `features[].limit_usd`: o teto efetivo (`override_usd` definido por um admin, senão o\n  `user_period_limit_usd` da rota; `null` = sem teto por usuário; `0` = não roda remoto).\n- O período é o da engine remota (dia de corte e fuso dela); com corte no dia 1, o mês do calendário.",
         "operationId": "get_my_remote_spend_auth_me_remote_spend_get",
         "responses": {
           "200": {
@@ -979,7 +979,7 @@
           "Admin - Users"
         ],
         "summary": "Gasto remoto do usuário no período",
-        "description": "Gasto do usuário em engines remotas (pagas) no período de orçamento atual: liquidado (`settled_usd`),\nreservado em andamento (`reserved_usd`) e a soma (`committed_usd`), que é o valor que o dispatcher compara\ncom o teto. `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este\nusuário (o `override_usd` quando definido, senão o da rota) e quanto ainda cabe. O período é o da engine\nremota (dia de corte e fuso dela; com corte no dia 1, o mês do calendário).",
+        "description": "Gasto do usuário em engines remotas (pagas) no período de orçamento atual: liquidado (`settled_usd`),\nreservado em andamento (`reserved_usd`) e a soma (`committed_usd`), que é o valor que o dispatcher compara\ncom o teto (com os níveis de serviço ligados, compara `committed_weighted_usd`, a mesma soma ponderada pelo\n`cap_weight` de cada nível). `features` lista cada rota ativa com engine remota: o teto da rota, o teto efetivo para este\nusuário (o `override_usd` quando definido, senão o da rota) e quanto ainda cabe. O período é o da engine\nremota (dia de corte e fuso dela; com corte no dia 1, o mês do calendário).",
         "operationId": "get_user_remote_spend_admin_users__user_id__remote_spend_get",
         "security": [
           {
@@ -17028,6 +17028,11 @@
             "type": "number",
             "title": "Committed Usd"
           },
+          "committed_weighted_usd": {
+            "type": "number",
+            "title": "Committed Weighted Usd",
+            "description": "`committed_usd` com cada execução multiplicada pelo `cap_weight` do seu nível de serviço (`priority` pesa 2 por padrão). Com os níveis de serviço ligados, é este valor que o dispatcher compara com o teto; os demais campos continuam em dólares."
+          },
           "features": {
             "items": {
               "$ref": "#/components/schemas/RemoteSpendFeature"
@@ -17044,6 +17049,7 @@
           "settled_usd",
           "reserved_usd",
           "committed_usd",
+          "committed_weighted_usd",
           "features"
         ],
         "title": "RemoteSpend",
@@ -17225,8 +17231,50 @@
                 "type": "null"
               }
             ]
+          },
+          "tiers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "priority",
+                    "standard",
+                    "flex"
+                  ]
+                },
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tiers"
+          },
+          "tier_rules": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/TierRule"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "priority",
+                    "flex"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier Rules"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "engine_ids"
@@ -17338,6 +17386,27 @@
               }
             ],
             "title": "Max Wait Seconds"
+          },
+          "tiers": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/TierSettings"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "priority",
+                    "standard",
+                    "flex"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tiers"
           },
           "version": {
             "anyOf": [
@@ -17693,6 +17762,75 @@
         },
         "type": "object",
         "title": "TestConnection"
+      },
+      "TierRule": {
+        "properties": {
+          "when": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/When"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remote_queue_ahead": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 4.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote Queue Ahead"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TierRule",
+        "description": "One tier's rules on one remote step (spec 0025 §4.3)"
+      },
+      "TierSettings": {
+        "properties": {
+          "cap_weight": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,3}|(?=[\\d.]{1,7}0*$)\\d{0,3}\\.\\d{0,3}0*$)"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap Weight"
+          },
+          "max_wait_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2592000.0,
+                "minimum": 300.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Wait Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TierSettings",
+        "description": "Route-wide values of one tier (FeatureRoute.tiers); unset = the factory value"
       },
       "Token": {
         "properties": {
@@ -18489,6 +18627,7 @@
             "title": "Min Backlog"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "When"
       }

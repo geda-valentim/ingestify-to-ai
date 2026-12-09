@@ -381,7 +381,7 @@ def test_an_unclaimed_placement_goes_back_after_the_claim_timeout(world):
                            now=world.now + timedelta(seconds=121), redis_client=world.redis)
     assert counts["released"] == 1
     d = world.item(item)
-    assert (d.state, d.priority, d.job_failures, d.usage_id) == ("waiting", 0, 0, None)
+    assert (d.state, d.priority, d.job_failures, d.usage_id) == ("waiting", 4, 0, None)
     assert world.usage(usage_id).status == "released"
     # The late message is acknowledged without running
     assert ledger.claim(usage_id, "w1", session_factory=world.Session)[0] == ledger.LOST
@@ -435,7 +435,7 @@ def test_a_dead_local_worker_is_given_up_after_local_stale_seconds(world, comple
         assert (usage.outcome, d.state) == ("succeeded", "done")
     else:
         assert (usage.status, usage.outcome, usage.actual_usd) == ("settled", "lost", 0)
-        assert (d.state, d.job_failures, d.priority) == ("waiting", 1, 0)
+        assert (d.state, d.job_failures, d.priority) == ("waiting", 1, 4)
         job = world.job(job_id)
         assert job.status == JobStatus.PENDING and job.started_at is None
         assert world.redis.get_job_status(job_id)["status"] == "queued"

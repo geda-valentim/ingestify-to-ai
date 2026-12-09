@@ -416,7 +416,7 @@ def test_a_routed_failure_never_retries_and_lets_the_backlog_decide(world, route
     assert routed.run()["status"] == "queued"
     usage, d = world.usage(routed.kwargs["usage_id"]), world.item(routed.item)
     assert (usage.outcome, usage.error_code, usage.counts_toward_attempts) == ("failed", "INTERNAL", True)
-    assert (d.state, d.job_failures, d.priority) == ("waiting", 1, 0) and d.not_before is not None
+    assert (d.state, d.job_failures, d.priority) == ("waiting", 1, 4) and d.not_before is not None
     job = world.job(d.job_id)
     assert job.status == JobStatus.PENDING and job.started_at is None
     assert world.redis.get_job_status(d.job_id)["status"] == "queued"

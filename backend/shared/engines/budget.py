@@ -170,3 +170,36 @@ def user_reserved(db: Session, user_id: str, period: date) -> Decimal:
 def user_committed(db: Session, user_id: str, period: date) -> Decimal:
     """settled + reserved: the figure the dispatcher compares with the user's limit"""
     return user_settled(db, user_id, period) + user_reserved(db, user_id, period)
+
+
+def user_committed_weighted(db: Session, user_id: str, period: date, *, include_reserved: bool = True) -> Decimal:
+    """
+    The user's spend as it weighs on their remote cap (spec 0025 CA11): each ledger
+    row's settled `actual_usd` [and in-flight `reserved_usd`] times the `cap_weight`
+    its tier had at reservation. Only the dispatcher's user_cap check (with service
+    tiers on) reads it; every figure shown in dollars (user_settled, user_reserved,
+    user_committed, the spend view) stays unweighted.
+
+    Summed per weight and multiplied here in Decimal: a product in SQL is a float on
+    SQLite and could flip a comparison right at the limit. Few distinct weights exist
+    (1 to 10), so the grouped reads stay small. `include_reserved=False` is the skip
+    rule's "once its in-flight work settled" view (R7), as user_settled is today.
+    """
+    total = ZERO
+    for weight, amount in (db.query(EngineUsage.cap_weight, func.sum(EngineUsage.actual_usd))
+                           .filter(EngineUsage.user_id == user_id, EngineUsage.period_start == period,
+                                   EngineUsage.status == "settled")
+                           .group_by(EngineUsage.cap_weight)):
+        total += _dec(amount) * _weight(weight)
+    if include_reserved:
+        for weight, amount in (db.query(EngineUsage.cap_weight, func.sum(EngineUsage.reserved_usd))
+                               .filter(EngineUsage.user_id == user_id, EngineUsage.period_start == period,
+                                       EngineUsage.status.in_(IN_FLIGHT))
+                               .group_by(EngineUsage.cap_weight)):
+            total += _dec(amount) * _weight(weight)
+    return total
+
+
+def _weight(value) -> Decimal:
+    """A stored cap_weight; NULL (impossible with the column's default, but never trusted) weighs 1"""
+    return Decimal("1") if value is None else Decimal(str(value))

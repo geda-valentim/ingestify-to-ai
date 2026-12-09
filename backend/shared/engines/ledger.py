@@ -30,6 +30,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from shared import service_tiers
 from shared.engines.redact import redact
 from shared.models import FeatureRoute, Job, JobDispatch, JobStatus, EngineUsage, Page
 
@@ -330,13 +331,15 @@ def requeue(db: Session, d: JobDispatch, from_states: Iterable[str], now: dateti
             not_before: Optional[datetime] = None, exclude_engines: Optional[list] = None,
             remote_allowed: Optional[bool] = None) -> Optional[JobChange]:
     """
-    Back to the head of the backlog (priority 0); the job reads PENDING again.
+    Back to the head of its tier in the backlog (the tier's priority minus 1: 2, 4
+    or 6, spec 0025 CA8b; never ahead of a faster tier); the job reads PENDING again.
     `remote_allowed` (when given) replaces the row's flag in the same update.
     """
     extra = {"exclude_engines": exclude_engines} if exclude_engines is not None else {}
     if remote_allowed is not None:
         extra["remote_allowed"] = bool(remote_allowed)
-    if not cas_dispatch(db, d, from_states, now, state="waiting", priority=0, job_failures=job_failures,
+    priority = service_tiers.requeue_priority_of(d.service_tier)
+    if not cas_dispatch(db, d, from_states, now, state="waiting", priority=priority, job_failures=job_failures,
                         not_before=not_before, usage_id=None, engine_id=None, assigned_at=None, **extra):
         return None
     return _job_pending(db, d) or JobChange(d.job_id or d.subject_id, "queued")

@@ -21,9 +21,10 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
+from shared import service_tiers
 from shared.engines.capacity import bindings
 from shared.engines.features import FEATURES, get_feature
 from shared.models import AdminAudit, Engine, FeatureRoute
@@ -92,6 +93,10 @@ _LOCAL_STEP_REQUIRED = {
 
 
 class When(BaseModel):
+    # Unknown keys are refused (spec 0025 §4.3): a per-tier rule written inside `when`
+    # would be silently dropped here and applied to every tier by an older image
+    model_config = ConfigDict(extra="forbid")
+
     min_wait_seconds: Optional[int] = Field(None, ge=0, le=7 * 86400)
     min_backlog: Optional[int] = Field(None, ge=1, le=100_000)
 
@@ -107,13 +112,72 @@ class SpendCap(BaseModel):
     window: Literal["day", "period"]
 
 
+# Factory values per service tier (spec 0025 §4.2) where the route sets none.
+# max_wait_seconds None = the route's own max_wait_seconds (DEFAULT_MAX_WAIT_SECONDS)
+TIER_CAP_WEIGHT = {"priority": Decimal("2"), "standard": Decimal("1"), "flex": Decimal("1")}
+TIER_MAX_WAIT_SECONDS = {"priority": None, "standard": None, "flex": 12 * 3600}
+MAX_REMOTE_QUEUE_AHEAD = 4
+TierName = Literal["priority", "standard", "flex"]
+# Tiers a step's tier_rules may override: the step's base `when` is standard's, so an
+# image from before spec 0025 (which ignores tier_rules) applies to everyone exactly
+# what standard gets today (CA3b)
+RuleTier = Literal["priority", "flex"]
+
+
+class TierRule(BaseModel):
+    """One tier's rules on one remote step (spec 0025 §4.3)"""
+    model_config = ConfigDict(extra="forbid")
+
+    # Replaces the step's base `when` for this tier
+    when: Optional[When] = None
+    # flex items a remote account may hold beyond its capacity (flex bursts, slice F3)
+    remote_queue_ahead: Optional[int] = Field(None, ge=0, le=MAX_REMOTE_QUEUE_AHEAD)
+
+    @model_validator(mode="after")
+    def _something(self):
+        if self.when is None and self.remote_queue_ahead is None:
+            raise ValueError("a tier rule needs when and/or remote_queue_ahead")
+        return self
+
+
+class TierSettings(BaseModel):
+    """Route-wide values of one tier (FeatureRoute.tiers); unset = the factory value"""
+    model_config = ConfigDict(extra="forbid")
+
+    cap_weight: Optional[Decimal] = Field(None, ge=1, le=10, max_digits=6, decimal_places=3)
+    max_wait_seconds: Optional[int] = Field(None, ge=300, le=30 * 86400)
+
+
 class RouteStep(BaseModel):
+    # Unknown keys are refused (spec 0025 §4.3); routes stored so far went through
+    # model_dump, so none carries one
+    model_config = ConfigDict(extra="forbid")
+
     position: Optional[int] = None  # assigned from the order on save
     engine_ids: List[str] = Field(min_length=1, max_length=20)  # ids or slugs; stored as ids
     group_strategy: Literal["priority", "fill_first"] = "priority"
     scale_out_after_seconds: Optional[int] = Field(None, ge=0, le=86400)
     when: Optional[When] = None
     spend_cap: Optional[SpendCap] = None
+    # Remote steps only (spec 0025): the tiers that may use the step (None = all; must
+    # include standard, which an older image applies to everyone) and per-tier rules
+    tiers: Optional[List[TierName]] = Field(None, min_length=1, max_length=3)
+    tier_rules: Optional[Dict[RuleTier, TierRule]] = None
+
+    @model_validator(mode="after")
+    def _tiers(self):
+        if self.tiers is not None:
+            if len(set(self.tiers)) != len(self.tiers):
+                raise ValueError("tiers lists a tier more than once")
+            if "standard" not in self.tiers:
+                raise ValueError("tiers must include standard (an image from before service tiers sends "
+                                 "every item through the step as standard)")
+        if self.tier_rules is not None and not self.tier_rules:
+            raise ValueError("tier_rules is empty: leave it out")
+        rules = self.tier_rules or {}
+        if rules.get("priority") is not None and rules["priority"].remote_queue_ahead:
+            raise ValueError("remote_queue_ahead applies to flex only")
+        return self
 
 
 class RouteSpec(BaseModel):
@@ -129,6 +193,8 @@ class RouteSpec(BaseModel):
     # Longest wait of an item in the backlog before it fails (QUEUE_WAIT_EXCEEDED);
     # None = DEFAULT_MAX_WAIT_SECONDS (6 h)
     max_wait_seconds: Optional[int] = Field(None, ge=300, le=30 * 86400)
+    # Route-wide values per service tier (spec 0025 §4.3); None = the factory values
+    tiers: Optional[Dict[TierName, TierSettings]] = None
 
     @model_validator(mode="after")
     def _fail_needs_a_deadline(self):
@@ -166,6 +232,7 @@ class RouteSnapshot:
     version: int
     local_engine_ids: FrozenSet[str] = field(default_factory=frozenset)
     max_wait_seconds: Optional[int] = None  # as stored; None = DEFAULT_MAX_WAIT_SECONDS
+    tiers: Optional[Dict[str, Dict[str, Any]]] = None  # FeatureRoute.tiers as stored
 
     @property
     def active(self) -> bool:
@@ -175,6 +242,21 @@ class RouteSnapshot:
     def wait_limit_seconds(self) -> int:
         """How long an item may wait in this route's backlog before it fails"""
         return self.max_wait_seconds or DEFAULT_MAX_WAIT_SECONDS
+
+    def _tier_value(self, tier: str, key: str):
+        return ((self.tiers or {}).get(tier) or {}).get(key)
+
+    def tier_wait_limit_seconds(self, tier: str) -> int:
+        """How long an item of `tier` may wait (spec 0025 §4.2): the route's tiers, else the factory value"""
+        tier = service_tiers.of(tier)
+        return int(self._tier_value(tier, "max_wait_seconds") or TIER_MAX_WAIT_SECONDS[tier]
+                   or self.wait_limit_seconds)
+
+    def cap_weight(self, tier: str) -> Decimal:
+        """The weight of an item's spend on its user's remote cap (spec 0025 CA11)"""
+        tier = service_tiers.of(tier)
+        value = self._tier_value(tier, "cap_weight")
+        return Decimal(str(value)) if value is not None else TIER_CAP_WEIGHT[tier]
 
     def has_local_step(self) -> bool:
         return any(set(s["engine_ids"]) & self.local_engine_ids for s in self.steps)
@@ -191,6 +273,7 @@ def snapshot(route: FeatureRoute, local_engine_ids) -> RouteSnapshot:
         user_period_limit_usd=route.user_period_limit_usd, dispatcher_fallback=route.dispatcher_fallback,
         dispatcher_down_seconds=route.dispatcher_down_seconds or 120, version=route.version or 0,
         local_engine_ids=frozenset(local_engine_ids), max_wait_seconds=route.max_wait_seconds,
+        tiers=route.tiers or None,
     )
 
 
@@ -367,6 +450,11 @@ def validate(db: Session, feature: str, spec: RouteSpec, *, fingerprint_of=None,
                 has_remote = step_remote = True
                 remote_engines.append(engine)
             ids.append(engine.id)
+        if (step.tiers is not None or step.tier_rules is not None) and (step_local or not step_remote):
+            # A local step takes every tier (spec 0025 CA9): place_now, page retries and
+            # everything a remote engine refuses must always find a local engine
+            raise RouteError(f"Step {position}: tiers and tier_rules apply to remote steps only "
+                             "(a local step takes every tier)")
         if feature in OVERFLOW_MIN_BACKLOG and step_local and step_remote:
             # The overflow threshold of a remote step would also hold back the local engine
             raise RouteError(f"A {feature} step cannot mix local and remote engines: put the remote engines "
@@ -428,8 +516,15 @@ def route_values(route: Optional[FeatureRoute]) -> Optional[Dict[str, Any]]:
         "user_period_limit_usd": float(route.user_period_limit_usd) if route.user_period_limit_usd is not None else None,
         "remote_data_notice": route.remote_data_notice, "dispatcher_fallback": route.dispatcher_fallback,
         "dispatcher_down_seconds": route.dispatcher_down_seconds,
-        "max_wait_seconds": route.max_wait_seconds, "version": route.version,
+        "max_wait_seconds": route.max_wait_seconds, "tiers": route.tiers, "version": route.version,
     }
+
+
+def _stored_tiers(spec: RouteSpec) -> Optional[Dict[str, Dict[str, Any]]]:
+    """FeatureRoute.tiers as JSON (only the values set); None when no tier sets any"""
+    stored = {tier: values.model_dump(mode="json", exclude_none=True) for tier, values in (spec.tiers or {}).items()}
+    stored = {tier: values for tier, values in stored.items() if values}
+    return stored or None
 
 
 def put_route(db: Session, feature: str, spec: RouteSpec, *, version: Optional[int], actor_user_id: Optional[str],
@@ -451,6 +546,7 @@ def put_route(db: Session, feature: str, spec: RouteSpec, *, version: Optional[i
                  "user_period_limit_usd", "remote_data_notice", "dispatcher_fallback", "dispatcher_down_seconds",
                  "max_wait_seconds"):
         setattr(route, name, getattr(spec, name))
+    route.tiers = _stored_tiers(spec)
     route.version = (route.version or 0) + 1
     route.updated_by = actor_user_id
     route.updated_at = datetime.utcnow()
@@ -508,15 +604,22 @@ def parse_step(text: str) -> RouteStep:
     """
     A step as the CLI writes it: engines (comma-separated slugs) then options, e.g.
     "local" or "modal_1,modal_2 fill_first min_wait=600 min_backlog=20 scale_out=300 cap=1.50/day"
+    Service tiers (spec 0025, remote steps): "tiers=standard,priority" and per-tier rules
+    "rule.priority.min_backlog=1 rule.flex.min_wait=60 rule.flex.remote_queue_ahead=2"
     """
     parts = text.split()
     if not parts:
         raise ValueError("Empty step")
     step: Dict[str, Any] = {"engine_ids": [p for p in parts[0].split(",") if p]}
     when: Dict[str, int] = {}
+    rules: Dict[str, Dict[str, Any]] = {}
     for option in parts[1:]:
         key, _, value = option.partition("=")
-        if key in ("priority", "fill_first") and not value:
+        if key.startswith("rule."):
+            _rule_option(rules, key, value, option)
+        elif key == "tiers" and value:
+            step["tiers"] = [t for t in value.split(",") if t]
+        elif key in ("priority", "fill_first") and not value:
             step["group_strategy"] = key
         elif key == "min_wait":
             when["min_wait_seconds"] = int(value)
@@ -531,7 +634,45 @@ def parse_step(text: str) -> RouteStep:
             raise ValueError(f"Unknown step option {option!r}")
     if when:
         step["when"] = when
+    if rules:
+        step["tier_rules"] = rules
     return RouteStep(**step)
+
+
+_RULE_WHEN = {"min_wait": "min_wait_seconds", "min_backlog": "min_backlog"}
+
+
+def _rule_option(rules: Dict[str, Dict[str, Any]], key: str, value: str, option: str) -> None:
+    """One "rule.<tier>.<name>=<n>" option of parse_step"""
+    _, _, rest = key.partition(".")
+    tier, _, name = rest.partition(".")
+    if not tier or not value or (name not in _RULE_WHEN and name != "remote_queue_ahead"):
+        raise ValueError(f"Unknown step option {option!r} (rule.<tier>.min_wait|min_backlog|remote_queue_ahead=N)")
+    rule = rules.setdefault(tier, {})
+    if name == "remote_queue_ahead":
+        rule["remote_queue_ahead"] = int(value)
+    else:
+        rule.setdefault("when", {})[_RULE_WHEN[name]] = int(value)
+
+
+def parse_tier(text: str) -> Tuple[str, Dict[str, Any]]:
+    """
+    A route-wide tier as the CLI writes it (spec 0025): the tier then its values, e.g.
+    "priority cap_weight=2" or "flex max_wait=43200"
+    """
+    parts = text.split()
+    if not parts:
+        raise ValueError("Empty tier")
+    values: Dict[str, Any] = {}
+    for option in parts[1:]:
+        key, _, value = option.partition("=")
+        if key == "cap_weight" and value:
+            values["cap_weight"] = value
+        elif key == "max_wait" and value:
+            values["max_wait_seconds"] = int(value)
+        else:
+            raise ValueError(f"Unknown tier option {option!r} (cap_weight=N, max_wait=SECONDS)")
+    return parts[0], values
 
 
 def all_features() -> List[str]:

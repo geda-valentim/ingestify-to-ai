@@ -140,6 +140,24 @@ def priority_of(tier) -> int:
     return TIER_PRIORITY[of(tier)]
 
 
+def requeue_priority_of(tier) -> int:
+    """
+    job_dispatches.priority of an item handed back to the backlog (CA8b): its tier's
+    priority minus 1 (2/4/6). It goes ahead of its own tier, never of a faster one.
+    Read from the row's own tier, never from the flag: with the flag off every row is
+    standard and comes back with 4, ahead of every 5 - the order the old 0 gave.
+    """
+    return priority_of(tier) - 1
+
+
+# Faster first (CA8, CA10): rank 0 is the fastest tier
+RANK = {PRIORITY: 0, STANDARD: 1, FLEX: 2}
+
+
+def rank_of(tier) -> int:
+    return RANK[of(tier)]
+
+
 def can_request_priority(db, user) -> bool:
     """`engines.service_tier.priority` of a user, honouring IAM_MODE (off: admins only)"""
     if user is None:

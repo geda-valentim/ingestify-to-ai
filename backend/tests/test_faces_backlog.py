@@ -246,7 +246,7 @@ def test_a_task_that_finds_the_run_leased_gives_way_and_the_run_is_queued_again_
         db.commit()
     reconcile_dispatch(world, job_id)
     d = row(world, job_id)
-    assert (d.state, d.priority) == ('waiting', 0)
+    assert (d.state, d.priority) == ('waiting', 4)
     run_task(world, placed(world, job_id))
     assert run_of(world, job_id)[0].status == 'completed'
 
