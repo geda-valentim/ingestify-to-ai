@@ -244,7 +244,7 @@
           "API Keys"
         ],
         "summary": "Criar API key",
-        "description": "Create a new API key for the authenticated user\n\n## Request Body:\n```json\n{\n  \"name\": \"Production Server\",\n  \"expires_in_days\": 30,  // optional, null = never expires\n  \"project\": \"Transcrições automáticas\"  // optional: name (get-or-add) or \"project_id\"\n}\n```\n\nUploads made with a key bound to a project, that do not name a project,\ngo to that project. A request that also sends a JWT is a JWT request and\ndoes not use the binding.\n\n## Returns:\n```json\n{\n  \"id\": \"uuid\",\n  \"name\": \"Production Server\",\n  \"api_key\": \"doc2md_sk_...\",  // ONLY SHOWN ONCE!\n  \"expires_at\": \"2025-11-01T00:00:00\",\n  \"created_at\": \"2025-10-02T00:00:00\"\n}\n```\n\n## Important:\n- The `api_key` is shown ONLY ONCE during creation\n- Save it immediately - you won't be able to see it again\n- Use it in requests with header: `X-API-Key: doc2md_sk_...`\n\n## Errors:\n- 401: Not authenticated",
+        "description": "Create a new API key for the authenticated user\n\n## Request Body:\n```json\n{\n  \"name\": \"Production Server\",\n  \"expires_in_days\": 30,  // optional, null = never expires\n  \"project\": \"Transcrições automáticas\",  // optional: name (get-or-add) or \"project_id\"\n  \"default_service_tier\": \"flex\"  // optional: standard | priority | flex (what service_tier=auto means)\n}\n```\n\nUploads made with a key bound to a project, that do not name a project,\ngo to that project. A request that also sends a JWT is a JWT request and\ndoes not use the binding.\n\n## Returns:\n```json\n{\n  \"id\": \"uuid\",\n  \"name\": \"Production Server\",\n  \"api_key\": \"doc2md_sk_...\",  // ONLY SHOWN ONCE!\n  \"expires_at\": \"2025-11-01T00:00:00\",\n  \"created_at\": \"2025-10-02T00:00:00\"\n}\n```\n\n## Important:\n- The `api_key` is shown ONLY ONCE during creation\n- Save it immediately - you won't be able to see it again\n- Use it in requests with header: `X-API-Key: doc2md_sk_...`\n\n## Errors:\n- 401: Not authenticated\n- 403 `SERVICE_TIER_NOT_ALLOWED`: `default_service_tier=priority` without the\n  `engines.service_tier.priority` permission\n- 422 `SERVICE_TIER_INVALID`: `default_service_tier` is not standard, priority or flex",
         "operationId": "create_api_key_api_keys__post",
         "requestBody": {
           "content": {
@@ -294,8 +294,8 @@
         "tags": [
           "API Keys"
         ],
-        "summary": "Vincular API key a um projeto",
-        "description": "Bind the key to a project, or unbind it (`{\"project_id\": null}`)\n\nUploads made with this key that name no project go to the bound project.\nA key without a project must send `project` on every upload (422 otherwise).\nRe-binding changes where new uploads go; a file already processed in another\nproject is processed again in the new one.\n\n## Errors:\n- 404: API key or project not found (or not yours)",
+        "summary": "Vincular API key a um projeto ou mudar seu nível de serviço",
+        "description": "Bind the key to a project, or unbind it (`{\"project_id\": null}`), and/or set\nits default service tier (`{\"default_service_tier\": \"flex\"}`; null clears it).\nA field left out is not changed; send at least one.\n\nUploads made with this key that name no project go to the bound project.\nA key without a project must send `project` on every upload (422 otherwise).\nRe-binding changes where new uploads go; a file already processed in another\nproject is processed again in the new one.\n\n`default_service_tier` is what `service_tier=auto` (or no `service_tier`) means\nfor requests made with this key: `standard`, `priority` or `flex`.\n\n## Errors:\n- 403 `SERVICE_TIER_NOT_ALLOWED`: `priority` without the\n  `engines.service_tier.priority` permission\n- 404: API key or project not found (or not yours)\n- 422 `SERVICE_TIER_INVALID`: not standard, priority or flex",
         "operationId": "update_api_key_project_api_keys__key_id__patch",
         "security": [
           {
@@ -6801,6 +6801,19 @@
               }
             }
           },
+          "403": {
+            "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED`",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": {
+                    "code": "SERVICE_TIER_NOT_ALLOWED",
+                    "message": "service_tier=priority exige a permissão engines.service_tier.priority."
+                  }
+                }
+              }
+            }
+          },
           "413": {
             "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `FILE_TOO_LARGE`",
             "content": {
@@ -6815,7 +6828,7 @@
             }
           },
           "422": {
-            "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`. Ou o 422 de validação do FastAPI: `{\"detail\": [...], \"code\": \"FILE_MISSING\" | \"VALIDATION_ERROR\"}`",
+            "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{\"detail\": [...], \"code\": \"FILE_MISSING\" | \"VALIDATION_ERROR\"}`",
             "content": {
               "application/json": {
                 "example": {
@@ -6910,6 +6923,19 @@
               }
             }
           },
+          "403": {
+            "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED`",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": {
+                    "code": "SERVICE_TIER_NOT_ALLOWED",
+                    "message": "service_tier=priority exige a permissão engines.service_tier.priority."
+                  }
+                }
+              }
+            }
+          },
           "413": {
             "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `FILE_TOO_LARGE`",
             "content": {
@@ -6924,7 +6950,7 @@
             }
           },
           "422": {
-            "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `UNSUPPORTED_MEDIA_FORMAT`, `INVALID_OUTPUT_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`. Ou o 422 de validação do FastAPI: `{\"detail\": [...], \"code\": \"FILE_MISSING\" | \"VALIDATION_ERROR\"}`",
+            "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `UNSUPPORTED_MEDIA_FORMAT`, `INVALID_OUTPUT_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{\"detail\": [...], \"code\": \"FILE_MISSING\" | \"VALIDATION_ERROR\"}`",
             "content": {
               "application/json": {
                 "example": {
@@ -7065,6 +7091,19 @@
               }
             }
           },
+          "403": {
+            "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED`",
+            "content": {
+              "application/json": {
+                "example": {
+                  "detail": {
+                    "code": "SERVICE_TIER_NOT_ALLOWED",
+                    "message": "service_tier=priority exige a permissão engines.service_tier.priority."
+                  }
+                }
+              }
+            }
+          },
           "413": {
             "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `FILE_TOO_LARGE`",
             "content": {
@@ -7079,7 +7118,7 @@
             }
           },
           "422": {
-            "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`. Ou o 422 de validação do FastAPI: `{\"detail\": [...], \"code\": \"FILE_MISSING\" | \"VALIDATION_ERROR\"}`",
+            "description": "`{\"detail\": {\"code\", \"message\"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{\"detail\": [...], \"code\": \"FILE_MISSING\" | \"VALIDATION_ERROR\"}`",
             "content": {
               "application/json": {
                 "example": {
@@ -8210,6 +8249,18 @@
             ],
             "title": "Project Id",
             "description": "Projeto vinculado, por ID. Exclusivo com project."
+          },
+          "default_service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Service Tier",
+            "description": "Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`."
           }
         },
         "type": "object",
@@ -8272,6 +8323,17 @@
                 "type": "null"
               }
             ]
+          },
+          "default_service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Service Tier"
           }
         },
         "type": "object",
@@ -8296,15 +8358,24 @@
               }
             ],
             "title": "Project Id",
-            "description": "Projeto para onde vão os uploads desta key que não dizem o projeto; null desvincula."
+            "description": "Projeto para onde vão os uploads desta key que não dizem o projeto; null desvincula. Omitido: o vínculo não muda."
+          },
+          "default_service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Service Tier",
+            "description": "Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Omitido: o padrão não muda."
           }
         },
         "type": "object",
-        "required": [
-          "project_id"
-        ],
         "title": "APIKeyProjectUpdate",
-        "description": "PATCH /api-keys/{key_id}: bind the key to a project, or unbind it with null."
+        "description": "PATCH /api-keys/{key_id}: bind the key to a project (or unbind it with null),\nand/or set its default service tier (null clears it). A field left out is not\nchanged; at least one of them must be sent."
       },
       "APIKeyResponse": {
         "properties": {
@@ -8347,6 +8418,17 @@
                 "type": "null"
               }
             ]
+          },
+          "default_service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Service Tier"
           }
         },
         "type": "object",
@@ -9270,6 +9352,19 @@
             "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa).",
             "default": "json"
           },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
+          },
           "project": {
             "anyOf": [
               {
@@ -9505,6 +9600,19 @@
             "description": "Se true, o texto dentro de cada figura é lido (Florence-2 `<OCR>`) e entra no markdown depois da figura: `> **Text in figure (OCR):** ...`. Mesmas regras de describe_images (pode ser usado junto ou sozinho). Contagem em `figures_ocr`. Padrão false",
             "default": false
           },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
+          },
           "project": {
             "anyOf": [
               {
@@ -9607,6 +9715,19 @@
             "title": "Wait",
             "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
             "default": true
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
           },
           "project": {
             "anyOf": [
@@ -9722,6 +9843,19 @@
             "title": "Wait",
             "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
             "default": true
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
           },
           "project": {
             "anyOf": [
@@ -9895,6 +10029,19 @@
               }
             ],
             "title": "Max Speakers"
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
           },
           "project": {
             "anyOf": [
@@ -10108,6 +10255,19 @@
             "description": "Se true, o texto dentro de cada figura é lido (Florence-2 `<OCR>`) e entra no markdown depois da figura: `> **Text in figure (OCR):** ...`. Mesmas regras de describe_images (pode ser usado junto ou sozinho). Contagem em `figures_ocr`. Padrão false",
             "default": false
           },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
+          },
           "project": {
             "anyOf": [
               {
@@ -10267,6 +10427,19 @@
             "title": "Output Format",
             "description": "Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa).",
             "default": "json"
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
           }
         },
         "type": "object",
@@ -12379,6 +12552,19 @@
             "title": "Wait",
             "default": false
           },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
+          },
           "face_options": {
             "$ref": "#/components/schemas/FaceRequestOptions"
           },
@@ -13596,6 +13782,19 @@
             "description": "false cria um job e retorna 202; true espera pelo resultado (sujeito ao timeout de visão).",
             "default": false
           },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
+          },
           "mode": {
             "type": "string",
             "const": "single",
@@ -13671,6 +13870,30 @@
                 "type": "null"
               }
             ]
+          },
+          "service_tier_requested": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier Requested",
+            "description": "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`."
           },
           "task": {
             "type": "string",
@@ -13844,6 +14067,19 @@
             "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
             "default": true
           },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
+          },
           "task": {
             "type": "string",
             "enum": [
@@ -13924,6 +14160,30 @@
                 "type": "null"
               }
             ]
+          },
+          "service_tier_requested": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier Requested",
+            "description": "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`."
           },
           "description": {
             "type": "string",
@@ -14218,6 +14478,19 @@
             "title": "Wait",
             "default": false
           },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
+          },
           "mode": {
             "type": "string",
             "const": "full",
@@ -14416,6 +14689,30 @@
               }
             ],
             "title": "Source Available"
+          },
+          "service_tier_requested": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier Requested",
+            "description": "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`."
           },
           "poll_url": {
             "type": "string",
@@ -15004,6 +15301,19 @@
             "title": "Wait",
             "description": "true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result.",
             "default": true
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+            "default": "auto"
           }
         },
         "type": "object",
@@ -15074,6 +15384,30 @@
                 "type": "null"
               }
             ]
+          },
+          "service_tier_requested": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier Requested",
+            "description": "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`."
           },
           "text": {
             "type": "string",
@@ -15222,6 +15556,30 @@
               }
             ],
             "title": "Source Available"
+          },
+          "service_tier_requested": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier Requested",
+            "description": "O `service_tier` pedido (`auto` quando não foi enviado). Ausente nas rotas que não aceitam o parâmetro."
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "O nível de serviço aplicado ao job (`standard`, `priority` ou `flex`). Enquanto os níveis estão desligados no servidor, sempre `standard`."
           }
         },
         "type": "object",
@@ -15695,6 +16053,23 @@
               }
             ],
             "title": "Queue Reason"
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "standard",
+                  "priority",
+                  "flex"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier",
+            "description": "Nível de serviço aplicado ao job: `standard`, `priority` ou `flex` (`standard` nos jobs antigos)."
           }
         },
         "type": "object",

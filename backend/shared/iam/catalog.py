@@ -104,6 +104,10 @@ _PLATFORM = [
     # Checked per remote placement by the dispatcher. It is a use, not an
     # administrative change: auditing it would write one row per page.
     Permission("engines.remote.use", "platform", PLATFORM, False),
+    # service_tier=priority (spec 0025 §4.5): jumps the backlog and weighs more on the
+    # remote spend cap. Checked per request, like engines.remote.use: a use, not audited.
+    # Only platform_admin holds it (no new role); with IAM_MODE=off, admins only.
+    Permission("engines.service_tier.priority", "platform", PLATFORM, False),
 ]
 
 _IAM = [
@@ -148,7 +152,7 @@ ROLES: Dict[str, Role] = {
         Role(
             "platform_admin",
             frozenset(n for n in PLATFORM_PERMISSIONS),
-            "Every platform.*, iam.* and engines.remote.use",
+            "Every platform.*, iam.*, engines.remote.use and engines.service_tier.priority",
         ),
         Role(
             "platform_operator",

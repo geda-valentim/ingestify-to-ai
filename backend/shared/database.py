@@ -129,6 +129,11 @@ _ADDED_COLUMNS = {
         # alembic e5c90026a7d3: completion webhook of a MAIN job
         "callback_url": "VARCHAR(2048) NULL",
         "webhook_state": "JSON NULL",
+        # alembic c3f30030a1b2: applied service tier (spec 0025); NULL reads as standard
+        "service_tier": "VARCHAR(16) NULL",
+    },
+    "api_keys": {
+        "default_service_tier": "VARCHAR(16) NULL",  # alembic c3f30030a1b2 (spec 0025)
     },
     "engine_feature_state": {
         "workers_seen_at": "DATETIME(6) NULL",  # alembic 5d2e8f1a6c47 (spec 0003, slice 3b)
@@ -147,9 +152,17 @@ _ADDED_COLUMNS = {
     # alembic a1e20028c9f5: stuck-job prevention
     "job_dispatches": {
         "blocked_at": "DATETIME(6) NULL",  # when the item reserved blocked_engine_id (safety net)
+        # alembic c3f30030a1b2: service tier of the item (spec 0025)
+        "service_tier": "VARCHAR(16) NOT NULL DEFAULT 'standard'",
     },
     "feature_routes": {
         "max_wait_seconds": "INTEGER NULL",  # longest wait in the backlog; NULL = 6 h
+        "tiers": "JSON NULL",  # alembic c3f30030a1b2: per-tier route values (spec 0025)
+    },
+    # alembic c3f30030a1b2: tier and cap weight of each attempt (spec 0025)
+    "engine_usage": {
+        "service_tier": "VARCHAR(16) NOT NULL DEFAULT 'standard'",
+        "cap_weight": "DECIMAL(6, 3) NOT NULL DEFAULT 1",
     },
 }
 
@@ -165,6 +178,10 @@ _ADDED_UNIQUE_INDEXES = {
 _ADDED_INDEXES = {
     # admin execution stats by period and feature (alembic a8e20028c9f5)
     "ix_usage_created_feature": ("engine_usage", "created_at, feature"),
+    # spec 0025 (alembic c3f30030a1b2): per-tier backlog counts / sweeper, and the
+    # previous item of a container for the flex burst split
+    "ix_dispatch_feature_state_tier": ("job_dispatches", "feature, state, service_tier"),
+    "ix_usage_container_exec_end": ("engine_usage", "container_id, exec_ended_at"),
 }
 
 

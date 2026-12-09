@@ -726,4 +726,27 @@ API_CATALOG = {
         },
         [],
     ),
+    # --- service tiers (spec 0025): every endpoint that takes service_tier --------
+    # (images/faces wrap them as `error_code`, the rest as `detail.code`)
+    "SERVICE_TIER_INVALID": (
+        {
+            "en": "Invalid service_tier. Use auto, standard, priority or flex.",
+            "pt": "service_tier inválido. Use auto, standard, priority ou flex.",
+        },
+        ["fix_input"],
+    ),
+    "SERVICE_TIER_NOT_ALLOWED": (
+        {
+            "en": "service_tier=priority requires the engines.service_tier.priority permission.",
+            "pt": "service_tier=priority exige a permissão engines.service_tier.priority.",
+        },
+        ["request_access"],
+    ),
+    "SERVICE_TIER_REQUIRES_ASYNC": (
+        {
+            "en": "service_tier=flex only runs asynchronously: send wait=false and poll the job.",
+            "pt": "service_tier=flex só roda de forma assíncrona: envie wait=false e acompanhe o job.",
+        },
+        ["fix_input"],
+    ),
 }

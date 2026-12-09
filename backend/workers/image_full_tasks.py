@@ -454,8 +454,11 @@ def _open_item(db, job_id):
     return db.query(JobDispatch).filter(JobDispatch.subject_type == 'job', JobDispatch.subject_id == str(job_id)).first()
 
 
-def _submit_faces(job_id, user_id):
-    """A faces run into its route's backlog (or today's path when the route went away)"""
+def _submit_faces(job_id, user_id, service_tier=None):
+    """
+    A faces run into its route's backlog (or today's path when the route went away),
+    at the job's applied service tier (spec 0025), read from jobs.service_tier
+    """
     from shared.engines import dispatch as engine_dispatch, routing
     from sqlalchemy.exc import IntegrityError
 
@@ -472,7 +475,8 @@ def _submit_faces(job_id, user_id):
             feature='faces', job_id=job_id, user_id=user_id, payload=payload, celery=celery_app,
             today=lambda: run_full_image_task.apply_async(kwargs={'job_id': job_id, 'usage_id': None},
                                                           queue=full_queue(True)),
-            remote_use=remote_use, allow_remote='faces' in routing.REMOTE_ROUTABLE_FEATURES)
+            remote_use=remote_use, allow_remote='faces' in routing.REMOTE_ROUTABLE_FEATURES,
+            service_tier=service_tier)
     except IntegrityError:
         pass  # another reconcile pass queued it first (one backlog row per job)
 
@@ -510,11 +514,12 @@ def _dispatch_faces(db, job, run, job_id, now):
         db.rollback()
         return None
     user_id, state, dispatch_id, code = job.user_id, d.state if d else None, d.id if d else None, d.error_code if d else None
+    service_tier = job.service_tier
     run.dispatch_after = now + timedelta(seconds=35)
     run.dispatch_attempts += 1
     db.commit()
     if d is None:
-        return lambda: _submit_faces(job_id, user_id)
+        return lambda: _submit_faces(job_id, user_id, service_tier)
     if state == 'failed':
         from shared.image_analysis import abandon
         reason = (code or 'dispatch_failed').lower()

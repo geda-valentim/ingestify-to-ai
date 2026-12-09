@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, Optional, Tuple, Union
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from shared import service_tiers
 from shared.config import get_settings
 from shared.engines import routing
 from shared.engines.budget import period_start
@@ -290,7 +291,7 @@ def submit(*, feature: str, job_id: str, user_id: Optional[str], payload: Dict[s
            today: Optional[Callable[[], Any]], celery, remote_use: RemoteUse = None, is_admin: bool = False,
            media_bytes: Optional[int] = None, allow_remote: bool = True,
            session_factory=None, now: Optional[datetime] = None, subject_type: str = "job",
-           subject_id: Optional[str] = None) -> str:
+           subject_id: Optional[str] = None, service_tier: Optional[str] = None) -> str:
     """
     Hand one item of a feature to its route. Returns "today" (no route: `today()`
     was called, or nothing was done when it is None), "fallback" or "queued".
@@ -302,6 +303,12 @@ def submit(*, feature: str, job_id: str, user_id: Optional[str], payload: Dict[s
     `remote_use` is the submitter's `engines.remote.use` (spec 0014 §4.6), a bool
     or a callable evaluated only when the route restricts remote work; see
     `_remote_allowed`. `is_admin` is its pre-0014 name, still accepted.
+
+    `service_tier` (spec 0025) is the job's applied tier as stored in
+    `jobs.service_tier` (None = standard): the API applied ENGINE_SERVICE_TIERS_ENABLED
+    when it stored it, so it is recorded as given, with its priority (3/5/7), and a
+    child submitted by a worker without the flag inherits it unchanged (CA13b).
+    Without a route it changes nothing: today() runs as always.
     """
     route = routing.get_route(feature, session_factory)
     if route is None or not route.active:
@@ -321,7 +328,7 @@ def submit(*, feature: str, job_id: str, user_id: Optional[str], payload: Dict[s
 
     if down and route.dispatcher_fallback == "local_direct" and route.has_local_step():
         usage_id, dispatch_id = _reserve_fallback(route, feature, job_id, user_id, remote_allowed, payload,
-                                                  media_bytes, session_factory, now, subject)
+                                                  media_bytes, session_factory, now, subject, service_tier)
         if usage_id is None:
             if feature in PROBED_FEATURES:
                 celery.send_task(PROBE_TASK, args=[dispatch_id], queue=get_settings().dispatch_queue)
@@ -338,7 +345,7 @@ def submit(*, feature: str, job_id: str, user_id: Optional[str], payload: Dict[s
 
     probed = feature in PROBED_FEATURES
     dispatch_id = _insert_item(feature, job_id, user_id, remote_allowed, payload, media_bytes, session_factory, now,
-                               subject, "probing" if probed else "waiting")
+                               subject, "probing" if probed else "waiting", service_tier)
     try:
         if probed:
             celery.send_task(PROBE_TASK, args=[dispatch_id], queue=get_settings().dispatch_queue)
@@ -354,10 +361,13 @@ def submit(*, feature: str, job_id: str, user_id: Optional[str], payload: Dict[s
 
 
 def _insert_item(feature, job_id, user_id, remote_allowed, payload, media_bytes, session_factory, now, subject,
-                 state) -> int:
+                 state, service_tier=None) -> int:
+    tier = service_tiers.of(service_tier)
+
     def work(db: Session):
         d = JobDispatch(feature=feature, subject_type=subject[0], subject_id=subject[1], job_id=str(job_id),
-                        user_id=user_id, remote_allowed=remote_allowed, state=state, priority=5,
+                        user_id=user_id, remote_allowed=remote_allowed, state=state,
+                        priority=service_tiers.priority_of(tier), service_tier=tier,
                         payload=payload, media_bytes=media_bytes, enqueued_at=now, updated_at=now,
                         exclude_engines=[])
         db.add(d)
@@ -368,7 +378,10 @@ def _insert_item(feature, job_id, user_id, remote_allowed, payload, media_bytes,
 
 
 def _reserve_fallback(route, feature, job_id, user_id, remote_allowed, payload, media_bytes, session_factory,
-                      now, subject) -> Tuple[int, int]:
+                      now, subject, service_tier=None) -> Tuple[int, int]:
+    tier = service_tiers.of(service_tier)
+    priority = service_tiers.priority_of(tier)
+
     def work(db: Session):
         local_id = next(e for s in route.steps for e in s["engine_ids"] if e in route.local_engine_ids)
         engine = db.query(Engine).filter_by(id=local_id).with_for_update().one()
@@ -376,6 +389,7 @@ def _reserve_fallback(route, feature, job_id, user_id, remote_allowed, payload, 
         if placement_blocked(db, engine, feature):
             d = JobDispatch(feature=feature, subject_type=subject[0], subject_id=subject[1], job_id=str(job_id),
                 user_id=user_id, remote_allowed=remote_allowed, state="probing" if feature in PROBED_FEATURES else "waiting",
+                priority=priority, service_tier=tier,
                 payload=payload, media_bytes=media_bytes, enqueued_at=now, updated_at=now, exclude_engines=[])
             db.add(d)
             db.flush()
@@ -391,11 +405,13 @@ def _reserve_fallback(route, feature, job_id, user_id, remote_allowed, payload, 
             status="reserved", placed_by="fallback", gpu_type=binding.gpu_ref if binding else None,
             executions_per_worker=binding.executions_per_worker if binding else None,
             estimated_usd=0, reserved_usd=0, rate_usd_per_s=0, heartbeat_at=now, created_at=now,
+            service_tier=tier,
         )
         db.add(usage)
         db.flush()
         d = JobDispatch(feature=feature, subject_type=subject[0], subject_id=subject[1], job_id=str(job_id),
-                        user_id=user_id, remote_allowed=remote_allowed, state="bypassed", priority=5,
+                        user_id=user_id, remote_allowed=remote_allowed, state="bypassed", priority=priority,
+                        service_tier=tier,
                         payload=payload, media_bytes=media_bytes, enqueued_at=now, updated_at=now,
                         exclude_engines=[], placements=1, usage_id=usage.id, engine_id=engine.id,
                         place_reason="fallback", assigned_at=now)

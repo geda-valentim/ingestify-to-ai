@@ -71,7 +71,7 @@ def replay(db, user_id, key_hash, request_hash):
     return previous.job_id if previous is not None and not previous.failed else None
 
 
-def submit(request, http_request, image_bytes, filename, current_user, db, tags, plan):
+def submit(request, http_request, image_bytes, filename, current_user, db, tags, plan, service_tier=None):
     from api.image_routes import _validate_image_bytes, _safe_filename, _location_step
     from api.projects_api import resolve_upload_location
     settings = get_settings()
@@ -92,7 +92,9 @@ def submit(request, http_request, image_bytes, filename, current_user, db, tags,
     # returns the existing attempt unchanged, whatever purge_source it carries (it
     # neither turns purging on nor off for that job: DELETE /jobs/{id}/source does).
     # Neither is output_format: it only chooses how this response is rendered (the
-    # default stored on the job is the one of the request that created it)
+    # default stored on the job is the one of the request that created it). Nor
+    # service_tier (spec 0025): keys from before it must keep replaying, and a replay
+    # answers with the tier its job already has
     previous = lookup(db, current_user.id, key_hash, request_hash)
     if previous is not None and not previous.failed:
         return previous.job_id, previous.attempt
@@ -141,7 +143,7 @@ def submit(request, http_request, image_bytes, filename, current_user, db, tags,
         job = Job(id=job_id, user_id=current_user.id, filename=name, name=name, source_type='image',
             mime_type=mime, file_size_bytes=len(image_bytes), file_checksum=hashlib.sha256(image_bytes).hexdigest(),
             job_type='MAIN', status=JobStatus.PENDING, created_at=now,
-            project_id=location.project_id, folder_id=location.folder_id)
+            project_id=location.project_id, folder_id=location.folder_id, service_tier=service_tier)
         db.add(job)
         db.flush()
         set_job_tags(job, tags)
@@ -209,8 +211,23 @@ def _terminal_job(bind, job_id):
     return None
 
 
-async def run_full(request, http_request, image_bytes, filename, user, db, tags, plan):
-    job_id, attempt = await run_in_threadpool(submit, request, http_request, image_bytes, filename, user, db, tags, plan)
+def _tier_fields(db, job_id, tier):
+    """
+    service_tier_requested / service_tier of the answer (spec 0025): the applied tier
+    is the job's own, so a replayed Idempotency-Key reports the tier its job runs at
+    """
+    if tier is None:
+        return {}
+    from shared import service_tiers
+    job = db.get(Job, job_id)
+    return {'service_tier_requested': tier.requested,
+            'service_tier': service_tiers.of(job.service_tier if job is not None else tier.applied)}
+
+
+async def run_full(request, http_request, image_bytes, filename, user, db, tags, plan, tier=None):
+    job_id, attempt = await run_in_threadpool(submit, request, http_request, image_bytes, filename, user, db, tags,
+                                              plan, tier.applied if tier is not None else None)
+    tier_fields = await run_in_threadpool(_tier_fields, db, job_id, tier)
     if request.wait:
         # Give the request's connection back while waiting (up to the vision timeout):
         # holding it, and polling it on the event loop, exhausted the pool under load.
@@ -237,6 +254,8 @@ async def run_full(request, http_request, image_bytes, filename, user, db, tags,
                     return markdown_response(render_result(payload, job_id=job_id))
                 from shared.schemas import FaceAnalyzeResponse
                 response = FaceAnalyzeResponse if hasattr(request, 'face_options') else ImageFullAnalyzeResponse
+                # The result body keeps its exact keys (spec 0025 CA4a): the tier is in the
+                # 202 and in GET /jobs/{id}
                 return response(job_id=job_id, status=status, attempt=attempt, **payload)
             await asyncio.sleep(.25)
         raise HTTPException(504, {'error_code': 'VISION_TIMEOUT', 'message': render('VISION_TIMEOUT_FULL'),
@@ -244,4 +263,4 @@ async def run_full(request, http_request, image_bytes, filename, user, db, tags,
     job = db.get(Job, job_id)
     return JSONResponse(status_code=202, content={'job_id': job_id, 'status': 'queued' if job.status == JobStatus.PENDING else job.status.value,
         'created_at': job.created_at.isoformat()+'Z', 'message': render('IMAGE_FULL_ANALYSIS_QUEUED'), 'attempt': attempt,
-        'poll_url': f'/jobs/{job_id}', 'result_url': f'/jobs/{job_id}/result'})
+        'poll_url': f'/jobs/{job_id}', 'result_url': f'/jobs/{job_id}/result', **tier_fields})

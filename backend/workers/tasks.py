@@ -522,6 +522,7 @@ def _divert_audio_to_backlog(job_id: str, file_path: Path, options: dict, redis_
         user_id = job.user_id if job else None
         remote_use = remote_use_of(user_id, session_factory=SessionLocal)  # decided only on 'admins' routes
         name = job.name if job else None
+        service_tier = job.service_tier if job else None  # inherited from the job, never via kwargs (CA13b)
         if job:
             job.status = JobStatus.PENDING
             job.started_at = None
@@ -537,6 +538,7 @@ def _divert_audio_to_backlog(job_id: str, file_path: Path, options: dict, redis_
     outcome = engine_dispatch.submit(
         feature="transcription", job_id=job_id, user_id=user_id, remote_use=remote_use, payload=payload,
         today=None, celery=celery_app, media_bytes=file_path.stat().st_size, session_factory=SessionLocal,
+        service_tier=service_tier,
     )
     if outcome == "today":  # the route went away in between: transcribe here after all
         _set_processing(job_id)
@@ -1286,6 +1288,8 @@ def _submit_page(page_job_id: str, parent_job_id: str, page_number: int, options
         user_id = job.user_id if job else None
         assets = _page_wants_assets(job, options)
         remote_use = remote_use_of(user_id, session_factory=SessionLocal)  # decided only on 'admins' routes
+        # The page runs at the MAIN job's tier (spec 0025 CA13b): read here, never carried in kwargs
+        service_tier = job.service_tier if job else None
     finally:
         db.close()
     payload = engine_dispatch.page_payload(
@@ -1301,6 +1305,7 @@ def _submit_page(page_job_id: str, parent_job_id: str, page_number: int, options
         feature="document_conversion", job_id=parent_job_id, subject_type="page", subject_id=page_job_id,
         user_id=user_id, remote_use=remote_use, payload=payload, today=today, celery=celery_app,
         media_bytes=path.stat().st_size if path.exists() else None, session_factory=SessionLocal,
+        service_tier=service_tier,
     )
 
 

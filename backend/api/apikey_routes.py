@@ -10,6 +10,7 @@ from shared.database import get_db
 from shared.i18n import api_error
 from shared.models import User, APIKey, Project
 from shared.projects import InvalidNameError, get_or_create_project
+from shared import service_tiers
 from shared.schemas import APIKeyCreate, APIKeyResponse, APIKeyInfo, APIKeyProjectUpdate, ProjectRef
 from shared.auth import (
     generate_api_key,
@@ -34,6 +35,23 @@ def _bound_project(db: Session, key: APIKey, projects: Optional[Dict[str, Projec
     return project
 
 
+def _checked_default_tier(db: Session, user: User, value) -> Optional[str]:
+    """
+    A `default_service_tier` to store (spec 0025 §4.1): null, standard, priority or
+    flex (422 SERVICE_TIER_INVALID otherwise). Storing priority needs the owner's
+    engines.service_tier.priority (403 SERVICE_TIER_NOT_ALLOWED), whatever
+    ENGINE_SERVICE_TIERS_ENABLED says: the key must not carry a tier its owner could
+    not ask for once tiers are on. Every use checks the permission again.
+    """
+    try:
+        tier = service_tiers.validate_stored(value)
+    except service_tiers.ServiceTierError as exc:
+        raise api_error(exc.status_code, exc.code) from None
+    if tier == service_tiers.PRIORITY and not service_tiers.can_request_priority(db, user):
+        raise api_error(403, service_tiers.NOT_ALLOWED)
+    return tier
+
+
 def _key_info(key: APIKey, project: Optional[Project]) -> APIKeyInfo:
     return APIKeyInfo(
         id=UUID(key.id),
@@ -43,6 +61,7 @@ def _key_info(key: APIKey, project: Optional[Project]) -> APIKeyInfo:
         is_active=key.is_active,
         created_at=key.created_at,
         project=_project_ref(project),
+        default_service_tier=key.default_service_tier,
     )
 
 
@@ -64,7 +83,8 @@ async def create_api_key(
     {
       "name": "Production Server",
       "expires_in_days": 30,  // optional, null = never expires
-      "project": "Transcrições automáticas"  // optional: name (get-or-add) or "project_id"
+      "project": "Transcrições automáticas",  // optional: name (get-or-add) or "project_id"
+      "default_service_tier": "flex"  // optional: standard | priority | flex (what service_tier=auto means)
     }
     ```
 
@@ -90,7 +110,12 @@ async def create_api_key(
 
     ## Errors:
     - 401: Not authenticated
+    - 403 `SERVICE_TIER_NOT_ALLOWED`: `default_service_tier=priority` without the
+      `engines.service_tier.priority` permission
+    - 422 `SERVICE_TIER_INVALID`: `default_service_tier` is not standard, priority or flex
     """
+    # Checked before anything is written (the project get-or-add below commits)
+    default_service_tier = _checked_default_tier(db, current_user, key_data.default_service_tier)
     # Bound project, resolved before anything else is written (get-or-add commits)
     project = None
     project_name = (key_data.project or "").strip() or None
@@ -122,6 +147,7 @@ async def create_api_key(
         expires_at=expires_at,
         is_active=True,
         project_id=project.id if project is not None else None,
+        default_service_tier=default_service_tier,
     )
 
     db.add(new_key)
@@ -136,6 +162,7 @@ async def create_api_key(
         expires_at=new_key.expires_at,
         created_at=new_key.created_at,
         project=_project_ref(_bound_project(db, new_key)),
+        default_service_tier=new_key.default_service_tier,
     )
 
 
@@ -176,7 +203,8 @@ async def list_api_keys(
     return [_key_info(key, _bound_project(db, key, projects)) for key in keys]
 
 
-@router.patch("/{key_id}", summary="Vincular API key a um projeto", response_model=APIKeyInfo)
+@router.patch("/{key_id}", summary="Vincular API key a um projeto ou mudar seu nível de serviço",
+              response_model=APIKeyInfo)
 async def update_api_key_project(
     key_id: UUID,
     body: APIKeyProjectUpdate,
@@ -185,19 +213,34 @@ async def update_api_key_project(
     db: Session = Depends(get_db),
 ):
     """
-    Bind the key to a project, or unbind it (`{"project_id": null}`)
+    Bind the key to a project, or unbind it (`{"project_id": null}`), and/or set
+    its default service tier (`{"default_service_tier": "flex"}`; null clears it).
+    A field left out is not changed; send at least one.
 
     Uploads made with this key that name no project go to the bound project.
     A key without a project must send `project` on every upload (422 otherwise).
     Re-binding changes where new uploads go; a file already processed in another
     project is processed again in the new one.
 
+    `default_service_tier` is what `service_tier=auto` (or no `service_tier`) means
+    for requests made with this key: `standard`, `priority` or `flex`.
+
     ## Errors:
+    - 403 `SERVICE_TIER_NOT_ALLOWED`: `priority` without the
+      `engines.service_tier.priority` permission
     - 404: API key or project not found (or not yours)
+    - 422 `SERVICE_TIER_INVALID`: not standard, priority or flex
     """
-    project_id = (body.project_id or "").strip() or None
-    project = owned_project_or_404(db, project_id, current_user) if project_id else None
-    key.project_id = project.id if project is not None else None
+    changes = body.model_fields_set
+    if "default_service_tier" in changes:
+        # The permission is the key owner's: the requests made with it run as the owner
+        key.default_service_tier = _checked_default_tier(db, db.get(User, key.user_id), body.default_service_tier)
+    if "project_id" in changes:
+        project_id = (body.project_id or "").strip() or None
+        project = owned_project_or_404(db, project_id, current_user) if project_id else None
+        key.project_id = project.id if project is not None else None
+    else:
+        project = _bound_project(db, key)
     db.commit()
     db.refresh(key)
     return _key_info(key, project)

@@ -476,9 +476,12 @@ def test_production_client_request_is_unchanged(env):
     assert new.status_code == 200
     body = new.json()
     # + duplicate / source_available (additive: purge_source with dedup)
+    # + service_tier_requested / service_tier (additive: spec 0025 CA4a)
     assert set(body) == {"job_id", "status", "created_at", "message", "project", "folder",
-                         "duplicate", "source_available"}
+                         "duplicate", "source_available", "service_tier_requested", "service_tier"}
     assert body["duplicate"] is False and body["source_available"] is None
+    # Nothing sent, tiers off: auto, processed as standard (CA1/CA3)
+    assert body["service_tier_requested"] == "auto" and body["service_tier"] == "standard"
     assert body["status"] == "queued"
     assert body["message"] == "Audio transcription job queued for processing"
     assert job_of(env, new).project_id == inbox.id
