@@ -165,15 +165,41 @@ export interface RouteStepEngine {
   adapter_type: AdapterType | null;
 }
 
+/** Service tiers (spec 0025), as routes name them. */
+export type RouteTier = "priority" | "standard" | "flex";
+
+export interface StepWhen {
+  min_wait_seconds?: number | null;
+  min_backlog?: number | null;
+}
+
+/** One tier's rules on a remote step: replaces the step's base `when` (standard's) for that tier. */
+export interface TierRule {
+  when?: StepWhen | null;
+  /** flex only: items a remote account may hold beyond its capacity (flex bursts). */
+  remote_queue_ahead?: number | null;
+}
+
+/** Route-wide values of one tier; unset = the factory value. */
+export interface TierSettings {
+  /** 1 to 10; stored from a Decimal, so it may arrive as a string ("2"). */
+  cap_weight?: number | string | null;
+  max_wait_seconds?: number | null;
+}
+
 export interface RouteStep {
   position?: number | null;
   engine_ids: string[];
   engines: RouteStepEngine[];
   group_strategy: "priority" | "fill_first";
   scale_out_after_seconds?: number | null;
-  when?: { min_wait_seconds?: number | null; min_backlog?: number | null } | null;
+  when?: StepWhen | null;
   /** usd is a Decimal: it may arrive as a string */
   spend_cap?: { usd: number | string; window: "day" | "period" } | null;
+  /** Remote steps only: the tiers that may use the step (always includes standard); absent = all. */
+  tiers?: RouteTier[] | null;
+  /** Remote steps only: per-tier rules (priority, flex). */
+  tier_rules?: Partial<Record<"priority" | "flex", TierRule>> | null;
 }
 
 export type BacklogState = "probing" | "waiting" | "assigned" | "running" | "bypassed" | "done" | "failed";
@@ -214,6 +240,8 @@ export interface ExplicitRoute extends FeatureRouteBase {
   dispatcher_down_seconds: number;
   /** Longest wait in the backlog before an item fails (QUEUE_WAIT_EXCEEDED); null = 6 h. */
   max_wait_seconds: number | null;
+  /** Route-wide values per service tier (spec 0025); null = the factory values. */
+  tiers?: Partial<Record<RouteTier, TierSettings>> | null;
 }
 
 export type FeatureRoute = ImplicitRoute | ExplicitRoute;

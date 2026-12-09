@@ -19,10 +19,18 @@ import {
   formatSeconds,
   formatUsd,
 } from "@/components/admin/compute-ui";
-import type { Backlog, ExplicitRoute, FeatureRoute, RouteStep } from "@/types/compute";
+import {
+  DEFAULT_MAX_WAIT_SECONDS,
+  ROUTE_TIERS,
+  RULE_TIERS,
+  routeHasTierConfig,
+  routeSetCommand,
+  tierCapWeight,
+  tierMaxWait,
+} from "@/lib/route-command";
+import type { Backlog, ExplicitRoute, FeatureRoute, RouteStep, StepWhen } from "@/types/compute";
 
-/** routing.DEFAULT_MAX_WAIT_SECONDS: a route without max_wait_seconds fails items after 6 h. */
-const DEFAULT_MAX_WAIT_SECONDS = 6 * 3600;
+const TIER_NAMES = { priority: "Priority", standard: "Standard", flex: "Flex" } as const;
 
 export default function RoutingPage() {
   const token = useAuthStore((s) => s.token);
@@ -99,7 +107,7 @@ function RouteCard({ route }: { route: FeatureRoute }) {
           commands={
             route.implicit
               ? [`${ENGINES_CLI} routes set ${route.feature} --step local --step "modal_1 min_wait=600"`]
-              : [routeSetCommand(route), `${ENGINES_CLI} routes delete ${route.feature}`]
+              : [routeSetCommand(ENGINES_CLI, route), `${ENGINES_CLI} routes delete ${route.feature}`]
           }
           note={
             route.implicit
@@ -145,10 +153,62 @@ function ExplicitRouteBody({ route }: { route: ExplicitRoute }) {
           {formatSeconds(route.dispatcher_down_seconds)})
         </Term>
       </dl>
+      <TierBlock route={route} />
       {route.remote_data_notice && (
         <p className="text-xs text-muted-foreground">Notice shown to users: {route.remote_data_notice}</p>
       )}
     </div>
+  );
+}
+
+/**
+ * Service tiers on this route (spec 0025): each tier's weight on the user's remote
+ * limit and its longest wait, the route's value or the factory one. The dispatcher
+ * applies them only with ENGINE_SERVICE_TIERS_ENABLED; with it off every item is standard.
+ */
+function TierBlock({ route }: { route: ExplicitRoute }) {
+  const configured = routeHasTierConfig(route);
+  return (
+    <details className="rounded-md border p-3 text-sm" open={configured}>
+      <summary className="cursor-pointer font-medium">
+        Service tiers{configured ? "" : " (factory values)"}
+      </summary>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full">
+          <caption className="sr-only">Values per service tier on this route</caption>
+          <thead>
+            <tr className="text-left text-xs text-muted-foreground">
+              <th className="font-medium py-1 pr-2">Tier</th>
+              <th className="font-medium py-1 px-2 text-right">Weight on the user limit</th>
+              <th className="font-medium py-1 pl-2 text-right">Longest wait</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ROUTE_TIERS.map((tier) => {
+              const weight = tierCapWeight(route, tier);
+              const wait = tierMaxWait(route, tier);
+              return (
+                <tr key={tier} className="border-t">
+                  <td className="py-1.5 pr-2">{TIER_NAMES[tier]}</td>
+                  <td className="py-1.5 px-2 text-right tabular-nums">
+                    × {weight.value}
+                    {weight.isDefault && <span className="text-muted-foreground"> (default)</span>}
+                  </td>
+                  <td className="py-1.5 pl-2 text-right tabular-nums">
+                    {formatSeconds(wait.seconds)}
+                    {wait.isDefault && <span className="text-muted-foreground"> (default)</span>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Used only when the server runs with ENGINE_SERVICE_TIERS_ENABLED; otherwise every item runs as standard.
+        Queue order is priority, standard, flex.
+      </p>
+    </details>
   );
 }
 
@@ -161,10 +221,33 @@ function Term({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
-function StepRow({ step, index }: { step: RouteStep; index: number }) {
+function whenText(when: StepWhen | null | undefined): string {
   const conditions: string[] = [];
-  if (step.when?.min_wait_seconds) conditions.push(`an item has waited ≥ ${formatSeconds(step.when.min_wait_seconds)}`);
-  if (step.when?.min_backlog) conditions.push(`backlog ≥ ${step.when.min_backlog}`);
+  if (when?.min_wait_seconds) conditions.push(`an item has waited ≥ ${formatSeconds(when.min_wait_seconds)}`);
+  if (when?.min_backlog) conditions.push(`backlog ≥ ${when.min_backlog}`);
+  return conditions.length ? `Used when ${conditions.join(" and ")}` : "Used whenever it has room";
+}
+
+/**
+ * A remote step's tiers and per-tier rules (spec 0025); empty when it sets none. The
+ * step's own condition stays the base one: standard's, and any tier without a rule.
+ */
+function stepTierLines(step: RouteStep): string[] {
+  const lines: string[] = [];
+  if (step.tiers?.length) lines.push(`Tiers: ${step.tiers.map((t) => TIER_NAMES[t]).join(", ")} (others skip this step)`);
+  for (const tier of RULE_TIERS) {
+    const rule = step.tier_rules?.[tier];
+    if (!rule) continue;
+    const parts: string[] = [];
+    if (rule.when) parts.push(whenText(rule.when).replace(/^Used/, "used"));
+    if (rule.remote_queue_ahead) parts.push(`up to ${rule.remote_queue_ahead} queued ahead per account`);
+    lines.push(`${TIER_NAMES[tier]}${rule.when ? " (instead of the condition above)" : ""}: ${parts.join(" · ")}`);
+  }
+  return lines;
+}
+
+function StepRow({ step, index }: { step: RouteStep; index: number }) {
+  const tierLines = stepTierLines(step);
   return (
     <div className="rounded-md border p-3 space-y-1">
       <div className="flex flex-wrap items-center gap-2">
@@ -188,10 +271,15 @@ function StepRow({ step, index }: { step: RouteStep; index: number }) {
         )}
       </div>
       <p className="text-xs text-muted-foreground">
-        {conditions.length ? `Used when ${conditions.join(" and ")}` : "Used whenever it has room"}
+        {whenText(step.when)}
         {step.scale_out_after_seconds ? ` · next engine of the group after ${formatSeconds(step.scale_out_after_seconds)}` : ""}
         {step.spend_cap ? ` · spend cap ${formatUsd(step.spend_cap.usd)} per ${step.spend_cap.window}` : ""}
       </p>
+      {tierLines.map((line) => (
+        <p key={line} className="text-xs text-muted-foreground">
+          {line}
+        </p>
+      ))}
     </div>
   );
 }
@@ -212,24 +300,4 @@ function BacklogLine({ backlog, implicit }: { backlog: Backlog; implicit: boolea
       )}
     </div>
   );
-}
-
-/** The `routes set` line that would recreate this route as it is now. */
-function routeSetCommand(route: ExplicitRoute) {
-  const parts = [`${ENGINES_CLI} routes set ${route.feature}`];
-  for (const step of route.steps) {
-    const opts = [step.engines.map((e) => e.slug ?? e.id).join(",")];
-    if (step.group_strategy === "fill_first") opts.push("fill_first");
-    if (step.when?.min_wait_seconds) opts.push(`min_wait=${step.when.min_wait_seconds}`);
-    if (step.when?.min_backlog) opts.push(`min_backlog=${step.when.min_backlog}`);
-    if (step.scale_out_after_seconds) opts.push(`scale_out=${step.scale_out_after_seconds}`);
-    if (step.spend_cap) opts.push(`cap=${step.spend_cap.usd}/${step.spend_cap.window}`);
-    const text = opts.join(" ");
-    parts.push(`--step ${opts.length > 1 ? `"${text}"` : text}`);
-  }
-  if (route.max_attempts !== 3) parts.push(`--max-attempts ${route.max_attempts}`);
-  if (route.dispatcher_fallback !== "local_direct") parts.push(`--fallback ${route.dispatcher_fallback}`);
-  if (route.on_no_engine === "fail") parts.push(`--on-no-engine fail --fail-after ${route.fail_after_seconds ?? 3600}`);
-  if (route.max_wait_seconds != null) parts.push(`--max-wait ${route.max_wait_seconds}`);
-  return parts.join(" ");
 }

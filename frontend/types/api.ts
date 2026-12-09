@@ -56,6 +56,11 @@ export interface Token {
   token_type: string;
 }
 
+/** A tier a job runs with (spec 0025; `jobs.service_tier`, null on older jobs = standard). */
+export type ServiceTier = "standard" | "priority" | "flex";
+/** What a request may ask for: `auto` (the default) takes the API key's default, else standard. */
+export type RequestedServiceTier = "auto" | ServiceTier;
+
 export interface APIKeyCreate {
   name: string;
   expires_in_days?: number | null;
@@ -63,11 +68,15 @@ export interface APIKeyCreate {
   project?: string;
   /** Bind the key to an existing project. Exclusive with `project`. */
   project_id?: string;
+  /** Tier of this key's requests that send `auto` (or nothing); null = standard. priority needs the permission. */
+  default_service_tier?: ServiceTier | null;
 }
 
-/** `PATCH /api-keys/{id}`: rebind (or, with `null`, unbind) the key's project. */
+/** `PATCH /api-keys/{id}`: rebind (or, with `null`, unbind) the key's project; fields left out are not changed. */
 export interface APIKeyUpdate {
   project_id: string | null;
+  /** Spec 0025: the key's default tier (null = standard); writing priority needs the permission. */
+  default_service_tier?: ServiceTier | null;
 }
 
 export interface APIKeyResponse {
@@ -77,6 +86,7 @@ export interface APIKeyResponse {
   expires_at?: string | null;
   created_at: string;
   project?: ProjectRef | null;
+  default_service_tier?: ServiceTier | null;
 }
 
 export interface APIKeyInfo {
@@ -88,6 +98,7 @@ export interface APIKeyInfo {
   created_at: string;
   /** Where this key's uploads go when the request names no project. */
   project?: ProjectRef | null;
+  default_service_tier?: ServiceTier | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +416,10 @@ export interface JobCreatedResponse {
   duplicate?: boolean;
   /** Duplicates only: whether the existing job's source files still exist after this request */
   source_available?: boolean | null;
+  /** The service_tier asked for (`auto` when none was sent). */
+  service_tier_requested?: RequestedServiceTier | null;
+  /** The tier applied: always standard while tiers are off on the server; a duplicate keeps its own. */
+  service_tier?: ServiceTier | null;
 }
 
 export interface ChildJobs {
@@ -454,6 +469,8 @@ export interface JobStatusResponse {
   engine?: { kind: "local" | "cloud" } | null;
   /** Only with routing: why it still waits (`in_queue` = backlog, `starting` = placed, not started). */
   queue_reason?: "in_queue" | "starting" | null;
+  /** Spec 0025: the applied tier; child jobs show the main job's; older jobs read standard. */
+  service_tier?: ServiceTier | null;
 }
 
 /** The text of a running transcription, from segment `since` on */
@@ -559,6 +576,8 @@ export interface ConvertRequest extends UploadLocation, DocumentImageOptions {
   sourceToken?: string;
   /** Delete the source files (original + page PDFs) once the job settles: completed, or failed/partial after its automatic retries */
   purge_source?: boolean;
+  /** Spec 0025; `auto` or absent sends nothing. */
+  service_tier?: RequestedServiceTier;
 }
 
 export interface UploadRequest extends UploadLocation, DocumentImageOptions {
@@ -579,6 +598,8 @@ export interface UploadRequest extends UploadLocation, DocumentImageOptions {
   /** Delete the source files (original + page PDFs) once the job settles: completed, or failed/partial after its automatic retries.
    *  Images (every /images/* route): every stored copy of the original image, once the job settles (completed, failed, partial or cancelled). */
   purge_source?: boolean;
+  /** Spec 0025; `auto` or absent sends nothing. flex on describe/ocr also sends wait=false. */
+  service_tier?: RequestedServiceTier;
 }
 
 /** What a job is, from the user's point of view (derived from its source). */
@@ -658,6 +679,8 @@ export interface JobListItem {
    * deleted. Absent otherwise. Another user's job still 404s on its detail page.
    */
   owner?: JobOwner | null;
+  /** Spec 0025: the applied tier (the main job's for a child; older jobs read standard). */
+  service_tier?: ServiceTier | null;
 }
 
 /** The owner of a job in GET /jobs?owner=all. */

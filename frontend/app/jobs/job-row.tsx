@@ -8,6 +8,8 @@ import { format, formatDistanceToNow } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn, formatBytes, parseApiDate } from "@/lib/utils";
+import { showsServiceTierBadge } from "@/lib/service-tier";
+import { ServiceTierBadge } from "@/components/job/service-tier-badge";
 import type { LocationFilter } from "@/components/projects/project-sidebar";
 import type { JobListItem } from "@/types/api";
 
@@ -60,6 +62,7 @@ export function JobRow({ job, activeTags, onTag, onEditTags, onDelete, onMove, s
               {job.filename && job.filename !== title && <span className="max-w-[12rem] truncate" title={job.filename}>{job.filename}</span>}
               {!!job.file_size_bytes && <span>{formatBytes(job.file_size_bytes)}</span>}
               {!!job.total_pages && <span>{job.pages_completed ?? 0}/{job.total_pages} pages</span>}
+              {showsServiceTierBadge(job.service_tier) && <ServiceTierBadge tier={job.service_tier} compact />}
               {validDate && <time dateTime={created.toISOString()} title={format(created, "PPpp")}>{formatDistanceToNow(created, { addSuffix: true })}</time>}
               {showOwner && <span className="inline-flex max-w-[16rem] items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5" title={job.owner ? `Dono: ${job.owner.email}` : "Dono removido"}><User className="h-3 w-3 shrink-0" aria-hidden="true" /><span className="sr-only">Dono: </span><span className="truncate">{foreign ? (job.owner?.email ?? "dono removido") : "Você"}</span></span>}
               {showRanOn && job.ran_on && <span className="inline-flex max-w-[18rem] items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5 font-mono" title={`Onde rodou (última tentativa): ${job.ran_on.engine}${job.ran_on.worker ? ` · ${job.ran_on.worker}` : ""}`}><Cpu className="h-3 w-3 shrink-0" aria-hidden="true" /><span className="sr-only">Onde rodou: </span><span className="truncate">{job.ran_on.adapter_type === "local" ? "Local" : job.ran_on.engine}{job.ran_on.worker ? ` · ${job.ran_on.worker}` : ""}</span></span>}

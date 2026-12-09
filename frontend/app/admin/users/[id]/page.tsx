@@ -189,9 +189,15 @@ function RemoteSpendCard({ user }: { user: AdminUserDetail }) {
           <dd className="tabular-nums">{formatUsd(spend.reserved_usd)}</dd>
           <dt className="text-muted-foreground">Total no período</dt>
           <dd className="tabular-nums font-medium">{formatUsd(spend.committed_usd)}</dd>
+          <dt className="text-muted-foreground">Total ponderado</dt>
+          <dd className="tabular-nums">{formatUsd(spend.committed_weighted_usd)}</dd>
           <dt className="text-muted-foreground">Teto do usuário</dt>
           <dd>{limitLabel(spend.override_usd)}</dd>
         </dl>
+        <p className="text-xs text-muted-foreground">
+          Total ponderado: cada execução multiplicada pelo peso do seu nível de serviço (priority pesa 2 por
+          padrão). Com os níveis de serviço ligados, é este valor que o dispatcher compara com o teto.
+        </p>
 
         {spend.features.length === 0 ? (
           <p className="text-muted-foreground">Nenhuma rota ativa usa engine remota.</p>

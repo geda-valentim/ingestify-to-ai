@@ -8,6 +8,7 @@ import { JobTagsCard } from "../job-tags-card";
 import { JobDatalakeDelivery } from "@/components/datalake/job-delivery";
 import type { JobStatusResponse } from "@/types/api";
 import { AnalysisStatus } from "./analysis-status";
+import { ServiceTierBadge } from "../service-tier-badge";
 
 export function FullAnalysisJobSidebar({
   status,
@@ -37,6 +38,7 @@ export function FullAnalysisJobSidebar({
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <AnalysisStatus status={status.status} />
+        <ServiceTierBadge tier={status.service_tier} />
         {status.project && (
           <Link
             href={`/jobs?project_id=${encodeURIComponent(status.project.id)}`}

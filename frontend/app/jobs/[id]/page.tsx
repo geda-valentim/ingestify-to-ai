@@ -68,6 +68,7 @@ import { ImageJobWorkspace } from "@/components/job/image-job-workspace";
 import { JobResultPanel } from "@/components/job/job-result-panel";
 import { engineKindLabel, queueReasonText, transcriptionProgress } from "@/components/job/job-progress";
 import { JobTagsCard } from "@/components/job/job-tags-card";
+import { ServiceTierBadge } from "@/components/job/service-tier-badge";
 import { LiveDocument, LiveViewToggle } from "@/components/job/live-document";
 
 // Dynamically import PDF viewer to avoid canvas module issues
@@ -540,6 +541,7 @@ export default function JobStatusPage({ params }: PageProps) {
                     {isTranscript ? "Transcription" : "Document"}
                   </Badge>
                 )}
+                <ServiceTierBadge tier={status?.service_tier} />
               </div>
             </div>
 
