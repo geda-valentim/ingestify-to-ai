@@ -96,7 +96,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # no longer fails with MODEL_METADATA_CHANGED).
 # 1.20.2: patch (local faces execution profile on the managed local engine: catalog faces-local,
 # seed, readiness, worker-faces as a host service).
-API_VERSION = "1.20.2"
+# 1.21.0: minor (service_tier auto|standard|priority|flex on images, faces, upload, convert and
+#   transcribe; new SERVICE_TIER_* error codes; api_keys.default_service_tier; flag-gated; spec 0025)
+API_VERSION = "1.21.0"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
