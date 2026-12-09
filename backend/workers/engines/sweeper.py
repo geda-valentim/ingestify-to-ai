@@ -228,7 +228,10 @@ def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: 
     for route in routing.load_routes(db):
         if not route.active:
             continue  # a draining route hands its backlog back to today's path
-        stalled_at = None  # (oldest wait, limit, tier) of the tier whose oldest item waited longest
+        # (oldest wait, limit, tier) of the fastest stalled tier: the alert is deduplicated
+        # per feature, and flex items (hours of wait accepted) are nearly always the oldest,
+        # so picking the oldest would hide a stalled standard or priority backlog
+        stalled_at = None
         for tier in tiers:
             limit = route.tier_wait_limit_seconds(tier) if tier else route.wait_limit_seconds
             _fail_expired(db, route, tier, limit, now, counts, changes)
@@ -238,7 +241,7 @@ def _backlog_waits(db: Session, now: datetime, counts: Dict[str, int], changes: 
             since = _waiting_since(db, stalled) if stalled else {}
             db.commit()
             oldest = max(((now - since[d.id]).total_seconds() for d in stalled), default=0.0)
-            if oldest >= alert_after and (stalled_at is None or oldest > stalled_at[0]):
+            if oldest >= alert_after and stalled_at is None:
                 stalled_at = (oldest, limit, tier)
         if stalled_at is not None:
             oldest, limit, tier = stalled_at

@@ -13,14 +13,19 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Optional
 
+import asyncio
+
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
+from api import routing_admin_routes
 from shared.engines import routing
-from shared.models import AdminAudit, FeatureRoute
+from shared.models import AdminAudit, FeatureRoute, User
+from tests._engines_world import ROOT
 from tests.test_remote_vision import world  # noqa: F401  (fixture)
 from tests.test_vision_overflow import api, save_route  # noqa: F401  (fixture)
-from workers.engines import dispatcher
+from workers.engines import dispatcher, remote
 
 THRESHOLD = routing.VISION_OVERFLOW_MIN_BACKLOG
 
@@ -195,3 +200,43 @@ def test_with_tiers_on_the_tier_rule_replaces_the_base_condition(world, api):  #
     assert holds(None, THRESHOLD) == "min_backlog"  # NULL reads as standard
     assert holds("flex", 500) is None  # the flex rule has no min_backlog: the base one does not apply
     assert holds("flex", 0, waited=60) == "min_wait"
+
+
+@pytest.mark.parametrize("backlog", [0, 1, THRESHOLD - 1, THRESHOLD, 500])
+@pytest.mark.parametrize("waited", [0, 3600])
+def test_a_route_without_tier_settings_is_todays_for_every_tier_with_the_flag_on(world, api, backlog,  # noqa: F811
+                                                                                   waited):
+    """CA2: no tiers / tier_rules -> every tier gets the base `when` (OVERFLOW_MIN_BACKLOG included)"""
+    steps, _ = save_route(world, "local", "modal_1")
+    now = datetime(2026, 12, 8, 12, 0, 0)
+    for step in steps:
+        for tier in ("priority", "standard", "flex", None):
+            cand = SimpleNamespace(enqueued_at=now - timedelta(seconds=waited), service_tier=tier)
+            assert (dispatcher._conditions_hold(step, cand, backlog, now, tiers_on=True)
+                    == _pre_spec_conditions_hold(step, cand, backlog, now))
+            assert dispatcher._tier_allowed(step, tier)
+
+
+def test_the_admin_api_saves_tiers_and_tier_rules(world, api, monkeypatch):  # noqa: F811
+    """PUT /admin/routing/{feature}: the JSON body round-trips through RouteUpdate -> RouteSpec"""
+    monkeypatch.setattr(routing_admin_routes, "fingerprint_of", remote.expected_fingerprint)
+    monkeypatch.setattr(routing_admin_routes, "_remote_worker_alive", lambda: True)
+    request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+
+    def put(body):
+        with world.Session() as db:
+            return asyncio.run(routing_admin_routes.put_route("vision", routing_admin_routes.RouteUpdate(**body),
+                                                              request, db.get(User, ROOT), db))
+
+    view = put({"steps": [{"engine_ids": ["local"]},
+                          {"engine_ids": ["modal_1"], "tiers": ["standard", "flex"],
+                           "tier_rules": {"flex": {"when": {"min_backlog": 1}, "remote_queue_ahead": 2}}}],
+                "tiers": {"priority": {"cap_weight": 2}, "flex": {"max_wait_seconds": 43200}}})
+    assert view["steps"][1]["tiers"] == ["standard", "flex"]
+    assert view["steps"][1]["tier_rules"] == {"flex": {"when": {"min_backlog": 1}, "remote_queue_ahead": 2}}
+    assert view["steps"][1]["when"] == {"min_backlog": THRESHOLD}
+    assert view["tiers"] == {"priority": {"cap_weight": "2"}, "flex": {"max_wait_seconds": 43200}}
+
+    with pytest.raises(HTTPException) as exc:
+        put({"steps": [{"engine_ids": ["local"], "tiers": ["standard"]}, {"engine_ids": ["modal_1"]}]})
+    assert exc.value.status_code == 422

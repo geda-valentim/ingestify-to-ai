@@ -201,6 +201,23 @@ def test_the_backlog_is_counted_once_at_tick_start(world, tiers_on):
     assert placed_on(world, first) == fake and placed_on(world, second) is None
 
 
+# --- CA2: a route from before service tiers, with the flag on ----------------------------------
+
+
+@pytest.mark.parametrize("tier", ["priority", "standard", "flex"])
+def test_a_route_without_tier_settings_applies_the_base_condition_to_every_tier(world, tiers_on, tier):
+    """No tiers / tier_rules: every tier uses the step's base `when`, as today (here min_backlog=2)"""
+    fake = world.add_remote("fake_1")
+    world.set_route([LOCAL], {"engine_ids": [fake], "when": {"min_backlog": 2}})
+    fill_local(world)
+    alone = add(world, tier, user=ROOT, remote_allowed=True, media=10)
+    world.tick()
+    assert placed_on(world, alone) is None  # 1 waiting < 2
+    other = add(world, tier, user=ROOT, remote_allowed=True, media=10)
+    world.tick(world.now + timedelta(seconds=5))
+    assert placed_on(world, alone) == fake and placed_on(world, other) is None
+
+
 # --- CA10b: reservations ------------------------------------------------------------------------
 
 
@@ -458,12 +475,22 @@ def test_with_the_flag_off_every_item_has_the_routes_limit(world, tiers_off, no_
 
 def test_the_backlog_alert_names_the_tier_and_its_limit(world, tiers_on, no_alerts):
     world.set_route([LOCAL])
-    add(world, "standard", wait=40 * 60)
     add(world, "flex", wait=50 * 60)
     assert _sweep(world)["backlog_alerts"] == 1
     [alert] = no_alerts
-    assert alert["details"] == {"feature": "transcription", "oldest_wait_seconds": 50 * 60, "waiting": 2,
+    assert alert["details"] == {"feature": "transcription", "oldest_wait_seconds": 50 * 60, "waiting": 1,
                                 "alert_after_seconds": 1800, "max_wait_seconds": 43200, "service_tier": "flex"}
+
+
+def test_older_flex_items_never_hide_a_stalled_faster_tier_from_the_alert(world, tiers_on, no_alerts):
+    """One alert per feature per hour: the fastest stalled tier is the one it reports"""
+    world.set_route([LOCAL])
+    add(world, "standard", wait=40 * 60)
+    add(world, "flex", wait=5 * 3600)
+    assert _sweep(world)["backlog_alerts"] == 1
+    [alert] = no_alerts
+    assert alert["details"] == {"feature": "transcription", "oldest_wait_seconds": 40 * 60, "waiting": 2,
+                                "alert_after_seconds": 1800, "max_wait_seconds": 21600}
 
 
 def test_the_standard_alert_keeps_its_payload(world, tiers_on, no_alerts):
