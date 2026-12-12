@@ -1585,6 +1585,12 @@ Se a inferência passar de `VISION_REQUEST_TIMEOUT_SECONDS`, a resposta é
 `/jobs/{job_id}/result`. Com `wait=false` a resposta é 202 com `job_id` na
 hora (sempre JSON), e o resultado sai pelo mesmo polling.
 
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `idempotency-key` | header | não | string / null |  | Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda. |
+
 Corpo obrigatório: sim.
 
 Content-Type: `application/json`. Esquema: [ImageDescribeRequest](#model-imagedescriberequest).
@@ -1650,7 +1656,7 @@ Parâmetros:
 
 | Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- | --- |
-| `idempotency-key` | header | não | string / null |  | Obrigatória somente em mode=full; repetir mesma solicitação devolve o mesmo job. |
+| `idempotency-key` | header | não | string / null |  | Obrigatória em mode=full (1..128 caracteres); repetir a mesma solicitação devolve o mesmo job. Em mode=single: Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda. |
 
 Corpo obrigatório: sim.
 
@@ -1691,7 +1697,7 @@ Parâmetros:
 
 | Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- | --- |
-| `idempotency-key` | header | não | string / null |  | Obrigatória somente em mode=full (1..128 caracteres). |
+| `idempotency-key` | header | não | string / null |  | Obrigatória em mode=full (1..128 caracteres); repetir a mesma solicitação devolve o mesmo job. Em mode=single: Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda. |
 
 Corpo obrigatório: sim.
 
@@ -1740,6 +1746,12 @@ Igual a `POST /images/describe`, com a imagem em `multipart/form-data`.
 Existe como caminho irmão porque o FastAPI não hospeda um corpo JSON e
 parâmetros `File`/`Form` na mesma operação — e sniffar o content-type
 produziria uma única operação ilegível no OpenAPI.
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `idempotency-key` | header | não | string / null |  | Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda. |
 
 Corpo obrigatório: sim.
 
@@ -1791,6 +1803,12 @@ detectado." quando vazio), seguido dos metadados.
 Com `wait=false`: 202 com `job_id` na hora (sempre JSON); o resultado sai em
 `GET /jobs/{job_id}/result`, como depois de um 504.
 
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `idempotency-key` | header | não | string / null |  | Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda. |
+
 Corpo obrigatório: sim.
 
 Content-Type: `application/json`. Esquema: [ImageOcrRequest](#model-imageocrrequest).
@@ -1826,6 +1844,12 @@ OCR de imagem (multipart)
 Autorização: **JWT ou API key**. Operation ID: `ocr_image_upload_images_ocr_upload_post`.
 
 Igual a `POST /images/ocr`, com a imagem em `multipart/form-data`.
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `idempotency-key` | header | não | string / null |  | Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda. |
 
 Corpo obrigatório: sim.
 

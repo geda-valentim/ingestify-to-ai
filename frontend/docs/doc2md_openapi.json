@@ -1919,15 +1919,44 @@
         "summary": "Descrever imagem (JSON base64)",
         "description": "Descreve uma imagem enviada em base64 e devolve a mesma imagem de volta.\n\n## Corpo\n- `image_base64`: bytes da imagem em base64 (o prefixo `data:image/...;base64,`\n  é aceito e removido)\n- `filename`: nome opcional, usado no job e no storage\n- `task`: `<MORE_DETAILED_CAPTION>` (padrão), `<DETAILED_CAPTION>` ou `<CAPTION>`\n- `project` / `project_id` (obrigatório, salvo API key vinculada a um projeto),\n  `folder` / `folder_id` (opcional): onde o job fica\n- `output_format`: `json` (padrão) ou `markdown`\n\n## Retorno\nA descrição, os metadados da imagem e o eco de `image_base64` — os bytes\nexatos que você enviou, re-codificados, nunca uma re-compressão.\n\nCom `output_format=markdown`: `text/markdown; charset=utf-8` com\n`# Descrição da imagem`, a descrição e uma lista de metadados (arquivo,\ndimensões, modelo, tarefa, job). O formato fica gravado no job e é o padrão\nde `GET /jobs/{job_id}/result`.\n\n## Timeout e `wait`\nSe a inferência passar de `VISION_REQUEST_TIMEOUT_SECONDS`, a resposta é\n504 com `job_id`/`poll_url`: a task continua e o resultado sai em\n`/jobs/{job_id}/result`. Com `wait=false` a resposta é 202 com `job_id` na\nhora (sempre JSON), e o resultado sai pelo mesmo polling.",
         "operationId": "describe_image_images_describe_post",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda."
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ImageDescribeRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -1947,14 +1976,14 @@
             }
           },
           "202": {
-            "description": "Accepted",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobCreatedResponse"
                 }
               }
-            }
+            },
+            "description": "Accepted"
           },
           "422": {
             "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
@@ -1970,14 +1999,6 @@
             "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "apiKeyAuth": []
-          }
-        ],
         "x-access": "user"
       }
     },
@@ -2012,10 +2033,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Obrigatória somente em mode=full; repetir mesma solicitação devolve o mesmo job.",
+              "description": "Obrigatória em mode=full (1..128 caracteres); repetir a mesma solicitação devolve o mesmo job. Em mode=single: Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda.",
               "title": "Idempotency-Key"
             },
-            "description": "Obrigatória somente em mode=full; repetir mesma solicitação devolve o mesmo job."
+            "description": "Obrigatória em mode=full (1..128 caracteres); repetir a mesma solicitação devolve o mesmo job. Em mode=single: Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda."
           }
         ],
         "requestBody": {
@@ -2142,10 +2163,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Obrigatória somente em mode=full (1..128 caracteres).",
+              "description": "Obrigatória em mode=full (1..128 caracteres); repetir a mesma solicitação devolve o mesmo job. Em mode=single: Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda.",
               "title": "Idempotency-Key"
             },
-            "description": "Obrigatória somente em mode=full (1..128 caracteres)."
+            "description": "Obrigatória em mode=full (1..128 caracteres); repetir a mesma solicitação devolve o mesmo job. Em mode=single: Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda."
           }
         ],
         "requestBody": {
@@ -2241,15 +2262,44 @@
         "summary": "Descrever imagem (multipart)",
         "description": "Igual a `POST /images/describe`, com a imagem em `multipart/form-data`.\n\nExiste como caminho irmão porque o FastAPI não hospeda um corpo JSON e\nparâmetros `File`/`Form` na mesma operação — e sniffar o content-type\nproduziria uma única operação ilegível no OpenAPI.",
         "operationId": "describe_image_upload_images_describe_upload_post",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda."
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "multipart/form-data": {
               "schema": {
                 "$ref": "#/components/schemas/Body_describe_image_upload_images_describe_upload_post"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -2269,14 +2319,14 @@
             }
           },
           "202": {
-            "description": "Accepted",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobCreatedResponse"
                 }
               }
-            }
+            },
+            "description": "Accepted"
           },
           "422": {
             "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
@@ -2292,14 +2342,6 @@
             "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "apiKeyAuth": []
-          }
-        ],
         "x-access": "user"
       }
     },
@@ -2311,15 +2353,44 @@
         "summary": "OCR de imagem (JSON base64)",
         "description": "Extrai o texto de uma imagem com `<OCR_WITH_REGION>` do Florence-2.\n\nDevolve o texto completo e, por linha, o quadrilátero detectado\n(`quad_box`, 8 valores) e o retângulo derivado (`bbox`, 4 valores), em\npixels absolutos da imagem original.\n\nUma imagem sem texto detectável é 200 com `text: \"\"` e `lines: []` — nunca\num 4xx.\n\nCom `output_format=markdown`: `text/markdown; charset=utf-8` com\n`# Texto da imagem` e uma linha por linha detectada (\"Nenhum texto\ndetectado.\" quando vazio), seguido dos metadados.\n\nCom `wait=false`: 202 com `job_id` na hora (sempre JSON); o resultado sai em\n`GET /jobs/{job_id}/result`, como depois de um 504.",
         "operationId": "ocr_image_images_ocr_post",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda."
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ImageOcrRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -2339,14 +2410,14 @@
             }
           },
           "202": {
-            "description": "Accepted",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobCreatedResponse"
                 }
               }
-            }
+            },
+            "description": "Accepted"
           },
           "422": {
             "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
@@ -2362,14 +2433,6 @@
             "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "apiKeyAuth": []
-          }
-        ],
         "x-access": "user"
       }
     },
@@ -2381,15 +2444,44 @@
         "summary": "OCR de imagem (multipart)",
         "description": "Igual a `POST /images/ocr`, com a imagem em `multipart/form-data`.",
         "operationId": "ocr_image_upload_images_ocr_upload_post",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). Sem o header (ou vazio), nada muda."
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "multipart/form-data": {
               "schema": {
                 "$ref": "#/components/schemas/Body_ocr_image_upload_images_ocr_upload_post"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -2409,14 +2501,14 @@
             }
           },
           "202": {
-            "description": "Accepted",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobCreatedResponse"
                 }
               }
-            }
+            },
+            "description": "Accepted"
           },
           "422": {
             "description": "Validation Error. Também `{\"detail\": {\"error_code\", \"message\", \"job_id\"}}` com `error_code` `SERVICE_TIER_INVALID` (valor fora de auto|standard|priority|flex) ou `SERVICE_TIER_REQUIRES_ASYNC` (`flex` com `wait=true`; numa Idempotency-Key repetida, o job dela é `flex` e `job_id` traz o job a consultar).",
@@ -2432,14 +2524,6 @@
             "description": "`{\"detail\": {\"error_code\": \"SERVICE_TIER_NOT_ALLOWED\", \"message\", \"job_id\"}}`: `service_tier=priority` (ou o padrão `priority` da API key) sem a permissão `engines.service_tier.priority`."
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "apiKeyAuth": []
-          }
-        ],
         "x-access": "user"
       }
     },

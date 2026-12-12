@@ -287,7 +287,7 @@ class Response:
         return self.json()["detail"]
 
 
-def _request(app, method, path, user=None, body=b"", content_type=None, host=DEFAULT_HOST):
+def _request(app, method, path, user=None, body=b"", content_type=None, host=DEFAULT_HOST, headers=None):
     """
     Call `app` directly. `user`, when given, satisfies the auth dependency.
 
@@ -298,7 +298,9 @@ def _request(app, method, path, user=None, body=b"", content_type=None, host=DEF
     if user is not None:
         app.dependency_overrides[get_current_active_user] = lambda: user
 
+    extra_headers = headers or {}
     headers = [(b"host", host.encode())]
+    headers += [(name.lower().encode(), value.encode()) for name, value in extra_headers.items()]
     if content_type is not None:
         headers.append((b"content-type", content_type.encode()))
     headers.append((b"content-length", str(len(body)).encode()))
@@ -341,7 +343,7 @@ def _request(app, method, path, user=None, body=b"", content_type=None, host=DEF
 DEFAULT_PROJECT = "Imagens"
 
 
-def _post_json(app, path, payload, user=None):
+def _post_json(app, path, payload, user=None, headers=None):
     if not {"project", "project_id"} & set(payload):
         payload = {**payload, "project": DEFAULT_PROJECT}
     return _request(
@@ -351,6 +353,7 @@ def _post_json(app, path, payload, user=None):
         user=user,
         body=json.dumps(payload).encode(),
         content_type="application/json",
+        headers=headers,
     )
 
 
@@ -378,7 +381,7 @@ def _multipart(fields, file_field=None):
     return b"".join(parts)
 
 
-def _post_multipart(app, path, fields=None, file_field=None, user=None):
+def _post_multipart(app, path, fields=None, file_field=None, user=None, headers=None):
     fields = dict(fields or {})
     if not {"project", "project_id"} & set(fields):
         fields["project"] = DEFAULT_PROJECT
@@ -389,6 +392,7 @@ def _post_multipart(app, path, fields=None, file_field=None, user=None):
         user=user,
         body=_multipart(fields, file_field),
         content_type=f"multipart/form-data; boundary={MULTIPART_BOUNDARY}",
+        headers=headers,
     )
 
 
@@ -1659,3 +1663,251 @@ def test_wait_gives_the_db_connection_back_before_waiting(app, db, users, dispat
 
     assert response.status_code == 200, response.body
     assert seen == {"in_transaction": False}
+
+
+# ---------------------------------------------------------------------------
+# Idempotency-Key on the single operations (describe / ocr / analyze mode=single)
+# ---------------------------------------------------------------------------
+
+class TestSingleOperationIdempotency:
+    """
+    A client retry (408/429/5xx) with the same Idempotency-Key must not create a new
+    job and redo the GPU work: it answers from the job the key already points at.
+    Same table and rules as mode=full (api/image_full_routes.py).
+    """
+
+    KEY = {"Idempotency-Key": "radar-retry-1"}
+
+    @staticmethod
+    def _jobs(db):
+        db.expire_all()
+        return db.query(Job).order_by(Job.created_at).all()
+
+    @staticmethod
+    def _submissions(db):
+        from shared.models import ImageAnalysisSubmission
+        db.expire_all()
+        return db.query(ImageAnalysisSubmission).all()
+
+    def test_without_the_header_every_request_is_a_new_job(self, app, db, users, dispatch):
+        body = {"image_base64": PNG_B64, "filename": "f.png", "wait": False}
+        first = _post_json(app, "/images/describe", body, user=users)
+        second = _post_json(app, "/images/describe", body, user=users)
+
+        assert first.status_code == second.status_code == 202
+        assert first.json()["job_id"] != second.json()["job_id"]
+        assert len(dispatch.calls) == 2
+        assert self._submissions(db) == []
+
+    def test_a_blank_header_is_ignored(self, app, db, users, dispatch):
+        body = {"image_base64": PNG_B64, "filename": "f.png", "wait": False}
+        first = _post_json(app, "/images/describe", body, user=users, headers={"Idempotency-Key": "  "})
+        second = _post_json(app, "/images/describe", body, user=users, headers={"Idempotency-Key": "  "})
+
+        assert first.json()["job_id"] != second.json()["job_id"]
+        assert self._submissions(db) == []
+
+    def test_a_new_key_creates_one_job_and_its_row(self, app, db, users, dispatch):
+        response = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": False},
+                              user=users, headers=self.KEY)
+
+        assert response.status_code == 202, response.body
+        [row] = self._submissions(db)
+        assert row.job_id == response.json()["job_id"] and row.attempt == 1
+        assert len(dispatch.calls) == 1
+
+    @pytest.mark.parametrize("path", ["/images/describe", "/images/ocr", "/images/analyze"])
+    def test_a_replay_with_wait_false_returns_the_same_job(self, app, db, users, install_dispatch, path):
+        fake = install_dispatch(result=DESCRIBE_PAYLOAD)
+        body = {"image_base64": PNG_B64, "filename": "f.png", "wait": False}
+        first = _post_json(app, path, body, user=users, headers=self.KEY)
+        second = _post_json(app, path, body, user=users, headers=self.KEY)
+
+        assert first.status_code == second.status_code == 202, (first.body, second.body)
+        replayed, created = second.json(), first.json()
+        # The replay created nothing: the project it names already existed
+        assert created["project"].pop("created") is True and replayed["project"].pop("created") is False
+        assert replayed == created
+        assert len(fake.calls) == 1, "a replay must not dispatch the work again"
+        assert len(self._jobs(db)) == 1
+
+    def test_a_replay_with_wait_true_waits_on_the_existing_job(self, app, db, users, dispatch, no_redis):
+        first = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": False},
+                           user=users, headers=self.KEY)
+        job_id = first.json()["job_id"]
+        # The worker finished the job (it writes the result, then the status)
+        no_redis.set_job_result(job_id, DESCRIBE_PAYLOAD)
+        no_redis.set_job_status(job_id=job_id, job_type="main", status="completed", progress=100)
+
+        second = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": True},
+                            user=users, headers=self.KEY)
+
+        assert second.status_code == 200, second.body
+        body = second.json()
+        assert body["job_id"] == job_id
+        assert body["description"] == DESCRIBE_PAYLOAD["description"]
+        assert base64.b64decode(body["image_base64"]) == PNG_BYTES
+        assert body["project"]["name"] == DEFAULT_PROJECT and body["project"]["created"] is False
+        assert len(dispatch.calls) == 1
+
+    def test_a_replay_of_a_running_job_times_out_with_its_job_id(self, app, db, users, dispatch,
+                                                                monkeypatch):
+        first = _post_json(app, "/images/ocr", {"image_base64": PNG_B64, "wait": False},
+                           user=users, headers=self.KEY)
+        job_id = first.json()["job_id"]
+        monkeypatch.setattr(image_routes.settings, "vision_request_timeout_seconds", 0)
+
+        second = _post_json(app, "/images/ocr", {"image_base64": PNG_B64, "wait": True},
+                            user=users, headers=self.KEY)
+
+        assert second.status_code == 504, second.body
+        assert second.detail["error_code"] == "VISION_TIMEOUT"
+        assert second.detail["job_id"] == job_id
+        assert len(dispatch.calls) == 1
+
+    def test_a_completed_job_replays_from_its_stored_result(self, app, db, users, dispatch, minio,
+                                                           no_redis):
+        """Redis is a TTL cache: once the result expired, the job's stored copy answers."""
+        from shared.models import JobStatus
+        first = _post_json(app, "/images/ocr", {"image_base64": PNG_B64, "wait": False},
+                           user=users, headers=self.KEY)
+        job_id = first.json()["job_id"]
+        stored = {f"images/{job_id}/result.json": json.dumps(OCR_PAYLOAD).encode()}
+        minio.bucket_results = "ingestify-results"
+        minio.download_file = lambda bucket, name: stored[name]
+        job = db.get(Job, job_id)
+        job.status, job.minio_result_path = JobStatus.COMPLETED, f"images/{job_id}/result.json"
+        db.commit()
+        no_redis.client.flushall()
+
+        second = _post_json(app, "/images/ocr", {"image_base64": PNG_B64, "wait": True},
+                            user=users, headers=self.KEY)
+
+        assert second.status_code == 200, second.body
+        assert second.json()["job_id"] == job_id
+        assert second.json()["text"] == OCR_PAYLOAD["text"]
+        assert len(dispatch.calls) == 1
+
+    def test_another_request_under_the_same_key_is_409(self, app, db, users, dispatch):
+        _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": False},
+                   user=users, headers=self.KEY)
+
+        other_task = _post_json(app, "/images/describe",
+                                {"image_base64": PNG_B64, "wait": False, "task": "<CAPTION>"},
+                                user=users, headers=self.KEY)
+        other_operation = _post_json(app, "/images/ocr", {"image_base64": PNG_B64, "wait": False},
+                                     user=users, headers=self.KEY)
+
+        assert other_task.status_code == other_operation.status_code == 409
+        assert other_operation.detail["error_code"] == "IMAGE_IDEMPOTENCY_KEY_REUSED"
+        assert len(dispatch.calls) == 1
+
+    def test_a_key_used_for_full_is_409_on_a_single_operation(self, app, db, users, dispatch):
+        import hashlib
+        from shared.models import ImageAnalysisSubmission
+        db.add(Job(id="full-job", user_id=users.id, filename="f.png", source_type="image"))
+        db.add(ImageAnalysisSubmission(user_id=users.id, key_hash=hashlib.sha256(b"radar-retry-1").hexdigest(),
+                                       request_hash="0" * 64, job_id="full-job", attempt=1))
+        db.commit()
+
+        response = _post_json(app, "/images/ocr", {"image_base64": PNG_B64, "wait": False},
+                              user=users, headers=self.KEY)
+
+        assert response.status_code == 409
+        assert dispatch.calls == []
+
+    def test_purge_source_output_format_and_wait_are_not_part_of_the_key(self, app, db, users, dispatch):
+        first = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": False},
+                           user=users, headers=self.KEY)
+        second = _post_json(app, "/images/describe",
+                            {"image_base64": PNG_B64, "wait": False, "purge_source": True,
+                             "output_format": "markdown"}, user=users, headers=self.KEY)
+
+        assert second.status_code == 202
+        assert second.json()["job_id"] == first.json()["job_id"]
+
+    def test_json_and_multipart_of_the_same_request_share_the_key(self, app, db, users, dispatch):
+        first = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "filename": "foto.png",
+                                                     "wait": False}, user=users, headers=self.KEY)
+        second = _post_multipart(app, "/images/describe/upload", fields={"wait": "false"},
+                                 file_field=_png_upload("foto.png"), user=users, headers=self.KEY)
+
+        assert second.status_code == 202, second.body
+        assert second.json()["job_id"] == first.json()["job_id"]
+        assert len(dispatch.calls) == 1
+
+    def test_a_failed_attempt_lets_the_same_key_start_a_new_one(self, app, db, users, dispatch):
+        from shared.models import JobStatus
+        first = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": False},
+                           user=users, headers=self.KEY)
+        job = db.get(Job, first.json()["job_id"])
+        job.status = JobStatus.FAILED
+        db.commit()
+
+        second = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": False},
+                            user=users, headers=self.KEY)
+
+        assert second.status_code == 202
+        assert second.json()["job_id"] != first.json()["job_id"]
+        [row] = self._submissions(db)
+        assert row.job_id == second.json()["job_id"] and row.attempt == 2
+        assert len(dispatch.calls) == 2
+
+    def test_a_deleted_job_is_410(self, app, db, users, dispatch):
+        first = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": False},
+                           user=users, headers=self.KEY)
+        db.delete(db.get(Job, first.json()["job_id"]))
+        db.commit()
+
+        second = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": False},
+                            user=users, headers=self.KEY)
+
+        assert second.status_code == 410
+        assert second.detail["error_code"] == "IMAGE_JOB_DELETED"
+
+    def test_a_flex_job_is_not_waited_on(self, app, db, users, dispatch):
+        first = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": False},
+                           user=users, headers=self.KEY)
+        job = db.get(Job, first.json()["job_id"])
+        job.service_tier = "flex"
+        db.commit()
+
+        second = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": True},
+                            user=users, headers=self.KEY)
+
+        assert second.status_code == 422
+        assert second.detail["error_code"] == "SERVICE_TIER_REQUIRES_ASYNC"
+        assert second.detail["job_id"] == job.id
+
+    WINNER = "00000000-0000-4000-8000-000000000001"
+
+    def test_the_loser_of_a_race_replays_the_winner(self, app, db, users, dispatch, monkeypatch):
+        """
+        Two identical requests at once: both looked the key up before either wrote it.
+        The second insert hits the unique key; that request keeps nothing of its own
+        and answers with the winner's job.
+        """
+        from shared.models import ImageAnalysisSubmission
+        real = image_routes._lookup_submission
+        calls = []
+
+        def lookup(db_, user_id, key_hash, request_hash):
+            calls.append(key_hash)
+            if len(calls) == 1:
+                # The winner commits its job and key right after this lookup
+                db_.add(Job(id=self.WINNER, user_id=user_id, filename="f.png", source_type="image"))
+                db_.add(ImageAnalysisSubmission(user_id=user_id, key_hash=key_hash, request_hash=request_hash,
+                                                job_id=self.WINNER, attempt=1))
+                db_.commit()
+                return None
+            return real(db_, user_id, key_hash, request_hash)
+
+        monkeypatch.setattr(image_routes, "_lookup_submission", lookup)
+        response = _post_json(app, "/images/describe", {"image_base64": PNG_B64, "wait": False},
+                              user=users, headers=self.KEY)
+
+        assert response.status_code == 202, response.body
+        assert response.json()["job_id"] == self.WINNER
+        assert dispatch.calls == [], "the loser must not dispatch"
+        assert [job.id for job in self._jobs(db)] == [self.WINNER]
+        assert len(calls) == 2

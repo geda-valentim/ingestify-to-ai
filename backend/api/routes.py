@@ -1906,14 +1906,19 @@ async def delete_job(
         from shared.models import ImageAnalysisRun, ImageAnalysisSubmission
         db.query(Job).filter_by(id=job_id).populate_existing().with_for_update().first()
         full_run = db.query(ImageAnalysisRun).filter_by(job_id=job_id).with_for_update().first()
+        # Idempotency-Key rows point at full jobs and, since the single operations
+        # honour the key too, at describe/ocr/analyze jobs: both are tombstoned, so
+        # the key answers 410 and is released once the purge has run
+        submissions = db.query(ImageAnalysisSubmission).filter_by(job_id=job_id).all()
         if full_run:
             full_run.fence += 1
             full_run.cancel_requested = True
             full_run.status = 'cancelled'
             full_run.holder = None
-            for submission in db.query(ImageAnalysisSubmission).filter_by(job_id=job_id):
-                submission.deleted_at = datetime.utcnow()
-                submission.purge_after = datetime.utcnow() + timedelta(seconds=960)
+        for submission in submissions:
+            submission.deleted_at = datetime.utcnow()
+            submission.purge_after = datetime.utcnow() + timedelta(seconds=960)
+        if full_run or submissions:
             db.commit()
 
     # 1. Delete from Elasticsearch (if available)

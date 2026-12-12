@@ -51,16 +51,20 @@ nenhum caso especial.
 
 import asyncio
 import base64
+import hashlib
 import logging
 import json
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from shared.iam.remote import can_use_remote
 from api.iam_deps import authorized, require
@@ -68,7 +72,8 @@ from shared.config import get_settings
 from shared.error_catalog import render
 from shared.database import SessionLocal, get_db
 from shared.engines import dispatch as engine_dispatch
-from shared.models import Job, JobStatus as DBJobStatus, User
+from shared.models import Job, JobStatus as DBJobStatus, User, ImageAnalysisSubmission as Submission
+from shared.image_full import fingerprint
 from shared.redis_client import VISION_HEARTBEAT_TTL_SECONDS, get_redis_client
 from shared.schemas import (
     IMAGE_ANALYZE_PURGE_SOURCE_DESCRIPTION,
@@ -510,6 +515,7 @@ def _create_vision_job(
     purge_source: bool = False,
     output_format: str = "json",
     service_tier: Optional[str] = None,
+    submission: Optional["_Idempotency"] = None,
 ) -> Job:
     """
     Cria o job antes do despacho, exatamente como `/transcribe`.
@@ -518,6 +524,11 @@ def _create_vision_job(
     autorizar o job depois sem nenhuma alteração: a posse está no MySQL (fonte
     da verdade) e no Redis (cache). `Job.source_type` é texto livre
     (`String(50)`), então "image" não precisa de migração.
+
+    `submission` (a request with an Idempotency-Key): the key's row is written in
+    this same commit, before anything is dispatched, so two identical requests
+    racing make one job. The loser gets `_IdempotencyRaceLost` (nothing of its
+    own was kept) and replays the winner's job.
     """
     created_at = datetime.utcnow()
 
@@ -552,8 +563,14 @@ def _create_vision_job(
         from shared.job_source import save_output_format_option
         save_output_format_option(db, db_job, output_format)
         set_job_tags(db_job, tags or [])
+        if submission is not None:
+            _claim_submission(db, current_user.id, job_id, submission)
         db.commit()
     except Exception as e:
+        if submission is not None and _lost_race(e):
+            db.rollback()
+            db.expire_all()
+            raise _IdempotencyRaceLost() from e
         logger.error(f"Error creating image job in MySQL: {e}", exc_info=True)
         db.rollback()
         raise _error(503, "JOB_PERSISTENCE_UNAVAILABLE") from e
@@ -722,6 +739,8 @@ async def _run_vision(
     purge_source: bool = False,
     output_format: str = "json",
     tier: Optional["service_tiers.Resolution"] = None,
+    idempotency_key: Optional[str] = None,
+    location_fields: Optional[LocationFields] = None,
 ) -> Dict[str, Any]:
     """
     Valida, cria o job, despacha e espera — para os quatro pontos de entrada.
@@ -729,10 +748,27 @@ async def _run_vision(
     As rotas JSON e multipart delegam para cá justamente para não poderem
     divergir: uma correção de validação vale para as duas por construção.
     Devolve os campos comuns da resposta; cada rota acrescenta os seus.
+
+    `idempotency_key` (the optional Idempotency-Key header): a repeated request
+    with the same key answers from the job the key already points at instead of
+    creating another one (see `_replay`). Without it nothing below changes.
     """
     mime = _validate_image_bytes(image_bytes)
     safe_name = _safe_filename(filename, mime)
     checksum = calculate_file_checksum(image_bytes)
+    configuration = options if kind == 'analyze' else {'task': task or (DEFAULT_VISION_CAPTION_TASK if kind == 'describe' else '<OCR_WITH_REGION>')}
+
+    submission = None
+    if idempotency_key is not None and idempotency_key.strip():
+        submission = _Idempotency(
+            key_hash=hashlib.sha256(idempotency_key.encode()).hexdigest(),
+            request_hash=_single_request_hash(kind, image_bytes, safe_name, configuration, location_fields, tags))
+        # Before the location's get-or-add (it commits): a replay writes nothing
+        submission.previous = await run_in_threadpool(
+            _lookup_submission, db, current_user.id, submission.key_hash, submission.request_hash)
+        if submission.previous is not None and not submission.previous.failed:
+            return await _replay(kind, submission.previous.job_id, image_bytes, mime, checksum, safe_name,
+                                 db, wait, tier, plan)
 
     # Get-or-add only once the image is known to be valid
     location = (
@@ -740,21 +776,31 @@ async def _run_vision(
     )
 
     job_id = str(uuid4())
-    db_job = _create_vision_job(
-        job_id=job_id,
-        filename=safe_name,
-        mime=mime,
-        image_bytes=image_bytes,
-        checksum=checksum,
-        current_user=current_user,
-        db=db,
-        tags=tags,
-        location=location,
-        configuration=options if kind == 'analyze' else {'task': task or (DEFAULT_VISION_CAPTION_TASK if kind == 'describe' else '<OCR_WITH_REGION>')},
-        purge_source=purge_source,
-        output_format=output_format,
-        service_tier=tier.applied if tier is not None else None,
-    )
+    try:
+        db_job = _create_vision_job(
+            job_id=job_id,
+            filename=safe_name,
+            mime=mime,
+            image_bytes=image_bytes,
+            checksum=checksum,
+            current_user=current_user,
+            db=db,
+            tags=tags,
+            location=location,
+            configuration=configuration,
+            purge_source=purge_source,
+            output_format=output_format,
+            service_tier=tier.applied if tier is not None else None,
+            submission=submission,
+        )
+    except _IdempotencyRaceLost:
+        # A concurrent request with the same key created (or restarted) the job
+        # first: answer from its job, never dispatch a second one
+        previous = await run_in_threadpool(
+            _lookup_submission, db, current_user.id, submission.key_hash, submission.request_hash)
+        if previous is None or previous.failed:
+            raise _error(503, 'IMAGE_SUBMISSION_CONFLICT')
+        return await _replay(kind, previous.job_id, image_bytes, mime, checksum, safe_name, db, wait, tier, plan)
 
     logger.info(
         f"VISION {kind.upper()} JOB created: {job_id} | user: {current_user.username} "
@@ -882,7 +928,13 @@ async def _answer(kind, job_id, image_bytes, mime, checksum, safe_name, db, db_j
     db.commit()
 
     result = await wait_for()
+    return _settled(kind, job_id, result, image_bytes, mime, checksum, safe_name, project_info, folder_info,
+                    _tier_fields(tier))
 
+
+def _settled(kind, job_id, result, image_bytes, mime, checksum, safe_name, project_info, folder_info,
+             tier_fields) -> Dict[str, Any]:
+    """The waited outcome as the response's common fields, or the 504 / the task's error"""
     if result is None:
         # A task NÃO é revogada: `vision_task_timeout_seconds` é o dobro deste
         # prazo justamente para que ela termine e o resultado seja buscável.
@@ -914,10 +966,198 @@ async def _answer(kind, job_id, image_bytes, mime, checksum, safe_name, db, db_j
         "duration_ms": int(payload.get("duration_ms", 0)),
         "project": project_info,
         "folder": folder_info,
-        **_tier_fields(tier),
+        **tier_fields,
         "_payload": payload,
         "_filename": safe_name,
     }
+
+
+# ============================================
+# Idempotency-Key nas operações simples (describe / ocr / analyze mode=single)
+# ============================================
+#
+# Same table, same key namespace and same rules as mode=full
+# (api/image_full_routes.py): one row per (user, sha256(key)); another request
+# under the same key is 409 IMAGE_IDEMPOTENCY_KEY_REUSED (the operation is part of
+# the request hash, so a key used for full and then for ocr is 409 too); a deleted
+# job is 410 IMAGE_JOB_DELETED; a FAILED job lets the same key start attempt+1.
+
+IMAGE_SINGLE_IDEMPOTENCY_DESCRIPTION = (
+    "Opcional (1..128 caracteres). Repetir a mesma solicitação com a mesma chave não cria "
+    "outro job: com wait=false devolve o mesmo 202 com o job_id existente; com wait=true "
+    "espera pelo job existente (mesmo prazo, mesmo 504 com job_id) ou responde do resultado "
+    "já gravado. A chave cobre a imagem, o nome do arquivo, a operação, as opções da tarefa, "
+    "projeto/pasta e tags; a mesma chave com outra solicitação (inclusive outra operação ou "
+    "mode=full) é 409 IMAGE_IDEMPOTENCY_KEY_REUSED, e a de um job excluído é 410 "
+    "IMAGE_JOB_DELETED. purge_source, output_format, service_tier e wait não fazem parte da "
+    "chave: a repetição devolve o job como foi criado, renderizado no output_format pedido. "
+    "Se a tentativa anterior falhou, a mesma chave cria uma nova tentativa (novo job). "
+    "Sem o header (ou vazio), nada muda."
+)
+
+
+IMAGE_ANALYZE_IDEMPOTENCY_DESCRIPTION = (
+    "Obrigatória em mode=full (1..128 caracteres); repetir a mesma solicitação devolve o mesmo "
+    "job. Em mode=single: " + IMAGE_SINGLE_IDEMPOTENCY_DESCRIPTION
+)
+
+
+class _IdempotencyRaceLost(Exception):
+    """A concurrent request with the same Idempotency-Key wrote the key's row first."""
+
+
+@dataclass
+class _Idempotency:
+    key_hash: str
+    request_hash: str
+    previous: Optional["Previous"] = None  # api.image_full_routes.Previous (None: a new key)
+
+
+def _lost_race(exc: Exception) -> bool:
+    """The key's row was taken first: a duplicate insert, or the attempt CAS moved nothing"""
+    from api.image_full_routes import _AttemptRace
+    return isinstance(exc, (IntegrityError, _AttemptRace))
+
+
+def _lookup_submission(db: Session, user_id: str, key_hash: str, request_hash: str) -> Optional["Previous"]:
+    """mode=full's lookup (410 / 409 included); imported lazily like the rest of image_full_routes"""
+    from api.image_full_routes import lookup
+    return lookup(db, user_id, key_hash, request_hash)
+
+
+def _single_request_hash(kind: str, image_bytes: bytes, safe_name: str, configuration: Optional[dict],
+                         location_fields: Optional[LocationFields], tags: Optional[List[str]]) -> str:
+    """
+    What a key covers. JSON and multipart of the same request hash alike: the
+    location fields are normalised (absent and empty are both None) and the options
+    are the resolved configuration the job is created with. Not covered (a repeat
+    may change them and still replay): purge_source, output_format, service_tier, wait.
+    """
+    return fingerprint({
+        'image_sha256': hashlib.sha256(image_bytes).hexdigest(), 'filename': safe_name,
+        'mode': 'single', 'operation': kind,
+        'options': json.loads(json.dumps(configuration or {}, default=str)),
+        'location': {field: (getattr(location_fields, field, None) or None)
+                     for field in ('project', 'project_id', 'folder', 'folder_id')},
+        'tags': list(tags or []),
+    })
+
+
+def _claim_submission(db: Session, user_id: str, job_id: str, submission: _Idempotency) -> None:
+    """The key's row, in the job's transaction: insert, or move a failed attempt to this job"""
+    previous = submission.previous
+    if previous is None:
+        db.add(Submission(user_id=user_id, key_hash=submission.key_hash,
+                          request_hash=submission.request_hash, job_id=job_id, attempt=1))
+        db.flush()
+        return
+    # Compare-and-set, as in mode=full: only one request moves the key from the
+    # failed attempt to the next one (the loser replays the winner's job)
+    moved = db.query(Submission).filter(
+        Submission.id == previous.row.id, Submission.attempt == previous.attempt,
+        Submission.job_id == previous.job_id,
+    ).update({'attempt': previous.attempt + 1, 'job_id': job_id}, synchronize_session=False)
+    if moved != 1:
+        from api.image_full_routes import _AttemptRace
+        raise _AttemptRace()
+
+
+def _replay_job(db: Session, job_id: str, source: Optional[str]) -> Dict[str, Any]:
+    """What a replay answers with, read from the existing job (not from the repeated request)"""
+    from shared.models import Folder, Project
+    from shared.schemas import UploadFolderInfo, UploadProjectInfo
+    job = db.get(Job, job_id)
+    if job is None:  # deleted since the key was looked up
+        raise _error(410, 'IMAGE_JOB_DELETED')
+    project = db.get(Project, job.project_id) if job.project_id else None
+    folder = db.get(Folder, job.folder_id) if job.folder_id else None
+    return {
+        "created_at": job.created_at,
+        "service_tier": job.service_tier,
+        "project": UploadProjectInfo(id=project.id, name=project.name, created=False,
+                                     source=source or "request") if project else None,
+        "folder": UploadFolderInfo(id=folder.id, name=folder.name, created=False) if folder else None,
+    }
+
+
+def _stored_outcome(bind, job_id: str) -> Optional[Any]:
+    """
+    The durable copy of a settled job's outcome (a short-lived session): the result
+    the worker stored in MinIO once the job completed, or the failure. Read when
+    Redis cannot tell (its result expires after RESULT_TTL_SECONDS while the key
+    replays for as long as the job exists). None while the job is not settled.
+    """
+    from sqlalchemy.orm import Session as _Session
+    with _Session(bind=bind) as s:
+        job = s.get(Job, job_id)
+        if job is None:
+            return None
+        status, result_path, error = job.status, job.minio_result_path, job.error_message
+    if status == DBJobStatus.COMPLETED and result_path:
+        from shared.minio_client import get_minio_client
+        try:
+            storage = get_minio_client()
+            payload = json.loads(storage.download_file(storage.bucket_results, result_path))
+        except Exception as e:
+            logger.warning(f"Could not read the stored result of vision job {job_id}: {type(e).__name__}")
+            return None
+        return payload if isinstance(payload, dict) else None
+    if status in (DBJobStatus.FAILED, DBJobStatus.CANCELLED):
+        return RuntimeError(error or status.value)
+    return None
+
+
+# How often a replay that waits also reads the job's durable state (a DB read, plus
+# MinIO once settled): Redis is polled every POLL_INTERVAL_SECONDS as on the first request
+STORED_OUTCOME_INTERVAL_SECONDS = 2.0
+
+
+async def _wait_for_existing_job(bind, job_id: str, timeout_seconds: float) -> Optional[Any]:
+    """`_wait_for_job` for a replay: same budget and polling, plus the durable copy"""
+    deadline = time.monotonic() + timeout_seconds
+    next_stored = time.monotonic()
+    while True:
+        outcome = _job_outcome(job_id)
+        if outcome is not None:
+            return outcome
+        now = time.monotonic()
+        if now >= next_stored:
+            outcome = await run_in_threadpool(_stored_outcome, bind, job_id)
+            if outcome is not None:
+                return outcome
+            next_stored = now + STORED_OUTCOME_INTERVAL_SECONDS
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+
+
+async def _replay(kind, job_id, image_bytes, mime, checksum, safe_name, db, wait, tier,
+                  plan: Optional[UploadPlan]) -> Dict[str, Any]:
+    """
+    A repeated request answered from the job its Idempotency-Key points at: nothing
+    is created or dispatched. wait=false: the same 202 body with that job_id.
+    wait=true: wait on that job with the normal request budget (or answer from its
+    stored result when it already completed); on timeout the normal 504 with job_id.
+    The image echoed is the request's own (its sha256 is part of the key).
+    """
+    job = await run_in_threadpool(_replay_job, db, job_id, getattr(plan, "source", None))
+    tier_fields = {} if tier is None else {
+        "service_tier_requested": tier.requested, "service_tier": service_tiers.of(job["service_tier"])}
+    logger.info(f"VISION {kind.upper()} replay of job {job_id} (Idempotency-Key)")
+    if not wait:
+        return {"job_id": job_id, "status": "queued", "created_at": job["created_at"],
+                "message": render("IMAGE_ANALYSIS_QUEUED"), "project": job["project"], "folder": job["folder"],
+                **tier_fields}
+    if kind in ("describe", "ocr") and service_tiers.of(job["service_tier"]) == service_tiers.FLEX:
+        # The request resolved to a synchronous tier, but the job it replays runs at
+        # flex and may wait hours in the backlog (same rule as mode=full): poll it
+        raise _error(422, service_tiers.REQUIRES_ASYNC, job_id)
+    # End the transaction before the wait (see _answer): polling uses its own sessions
+    bind = db.get_bind()
+    db.commit()
+    result = await _wait_for_existing_job(bind, job_id, settings.vision_request_timeout_seconds)
+    return _settled(kind, job_id, result, image_bytes, mime, checksum, safe_name, job["project"], job["folder"],
+                    tier_fields)
 
 
 def _json_location(body) -> LocationFields:
@@ -974,6 +1214,7 @@ def _ocr_response(common: Dict[str, Any], output_format: str = "json", wait: boo
 async def describe_image(
     request: ImageDescribeRequest,
     http_request: Request,
+    idempotency_key: Optional[str] = Header(None, max_length=128, description=IMAGE_SINGLE_IDEMPOTENCY_DESCRIPTION),
     current_user: User = Depends(require("images.analyze")),
     db: Session = Depends(get_db),
 ):
@@ -1024,6 +1265,8 @@ async def describe_image(
         output_format=request.output_format,
         wait=request.wait,
         tier=tier,
+        idempotency_key=idempotency_key,
+        location_fields=_json_location(request),
     )
     return _describe_response(common, request.task, request.output_format, request.wait)
 
@@ -1042,7 +1285,7 @@ def _analyze_response(common: Dict[str, Any], wait: bool, output_format: str = "
              responses={**markdown_responses("Resultado (wait=true)"), 202: {"model": ImageFullQueuedResponse | JobCreatedResponse}},
              summary="Executar tarefa de visão (JSON base64)")
 async def analyze_image(request: ImageFullAnalyzeRequest | ImageAnalyzeRequest, http_request: Request,
-                        idempotency_key: Optional[str] = Header(None, max_length=128, description="Obrigatória somente em mode=full; repetir mesma solicitação devolve o mesmo job."),
+                        idempotency_key: Optional[str] = Header(None, max_length=128, description=IMAGE_ANALYZE_IDEMPOTENCY_DESCRIPTION),
                         current_user: User = Depends(require("images.analyze")), db: Session = Depends(get_db)):
     """Todas as tarefas do Florence integrado, descobríveis em GET /images/capabilities.
 
@@ -1082,7 +1325,8 @@ async def analyze_image(request: ImageFullAnalyzeRequest | ImageAnalyzeRequest, 
     common = await _run_vision(kind="analyze", image_bytes=_decode_base64_image(request.image_base64),
         filename=request.filename, task=request.task, current_user=current_user, db=db, tags=tags,
         plan=plan, path=http_request.url.path, options=options.model_dump(), wait=request.wait,
-        purge_source=request.purge_source, output_format=request.output_format, tier=tier)
+        purge_source=request.purge_source, output_format=request.output_format, tier=tier,
+        idempotency_key=idempotency_key, location_fields=_json_location(request))
     return _analyze_response(common, request.wait, request.output_format)
 
 
@@ -1091,7 +1335,7 @@ async def analyze_image(request: ImageFullAnalyzeRequest | ImageAnalyzeRequest, 
              summary="Executar tarefa de visão (multipart)")
 async def analyze_image_upload(
     mode: Literal["single", "full"] = Form("single"),
-    idempotency_key: Optional[str] = Header(None, max_length=128, description="Obrigatória somente em mode=full (1..128 caracteres)."),
+    idempotency_key: Optional[str] = Header(None, max_length=128, description=IMAGE_ANALYZE_IDEMPOTENCY_DESCRIPTION),
     full_options: Optional[str] = Form(None, description="JSON ImageFullOptions para mode=full"),
     datalake: Optional[str] = Form(None, description="JSON Destination opcional para mode=full"),
     file: UploadFile = File(..., description="Imagem PNG, JPEG, WEBP, BMP, GIF ou TIFF"),
@@ -1156,7 +1400,8 @@ async def analyze_image_upload(
     common = await _run_vision(kind="analyze", image_bytes=image_bytes, filename=file.filename,
         task=options.task, current_user=current_user, db=db, tags=tag_list,
         plan=plan, path=http_request.url.path, options=options.model_dump(), wait=wait,
-        purge_source=purge_source, output_format=output_format, tier=tier)
+        purge_source=purge_source, output_format=output_format, tier=tier,
+        idempotency_key=idempotency_key, location_fields=location)
     return _analyze_response(common, wait, output_format)
 
 
@@ -1168,6 +1413,7 @@ async def analyze_image_upload(
 )
 async def describe_image_upload(
     file: UploadFile = File(..., description="Imagem (PNG, JPEG, WEBP, BMP, GIF, TIFF)"),
+    idempotency_key: Optional[str] = Header(None, max_length=128, description=IMAGE_SINGLE_IDEMPOTENCY_DESCRIPTION),
     task: str = Form(
         DEFAULT_VISION_CAPTION_TASK,
         description="<MORE_DETAILED_CAPTION>, <DETAILED_CAPTION> ou <CAPTION>",
@@ -1215,6 +1461,8 @@ async def describe_image_upload(
         output_format=output_format,
         wait=wait,
         tier=tier,
+        idempotency_key=idempotency_key,
+        location_fields=location,
     )
     return _describe_response(common, task, output_format, wait)
 
@@ -1225,6 +1473,7 @@ async def describe_image_upload(
 async def ocr_image(
     request: ImageOcrRequest,
     http_request: Request,
+    idempotency_key: Optional[str] = Header(None, max_length=128, description=IMAGE_SINGLE_IDEMPOTENCY_DESCRIPTION),
     current_user: User = Depends(require("images.analyze")),
     db: Session = Depends(get_db),
 ):
@@ -1265,6 +1514,8 @@ async def ocr_image(
         output_format=request.output_format,
         wait=request.wait,
         tier=tier,
+        idempotency_key=idempotency_key,
+        location_fields=_json_location(request),
     )
     return _ocr_response(common, request.output_format, request.wait)
 
@@ -1274,6 +1525,7 @@ async def ocr_image(
              summary="OCR de imagem (multipart)")
 async def ocr_image_upload(
     file: UploadFile = File(..., description="Imagem (PNG, JPEG, WEBP, BMP, GIF, TIFF)"),
+    idempotency_key: Optional[str] = Header(None, max_length=128, description=IMAGE_SINGLE_IDEMPOTENCY_DESCRIPTION),
     tags: Optional[str] = Form(None, description=TAGS_FORM_DESCRIPTION),
     purge_source: bool = Form(False, description=IMAGE_PURGE_SOURCE_DESCRIPTION),
     output_format: ImageOutputFormat = Form("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION),
@@ -1305,6 +1557,8 @@ async def ocr_image_upload(
         output_format=output_format,
         wait=wait,
         tier=tier,
+        idempotency_key=idempotency_key,
+        location_fields=location,
     )
     return _ocr_response(common, output_format, wait)
 
