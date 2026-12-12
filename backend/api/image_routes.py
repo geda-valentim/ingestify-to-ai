@@ -776,23 +776,28 @@ async def _run_vision(
     )
 
     job_id = str(uuid4())
+    job_fields = dict(
+        job_id=job_id,
+        filename=safe_name,
+        mime=mime,
+        image_bytes=image_bytes,
+        checksum=checksum,
+        current_user=current_user,
+        db=db,
+        tags=tags,
+        location=location,
+        configuration=configuration,
+        purge_source=purge_source,
+        output_format=output_format,
+        service_tier=tier.applied if tier is not None else None,
+    )
     try:
-        db_job = _create_vision_job(
-            job_id=job_id,
-            filename=safe_name,
-            mime=mime,
-            image_bytes=image_bytes,
-            checksum=checksum,
-            current_user=current_user,
-            db=db,
-            tags=tags,
-            location=location,
-            configuration=configuration,
-            purge_source=purge_source,
-            output_format=output_format,
-            service_tier=tier.applied if tier is not None else None,
-            submission=submission,
-        )
+        if submission is None:
+            db_job = _create_vision_job(**job_fields)
+        else:
+            # The key's insert (or compare-and-set) can wait on a concurrent request's
+            # row lock: off the event loop
+            db_job = await run_in_threadpool(_create_vision_job, submission=submission, **job_fields)
     except _IdempotencyRaceLost:
         # A concurrent request with the same key created (or restarted) the job
         # first: answer from its job, never dispatch a second one
