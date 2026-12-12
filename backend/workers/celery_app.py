@@ -18,6 +18,29 @@ celery_app = Celery(
     backend=redis_url_with_password(settings.celery_result_backend, settings.redis_password),
 )
 
+
+def _subscribe_on_demand(self, producer, task_id):
+    """
+    Do not SUBSCRIBE to a task's result channel when it is sent.
+
+    The stock Redis backend subscribes the process's single result pubsub to
+    `celery-task-meta-<id>` on every send_task/apply_async outside a worker. The API
+    and beat never read that pubsub (the API polls results with GETs), so the
+    published results pile up unread until Redis drops the connection at the pubsub
+    output-buffer limit. Meanwhile the next SUBSCRIBE blocks in sendall() on the
+    event loop: the API froze for exactly 120 s ~10 times a day (2026-12, py-spy
+    dump: dispatch.kick -> send_task -> RedisBackend.on_task_call -> PubSub.subscribe).
+    AsyncResult.get() still works: it subscribes on demand (_add_pending_result)
+    and first reads the stored meta, so a result published before it is not lost.
+    Workers are unaffected: there task_join_will_block() already skips this.
+    """
+    return None
+
+
+from celery.backends.redis import RedisBackend  # noqa: E402
+
+RedisBackend.on_task_call = _subscribe_on_demand
+
 # Configure Celery
 celery_app.conf.update(
     task_serializer="json",
