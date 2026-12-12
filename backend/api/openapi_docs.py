@@ -98,7 +98,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # seed, readiness, worker-faces as a host service).
 # 1.21.0: minor (service_tier auto|standard|priority|flex on images, faces, upload, convert and
 #   transcribe; new SERVICE_TIER_* error codes; api_keys.default_service_tier; flag-gated; spec 0025)
-API_VERSION = "1.21.0"
+# 1.21.1: patch (API no longer subscribes the Celery result pubsub on every send_task: the event
+#   loop froze for 120 s ~10x/day; #170)
+API_VERSION = "1.21.1"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
