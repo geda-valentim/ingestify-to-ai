@@ -2,6 +2,20 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: fim dos congelamentos de 120 s da API (API 1.21.1)
+
+**Por que é patch:** correção de bug, sem mudança de contrato.
+
+**Corrigido (#170)**
+- A API parava de responder por exatamente 120 s cerca de 10 vezes por dia. Atrás da Cloudflare,
+  os clientes recebiam HTTP 524, e as requisições síncronas de imagem que esperavam falhavam.
+- Causa: a cada `send_task`, o backend de resultados Redis do Celery inscrevia o pubsub da API no
+  canal do resultado. Ninguém lia esse canal; o Redis derrubava a conexão no limite de buffer, e o
+  SUBSCRIBE seguinte travava o event loop até a queda.
+- Agora a assinatura só acontece sob demanda (`AsyncResult.get()`). Os resultados continuam sendo gravados.
+
+**Implantação:** rebuild da imagem da API e do beat. Nada muda nos workers; sem migração.
+
 ## 2026-12: níveis de serviço `service_tier` (API 1.21.0)
 
 **Por que é minor:** parâmetro opcional novo, campos novos na resposta e códigos de erro novos.
