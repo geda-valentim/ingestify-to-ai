@@ -1074,3 +1074,22 @@ def test_the_expiry_runs_once_per_interval_across_processes(worker, fake_redis, 
     image_full_tasks.expire_conversion_assets()  # another process, same minute: skipped
 
     assert len(calls) == 1
+
+
+def test_deleting_a_single_image_job_tombstones_its_idempotency_key(api, monkeypatch):
+    """describe/ocr/analyze honour Idempotency-Key too: the key's row is tombstoned
+    like a full job's, so it answers 410 and is released once the purge has run."""
+    from shared.models import ImageAnalysisSubmission
+    monkeypatch.setattr(routes, "get_es_client", lambda: MagicMock())
+    with api.Session() as db:
+        db.add(Job(id=JOB_ID, user_id=ALICE, filename="f.png", name="f.png", job_type="MAIN",
+                   source_type="image", status=JobStatus.COMPLETED))
+        db.add(ImageAnalysisSubmission(user_id=ALICE, key_hash="k" * 64, request_hash="r" * 64,
+                                       job_id=JOB_ID, attempt=1))
+        db.commit()
+
+    assert api.client.delete(f"/jobs/{JOB_ID}", headers=jwt()).status_code == 200
+
+    with api.Session() as db:
+        [row] = db.query(ImageAnalysisSubmission).all()
+        assert row.deleted_at is not None and row.purge_after is not None
