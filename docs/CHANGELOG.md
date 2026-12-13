@@ -2,6 +2,26 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: `Idempotency-Key` nas operações simples de imagem (API 1.22.0)
+
+**Por que é minor:** header opcional novo. Sem ele, nada muda.
+
+**Novo (#171)**
+- `Idempotency-Key` (1 a 128 caracteres) opcional em `/images/describe`, `/images/ocr`,
+  `/images/analyze` com `mode=single` e nas versões `/upload`. Antes era aceita, mas ignorada,
+  fora do `mode=full`.
+- Mesma chave e mesmo pedido devolvem o job existente: 202 com o mesmo `job_id`, ou, com
+  `wait=true`, o resultado dele (ou 504 com o `job_id`, se ainda roda). Um job concluído responde
+  do resultado guardado, mesmo depois de o cache expirar.
+- Job anterior FAILED: a mesma chave cria a próxima tentativa.
+- A chave é por usuário e divide o espaço de chaves com `mode=full` e faces. A mesma chave com outro
+  pedido (imagem, operação, opções, projeto/pasta ou tags) recebe 409 `IMAGE_IDEMPOTENCY_KEY_REUSED`.
+  Chave de job apagado recebe 410 `IMAGE_JOB_DELETED`. Não entram no pedido: `purge_source`,
+  `output_format`, `service_tier` e `wait`.
+- `DELETE /jobs/{id}` libera as chaves de qualquer job de imagem, não só as do modo full.
+
+**Implantação:** só a API; sem migração (usa `image_analysis_submissions`).
+
 ## 2026-12: fim dos congelamentos de 120 s da API (API 1.21.1)
 
 **Por que é patch:** correção de bug, sem mudança de contrato.
