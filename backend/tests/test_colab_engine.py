@@ -1003,3 +1003,19 @@ def test_items_of_users_who_may_not_go_remote_never_open_a_session(cw):
         add_item(cw)
     cw.manager.cycle()
     assert cw.transport.named("assign") == []
+
+
+def test_items_of_users_over_their_remote_limit_never_open_a_session(cw):
+    from shared.engines import budget
+    from shared.models import User
+    with cw.Session() as db:
+        db.get(User, ROOT).remote_spend_limit_usd = Decimal("0.01")
+        engine = db.get(Engine, COLAB)
+        db.add(EngineUsage(kind="job", engine_id=COLAB, feature="vision", subject_type="job", subject_id="old",
+                           attempt=1, user_id=ROOT, status="settled", outcome="succeeded",
+                           period_start=budget.period_start(engine, cw.clock2.utcnow()), actual_usd=Decimal("0.02")))
+        db.commit()
+    for _ in range(3):
+        add_item(cw)
+    cw.manager.cycle()
+    assert cw.transport.named("assign") == []

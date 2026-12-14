@@ -98,7 +98,7 @@ def _excludes(entries, engine_id: str, now: datetime) -> bool:
     return False
 
 
-def _user_may_go_remote(db, route, user_id) -> bool:
+def _user_may_go_remote(db, route, user_id, engine=None, now=None) -> bool:
     """
     The dispatcher's per-user gates of a remote engine, decided once per user: engines.remote.use on
     a route for admins (dispatcher._may_use_remote) and a remote spend limit that is not 0
@@ -115,6 +115,13 @@ def _user_may_go_remote(db, route, user_id) -> bool:
                                                 route.user_period_limit_usd if route is not None else None)
             if user_limits.blocks_remote(limit):
                 return False
+            if limit is not None and engine is not None:
+                # Over a positive limit already: the dispatcher's user_cap refusal (weighted by flex)
+                period = budget.period_start(engine, now or datetime.utcnow())
+                weight = route.cap_weight(service_tiers.FLEX) if route is not None else Decimal("1")
+                committed = budget.user_committed_weighted(db, user_id, period)
+                if user_limits.over_limit(limit, committed, colab.estimate(engine.config, 1) * weight):
+                    return False
         return True
     except Exception:  # noqa: BLE001
         db.rollback()
@@ -390,7 +397,7 @@ class Manager:
                 if _excludes(excluded, self.engine_id, now):
                     continue
                 if user_id not in allowed:
-                    allowed[user_id] = _user_may_go_remote(db, route, user_id)
+                    allowed[user_id] = _user_may_go_remote(db, route, user_id, engine, now)
                 if allowed[user_id]:
                     usable.append(at)
             return len(usable), (usable[0] if usable else None)
