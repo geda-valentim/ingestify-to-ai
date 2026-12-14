@@ -974,3 +974,21 @@ def test_a_stop_never_tears_down_a_session_after_the_lease_is_lost(cw):
     cw.manager.stop(cw.manager._engine(), "test")
     assert cw.transport.named("unassign") == [] and cw.manager.handle is None
     assert name in colab.read_owned(cw.redis.client, COLAB)  # the new holder still owns it
+
+
+def test_a_stored_result_whose_settle_raises_is_never_run_again(cw, monkeypatch):
+    items = open_session(cw)
+    tick(cw)
+    from shared.engines import ledger
+    real = ledger.settle_succeeded
+    calls = []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("db hiccup")
+        return real(*a, **k)
+    monkeypatch.setattr(ledger, "settle_succeeded", flaky)
+    cw.manager.cycle()
+    for item, job_id in items:
+        assert cw.job(job_id).status == JobStatus.COMPLETED and cw.item(item).state == "done"

@@ -755,6 +755,9 @@ class Manager:
             except Exception as e:  # noqa: BLE001 - one item's storage failure never loses the others
                 logger.error(f"[ENGINES] colab usage {item.usage_id}: finishing failed: "
                              f"{redact(str(e))[:200]}", exc_info=True)
+                usage, _ = self._read(item.usage_id)
+                if usage is not None and settle_if_terminal(usage, self.holder, self.session_factory):
+                    continue  # the result was stored (or the job ended): never run again
                 _, change = ledger.settle_failed(item.usage_id, self.holder, error_code=ErrorCode.INTERNAL,
                                                  detail=f"{type(e).__name__}", counts=True, terminal=False,
                                                  session_factory=self.session_factory, actual_usd=actual,
