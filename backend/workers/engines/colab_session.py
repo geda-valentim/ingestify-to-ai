@@ -83,6 +83,21 @@ BAD_HEALTH = ("unhealthy", "exhausted", "degraded")
 VISION = colab.FEATURE
 
 
+# Waiting flex items read to decide an opening (more than any start_min_items needs)
+BACKLOG_SCAN = 20_000
+
+
+def _excludes(entries, engine_id: str, now: datetime) -> bool:
+    """dispatcher._excluded on the stored list: an entry for this engine with no end or one still ahead"""
+    for entry in entries or []:
+        if entry.get("engine_id") != engine_id:
+            continue
+        until = entry.get("until")
+        if until is None or datetime.fromisoformat(until) > now:
+            return True
+    return False
+
+
 def _session(session_factory):
     if session_factory is not None:
         return session_factory()
@@ -337,14 +352,16 @@ class Manager:
                         or ColabExecutor.max_input_bytes)
         db = _session(self.session_factory)
         try:
-            count, oldest = (db.query(func.count(JobDispatch.id), func.min(JobDispatch.enqueued_at))
-                             .filter(JobDispatch.feature == VISION, JobDispatch.state == "waiting",
-                                     JobDispatch.service_tier == service_tiers.FLEX,
-                                     JobDispatch.remote_allowed.is_(True),
-                                     or_(JobDispatch.not_before.is_(None), JobDispatch.not_before <= now),
-                                     or_(JobDispatch.media_bytes.is_(None), JobDispatch.media_bytes <= max_bytes))
-                             .one())
-            return int(count or 0), oldest
+            rows = (db.query(JobDispatch.enqueued_at, JobDispatch.exclude_engines)
+                    .filter(JobDispatch.feature == VISION, JobDispatch.state == "waiting",
+                            JobDispatch.service_tier == service_tiers.FLEX,
+                            JobDispatch.remote_allowed.is_(True),
+                            or_(JobDispatch.not_before.is_(None), JobDispatch.not_before <= now),
+                            or_(JobDispatch.media_bytes.is_(None), JobDispatch.media_bytes <= max_bytes))
+                    .order_by(JobDispatch.enqueued_at).limit(BACKLOG_SCAN).all())
+            # The dispatcher's exclusion rule (an engine error keeps an item off this engine for a while)
+            usable = [at for at, excluded in rows if not _excludes(excluded, self.engine_id, now)]
+            return len(usable), (usable[0] if usable else None)
         finally:
             db.close()
 
@@ -896,6 +913,19 @@ class Manager:
         owned = colab.read_owned(self.redis, self.engine_id)
         if not owned:
             return
+        # The lease is renewed while sessions are adopted or stopped (each may take a minute), and
+        # checked again before either: a session another process took over is never touched
+        beat = _Beat(self, [], state="recovering")
+        beat.start()
+        try:
+            self._recover(engine, owned, beat)
+        finally:
+            beat.stop()
+
+    def _still_ours(self, beat) -> bool:
+        return not beat.lost and self.lease()
+
+    def _recover(self, engine: Engine, owned: Dict[str, Dict[str, Any]], beat) -> None:
         transport = self.adapter.transport
         record = colab.read_session(self.redis, self.engine_id) or {}
         try:
@@ -904,6 +934,11 @@ class Manager:
             logger.warning(f"[ENGINES] colab {engine.slug}: assignments unreadable: {adapter_module().classify(e)[1]}")
             return
         for name, entry in owned.items():
+            if not self._still_ours(beat):
+                if self.handle is not None:
+                    transport.disconnect(self.handle)
+                    self.handle = None
+                return
             if not self.adapter.owns(name):
                 continue  # CA8: never touched
             gpu = entry.get("gpu") or "T4"
@@ -927,7 +962,7 @@ class Manager:
                                              kernel_id=entry.get("kernel_id"))
             attributed = self._items_usd(engine.id, name)
             if (self.handle is None and record.get("name") == name and self.problem(engine) is None
-                    and self._adopt(handle)):
+                    and self._adopt(handle) and self._still_ours(beat)):
                 self.handle, self.started_utc = handle, started
                 self.started_unix = self.clock() - (self.utcnow() - started).total_seconds()
                 self.block_seconds, self.attributed_usd, self.rate = block_seconds, attributed, rate
@@ -936,6 +971,9 @@ class Manager:
                 self._record("ready")
                 logger.info(f"[ENGINES] colab {engine.slug}: adopted session {name}")
                 continue
+            if not self._still_ours(beat):
+                transport.disconnect(handle)
+                return
             self._stop_orphan(engine, handle, started, attributed, block_seconds, rate, items)
 
     def _stop_orphan(self, engine: Engine, handle, started: datetime, attributed: Decimal, block_seconds: float,

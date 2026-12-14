@@ -918,3 +918,25 @@ def test_a_failed_block_never_requeues_a_job_cancelled_meanwhile(cw):
     cw.manager.cycle()
     assert cw.job(job1).status == JobStatus.CANCELLED and cw.item(item1).state == "done"
     assert cw.item(item2).state == "waiting" and cw.item(item3).state == "waiting"
+
+
+def test_items_excluded_from_this_engine_never_open_a_session(cw):
+    until = (cw.clock2.utcnow() + timedelta(minutes=10)).isoformat()
+    for _ in range(3):
+        item, _ = add_item(cw)
+        with cw.Session() as db:
+            d = db.get(JobDispatch, item)
+            d.exclude_engines = list(d.exclude_engines) + [{"engine_id": COLAB, "until": until}]
+            db.commit()
+    cw.manager.cycle()
+    assert cw.transport.named("assign") == []
+
+
+def test_recovery_never_stops_a_session_once_the_lease_is_lost(cw):
+    colab.write_owned(cw.redis.client, COLAB, "ingestify-colab_1-20261214090000-abcd",
+                      {"nbh": str(uuid4()), "endpoint": "ep-old", "started_at": cw.clock2.utcnow().isoformat()})
+    cw.transport.assigned_set.add("ep-old")
+    cw.manager._build_adapter(cw.manager._engine())
+    cw.manager.lease = lambda: False
+    cw.manager.recover(cw.manager._engine())
+    assert cw.transport.named("unassign") == []
