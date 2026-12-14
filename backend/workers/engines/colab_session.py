@@ -359,10 +359,38 @@ class Manager:
             return False
         s = colab.settings(engine.config)
         count, oldest = self.backlog(engine)
+        if not count or not self._step_condition_holds(engine, oldest):
+            return False  # the dispatcher would not place them here yet: no paid session for nothing
         if count >= s.start_min_items:
             return True
-        return bool(count and oldest is not None
-                    and (self.utcnow() - oldest).total_seconds() >= s.start_max_wait_seconds)
+        return bool(oldest is not None and (self.utcnow() - oldest).total_seconds() >= s.start_max_wait_seconds)
+
+    def _step_condition_holds(self, engine: Engine, oldest: Optional[datetime]) -> bool:
+        """
+        The colab step's condition for flex (tier_rules.flex.when, else its `when`), as the
+        dispatcher judges it: min_backlog against the vision items waiting (flex counts every
+        faster tier too), min_wait_seconds against the oldest flex item; either one (OR)
+        """
+        db = _session(self.session_factory)
+        try:
+            route = routing.load_route(db, VISION)
+            step = next((st for st in (route.steps if route else ()) if engine.id in st.get("engine_ids", [])), None)
+            if step is None:
+                return False
+            rule = ((step.get("tier_rules") or {}).get(service_tiers.FLEX) or {}).get("when")
+            when = rule or step.get("when") or {}
+            if not when:
+                return True
+            if when.get("min_wait_seconds") is not None and oldest is not None and \
+                    (self.utcnow() - oldest).total_seconds() >= when["min_wait_seconds"]:
+                return True
+            if when.get("min_backlog") is not None:
+                waiting = db.query(func.count(JobDispatch.id)).filter(
+                    JobDispatch.feature == VISION, JobDispatch.state == "waiting").scalar() or 0
+                return waiting >= when["min_backlog"]
+            return False
+        finally:
+            db.close()
 
     # --- opening -------------------------------------------------------------------------
 
@@ -493,6 +521,12 @@ class Manager:
         if problem:
             self.stop(engine, problem)
             return IDLE_POLL_SECONDS
+        if self.started_utc is not None and \
+                budget.period_start(engine, self.utcnow()) != budget.period_start(engine, self.started_utc):
+            # A new budget period: this session's overhead (its idle_tail) belongs to the old one;
+            # the queue opens a session of the new period on the next decision
+            self.stop(engine, "the budget period changed")
+            return 0.0
         age = self.clock() - self.started_unix
         if age + colab.block_deadline_seconds(engine.config, s.block_max_items) >= s.max_session_seconds:
             # CA7: stopped before the limit, with room for a whole block; a queue still

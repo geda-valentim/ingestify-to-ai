@@ -877,3 +877,28 @@ def test_the_lease_is_renewed_and_released_only_by_its_holder(cw):
     assert cw.manager.lease() is False
     cw.manager.release_lease()
     assert redis.get(key) == "another-process"
+
+
+def test_no_session_while_the_steps_condition_does_not_hold(cw):
+    with cw.Session() as db:
+        route = db.get(FeatureRoute, "vision")
+        steps = [dict(st) for st in route.steps]
+        steps[1]["when"] = {"min_backlog": 15}
+        route.steps = steps
+        db.commit()
+    add_item(cw, wait=1000)  # old enough for start_max_wait_seconds, but the step needs 15 waiting
+    cw.manager.cycle()
+    assert cw.transport.named("assign") == []
+
+
+def test_a_session_stops_when_the_budget_period_changes(cw):
+    open_session(cw)
+    with cw.Session() as db:
+        from shared.engines import budget
+        engine = db.get(Engine, COLAB)
+        end = budget.period_end(engine, cw.clock2.utcnow())
+    cw.clock2.advance((end - cw.clock2.utcnow()).total_seconds() + 1)
+    for _ in range(3):
+        add_item(cw)
+    cw.manager.cycle()
+    assert len(cw.transport.named("unassign")) == 1
