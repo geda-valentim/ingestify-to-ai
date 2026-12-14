@@ -534,11 +534,20 @@ def _colab_set(db, engine, values: dict) -> None:
     engine.version = (engine.version or 0) + 1
     store.audit(db, actor_user_id=None, auth_method="cli", ip=None, action="engine.colab_config", engine=engine,
                 before={"colab": before}, after={"colab": after})
-    db.commit()
+    # The derived ceiling in the same transaction, under the same lock: two concurrent changes can
+    # never leave settings and limit_usd disagreeing
     limit = colab.limit_usd(config)
     if engine.limit_usd is None or engine.limit_usd != limit:
-        store.set_budget(db, engine, limit_usd=limit, min_remaining_usd=0 if engine.limit_usd is None else None,
-                         version=None, actor_user_id=None, auth_method="cli")
+        previous = engine.limit_usd
+        if previous is None:
+            engine.min_remaining_usd = 0
+        if engine.health == "exhausted" and (previous is None or limit > previous):
+            engine.health, engine.health_reason, engine.health_until = "unknown", None, None
+        engine.limit_usd = limit
+        store.audit(db, actor_user_id=None, auth_method="cli", ip=None, action="engine.set_budget", engine=engine,
+                    before={"limit_usd": str(previous) if previous is not None else None},
+                    after={"limit_usd": str(limit), "source": "colab.monthly_cu x colab.usd_per_cu"})
+    db.commit()
 
 
 def _parse_colab_values(pairs, stored=None) -> dict:
