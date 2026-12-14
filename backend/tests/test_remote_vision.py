@@ -516,3 +516,71 @@ def test_a_remote_vision_success_raises_no_cost_divergence_alert(world, monkeypa
     # Transcription keeps its check
     remote._check_divergence(1, Usage(measured_seconds=11.0, reported_seconds=4.0))
     assert [args[0] for args in sent] == [alerts.COST_DIVERGENCE]
+
+
+# --- completion webhook (spec 0027): the remote settle fires it like the local task ------------
+
+HOOK_URL = "https://hooks.example.com/ingestify"
+
+
+@pytest.fixture
+def hooks(monkeypatch):
+    """The webhook deliveries queued so far: [(job_id, delivery_id)]"""
+    from workers import webhook_tasks
+
+    calls = []
+    monkeypatch.setattr(webhook_tasks.deliver_webhook, "apply_async", lambda args, **kw: calls.append(tuple(args)))
+    return calls
+
+
+def with_callback(world, job_id):
+    with world.Session() as db:
+        db.get(Job, job_id).callback_url = HOOK_URL
+        db.commit()
+
+
+def webhook_event(world, job_id):
+    with world.Session() as db:
+        return (db.get(Job, job_id).webhook_state or {}).get("event")
+
+
+def test_a_remote_success_sends_job_completed_once(world, hooks):
+    item, job_id, usage_id = place_remote(world)
+    with_callback(world, job_id)
+
+    assert run(world, usage_id) == "succeeded"
+
+    assert [j for j, _ in hooks] == [job_id] and webhook_event(world, job_id) == "job.completed"
+    assert run(world, usage_id) == "skipped"  # a redelivered message settles nothing again
+    assert len(hooks) == 1
+
+
+def test_a_florence_code_from_the_container_sends_job_failed(world, hooks):
+    item, job_id, usage_id = place_remote(world)
+    with_callback(world, job_id)
+    world.fake.account(TOKEN_ID).behaviour = lambda request: (
+        0, vision_response_for(request, error=("IMAGE_TOO_LARGE", "too big")))
+
+    assert run(world, usage_id) == "failed:IMAGE_TOO_LARGE"
+
+    assert [j for j, _ in hooks] == [job_id] and webhook_event(world, job_id) == "job.failed"
+
+
+def test_a_request_the_ledger_fails_for_good_sends_job_failed(world, hooks):
+    item, job_id, usage_id = place_remote(world, task="<OD>")  # refused by the wire format
+    with_callback(world, job_id)
+
+    assert run(world, usage_id) == "failed:INPUT_REJECTED"
+
+    assert [j for j, _ in hooks] == [job_id] and webhook_event(world, job_id) == "job.failed"
+
+
+def test_a_remote_timeout_with_an_attempt_ahead_sends_nothing(world, hooks):
+    item, job_id, usage_id = place_remote(world)
+    with_callback(world, job_id)
+    world.fake.account(TOKEN_ID).behaviour = lambda request: (None, None)
+
+    assert run(world, usage_id) == "failed:TIMEOUT"
+
+    assert world.item(item).state == "waiting"  # back in the backlog: not the job's end
+    assert hooks == [] and webhook_event(world, job_id) is None

@@ -1495,6 +1495,7 @@ Content-Type: `application/json`. Esquema: [FaceAnalyzeRequest](#model-faceanaly
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
 | `wait` | não | boolean | default=false |  |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `face_options` | não | [FaceRequestOptions](#model-facerequestoptions) |  |  |
 | `datalake` | não | [Destination](#model-destination) / null |  |  |
 
@@ -1541,6 +1542,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_upload_images_faces_upload_p
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta (wait=true) e o relatório trazem `image.image_base64` null. `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 
 Respostas declaradas:
 
@@ -1608,6 +1610,7 @@ Content-Type: `application/json`. Esquema: [ImageDescribeRequest](#model-imagede
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `task` | não | string | default="<MORE_DETAILED_CAPTION>"; enum=["<MORE_DETAILED_CAPTION>", "<DETAILED_CAPTION>", "<CAPTION>"] | Prompt de caption do Florence-2. |
 
 Respostas declaradas:
@@ -1718,6 +1721,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_analyze_image_upload_images_
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. mode=single com wait=true: a resposta ainda ecoa `image_base64` no topo (vem dos bytes desta requisição, não de uma cópia guardada). mode=full: a resposta (wait=true) e o relatório trazem `image.image_base64` null, e `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -1766,6 +1770,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_describe_image_upload_images
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -1826,6 +1831,7 @@ Content-Type: `application/json`. Esquema: [ImageOcrRequest](#model-imageocrrequ
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 
 Respostas declaradas:
 
@@ -1863,6 +1869,7 @@ Content-Type: `multipart/form-data`. Esquema: [Body_ocr_image_upload_images_ocr_
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -1992,6 +1999,7 @@ Content-Type: `application/json`. Esquema: [CreateSession](#model-createsession)
 | `audio` | não | [AudioFormat](#model-audioformat) |  |  |
 | `protocol` | não | integer | default=1; enum=[1, 2] |  |
 | `diarize` | não | boolean | default=false |  |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando a sessão termina: `job.completed` quando a transcrição final é publicada, `job.failed` se a sessão falhar (cancelada: sem evento). Só metadados; assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL: 422 `INVALID_CALLBACK_URL`. Detalhes: docs/features/webhooks.md |
 
 Respostas declaradas:
 
@@ -5996,6 +6004,7 @@ Esquema JSON completo:
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. mode=single com wait=true: a resposta ainda ecoa `image_base64` no topo (vem dos bytes desta requisição, não de uma cópia guardada). mode=full: a resposta (wait=true) e o relatório trazem `image.image_base64` null, e `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -6149,6 +6158,18 @@ Esquema JSON completo:
       "title": "Service Tier",
       "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
       "default": "auto"
+    },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md"
     },
     "project": {
       "anyOf": [
@@ -6502,6 +6523,7 @@ Esquema JSON completo:
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -6570,6 +6592,18 @@ Esquema JSON completo:
       "title": "Service Tier",
       "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
       "default": "auto"
+    },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md"
     },
     "project": {
       "anyOf": [
@@ -6672,6 +6706,7 @@ Esquema JSON completo:
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -6734,6 +6769,18 @@ Esquema JSON completo:
       "title": "Service Tier",
       "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
       "default": "auto"
+    },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md"
     },
     "project": {
       "anyOf": [
@@ -7282,6 +7329,7 @@ Esquema JSON completo:
 | `purge_source` | não | boolean | default=false | Se true, apaga todas as cópias guardadas da imagem original enviada quando o job termina: `completed`, ou `failed`/`partial`/`cancelled` (as rotas de imagem não têm retry automático). Apaga a cópia local de processamento, o original e a cópia normalizada (prévia em tamanho real) da análise completa/facial no armazenamento, e a imagem embutida no resultado guardado (`image.image_base64` do resultado fica null). O resultado da inferência (descrição, OCR, regiões, rostos, markdown) fica. GET /jobs/{job_id} informa `source_available` e `source_deleted_at`. Padrão false (mantém). Para apagar depois: DELETE /jobs/{job_id}/source. A resposta (wait=true) e o relatório trazem `image.image_base64` null. `purge_source` não faz parte da Idempotency-Key: repetir a chave com outro purge_source devolve a tentativa existente, sem mudar nada. |
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 
 Esquema JSON completo:
 
@@ -7403,6 +7451,18 @@ Esquema JSON completo:
       "title": "Service Tier",
       "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
       "default": "auto"
+    },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md"
     }
   },
   "type": "object",
@@ -8637,6 +8697,7 @@ Esquema JSON completo:
 | `audio` | não | [AudioFormat](#model-audioformat) |  |  |
 | `protocol` | não | integer | default=1; enum=[1, 2] |  |
 | `diarize` | não | boolean | default=false |  |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando a sessão termina: `job.completed` quando a transcrição final é publicada, `job.failed` se a sessão falhar (cancelada: sem evento). Só metadados; assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL: 422 `INVALID_CALLBACK_URL`. Detalhes: docs/features/webhooks.md |
 
 Esquema JSON completo:
 
@@ -8723,6 +8784,18 @@ Esquema JSON completo:
       "type": "boolean",
       "title": "Diarize",
       "default": false
+    },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando a sessão termina: `job.completed` quando a transcrição final é publicada, `job.failed` se a sessão falhar (cancelada: sem evento). Só metadados; assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL: 422 `INVALID_CALLBACK_URL`. Detalhes: docs/features/webhooks.md"
     }
   },
   "additionalProperties": false,
@@ -9985,6 +10058,7 @@ Esquema JSON completo:
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
 | `wait` | não | boolean | default=false |  |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `face_options` | não | [FaceRequestOptions](#model-facerequestoptions) |  |  |
 | `datalake` | não | [Destination](#model-destination) / null |  |  |
 
@@ -10106,6 +10180,18 @@ Esquema JSON completo:
       "title": "Service Tier",
       "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
       "default": "auto"
+    },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md"
     },
     "face_options": {
       "$ref": "#/components/schemas/FaceRequestOptions"
@@ -11399,6 +11485,7 @@ Esquema JSON completo:
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=false | false cria um job e retorna 202; true espera pelo resultado (sujeito ao timeout de visão). |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `mode` | não | string | default="single"; const="single" |  |
 
 Esquema JSON completo:
@@ -11669,6 +11756,18 @@ Esquema JSON completo:
       "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
       "default": "auto"
     },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md"
+    },
     "mode": {
       "type": "string",
       "const": "single",
@@ -11889,6 +11988,7 @@ Corpo JSON de `POST /images/describe`.
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `task` | não | string | default="<MORE_DETAILED_CAPTION>"; enum=["<MORE_DETAILED_CAPTION>", "<DETAILED_CAPTION>", "<CAPTION>"] | Prompt de caption do Florence-2. |
 
 Esquema JSON completo:
@@ -12010,6 +12110,18 @@ Esquema JSON completo:
       "title": "Service Tier",
       "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
       "default": "auto"
+    },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md"
     },
     "task": {
       "type": "string",
@@ -12391,6 +12503,7 @@ Esquema JSON completo:
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. Não faz parte da Idempotency-Key: repetir a chave com outro `output_format` devolve o mesmo job, apenas renderizado no formato pedido (o padrão gravado no job é o da primeira tentativa). |
 | `wait` | não | boolean | default=false |  |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 | `mode` | sim | string | const="full" |  |
 | `full_options` | não | [ImageFullOptions](#model-imagefulloptions) |  |  |
 | `datalake` | não | [Destination](#model-destination) / null |  |  |
@@ -12513,6 +12626,18 @@ Esquema JSON completo:
       "title": "Service Tier",
       "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
       "default": "auto"
+    },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md"
     },
     "mode": {
       "type": "string",
@@ -13398,6 +13523,7 @@ chamador.
 | `output_format` | não | string | default="json"; enum=["json", "markdown"] | Formato da resposta e padrão de `GET /jobs/{job_id}/result`: `json` (padrão, o corpo de sempre) ou `markdown` (o mesmo resultado renderizado como `text/markdown; charset=utf-8`, sem `image_base64`). Vale para a resposta síncrona de sucesso (200); 202 (enfileirado), 504 e erros continuam JSON. Fica gravado no job: `GET /jobs/{job_id}/result` sem `?format=` usa este formato, e `?format=json` ou `?format=markdown` escolhe na leitura. |
 | `wait` | não | boolean | default=true | true (padrão) espera pelo resultado e responde 200, ou 504 com `job_id` quando passa de VISION_REQUEST_TIMEOUT_SECONDS. false cria o job e responde 202 com `job_id` na hora; o resultado sai em GET /jobs/{job_id} e GET /jobs/{job_id}/result. |
 | `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md |
 
 Esquema JSON completo:
 
@@ -13518,6 +13644,18 @@ Esquema JSON completo:
       "title": "Service Tier",
       "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
       "default": "auto"
+    },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando o job termina (`job.completed`, `job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md"
     }
   },
   "type": "object",

@@ -8,12 +8,14 @@ from datetime import datetime
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 from shared.error_catalog import CATALOG, render
 from shared.config import get_settings
 from shared.database import get_db, SessionLocal
 from shared.models import Job, JobStatus, LiveSession, User
+from shared import webhooks
+from shared.schemas import _tier_as_sent
 from shared.redis_client import get_redis_client
 from shared.elasticsearch_client import get_es_client
 from shared.tags import set_job_tags
@@ -39,6 +41,15 @@ class AudioFormat(BaseModel):
     channels: Literal[1] = 1
 
 
+LIVE_CALLBACK_URL_DESCRIPTION = (
+    "URL https que recebe um POST assinado quando a sessão termina: `job.completed` quando a "
+    "transcrição final é publicada, `job.failed` se a sessão falhar (cancelada: sem evento). Só "
+    "metadados; assinatura em `X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. "
+    "Hosts locais, redes privadas e credenciais na URL: 422 `INVALID_CALLBACK_URL`. "
+    "Detalhes: docs/features/webhooks.md"
+)
+
+
 class CreateSession(BaseModel):
     model_config = ConfigDict(extra='forbid')
     project: Optional[str] = None
@@ -51,6 +62,11 @@ class CreateSession(BaseModel):
     audio: AudioFormat = Field(default_factory=AudioFormat)
     protocol: Literal[1, 2] = 1
     diarize: bool = False
+    # Completion webhook (spec 0027): fires when the final transcript is published
+    # (job.completed) or the session fails (job.failed). Plain string: a bad URL is
+    # 422 INVALID_CALLBACK_URL, not the generic validation error
+    callback_url: Optional[str] = Field(None, description=LIVE_CALLBACK_URL_DESCRIPTION)
+    _callback_url_as_sent = field_validator('callback_url', mode='before')(_tier_as_sent)
 
     @model_validator(mode='before')
     @classmethod
@@ -79,6 +95,16 @@ def unavailable(code):
     # An unknown code keeps its code but says the generic "not ready" text.
     message = render(code if code in CATALOG else 'LIVE_NOT_READY')
     raise HTTPException(503, detail={'code': code, 'message': message}, headers={'Retry-After': '5'})
+
+
+def checked_callback_url(value):
+    """The session's `callback_url`, validated before anything is reserved or written (spec 0027)"""
+    if value is None or not value.strip():
+        return None
+    try:
+        return webhooks.validate_callback_url(value)
+    except webhooks.InvalidCallbackUrl as e:
+        raise HTTPException(422, detail={'code': 'INVALID_CALLBACK_URL', 'message': str(e)}) from None
 
 
 def availability_inputs(db):
@@ -141,6 +167,7 @@ def session_availability(response: Response, user: User = Depends(require('live.
 def create_session(body: CreateSession, request: Request, response: Response,
                    user: User = Depends(require('live.sessions.create')), db: Session = Depends(get_db)):
     settings = get_settings()
+    callback_url = checked_callback_url(body.callback_url)
     fields = LocationFields(body.project, body.project_id, body.folder, body.folder_id)
     plan = prepare_upload_location(db, user, request, fields)
     tags = parse_tags_or_422(body.tags)
@@ -162,7 +189,7 @@ def create_session(body: CreateSession, request: Request, response: Response,
         location = resolve_upload_location(db, user, plan, '/transcribe/live/sessions')
         job = Job(id=job_id, user_id=user.id, project_id=location.project_id, folder_id=location.folder_id,
             name=body.name, filename='live.pcm', source_type='audio', job_type='MAIN',
-            mime_type='application/octet-stream', status=JobStatus.PENDING)
+            mime_type='application/octet-stream', status=JobStatus.PENDING, callback_url=callback_url)
         db.add(job)
         db.flush()
         set_job_tags(job, tags)

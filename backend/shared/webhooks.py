@@ -1,5 +1,7 @@
 """
-Completion webhook of a job (`callback_url` on /upload, /convert and /transcribe).
+Completion webhook of a job (`callback_url` on every route that creates a job:
+/upload, /convert, /transcribe, /images/{describe,ocr,analyze,faces} and their
+/upload variants, /transcribe/live/sessions; spec 0027).
 
 When a MAIN job reaches COMPLETED, FAILED or PARTIAL and carries a `callback_url`,
 the platform POSTs a small signed JSON event to it (`job.completed`, `job.failed`,
@@ -8,7 +10,8 @@ the markdown: the receiver fetches `GET /jobs/{id}/result` with its own credenti
 
 A MAIN job becomes terminal in many places (the single-document path, the merge of
 a split PDF, the describe-figures stage, the stuck-job monitor, the engine ledger,
-every transcription failure path...). Instead of a call in each one, a Session
+every transcription failure path, the vision worker, the remote-engine ledger,
+the image_full finalize, a live session...). Instead of a call in each one, a Session
 listener watches every flush: a MAIN job whose `status` moved to a terminal value
 gets its `webhook_state` written *in the same transaction* (state "pending" and a
 delivery id), and once that transaction commits the delivery task is queued. So a
@@ -37,8 +40,9 @@ from datetime import datetime
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from sqlalchemy import event, inspect
+from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from shared.config import get_settings
 from shared.models import Job, JobStatus
@@ -205,6 +209,7 @@ def build_payload(job: Job, delivery_id: str, event_name: str) -> bytes:
             "status": status,
             "name": job.name,
             "type": "main",
+            "source_type": job.source_type,
             "project_id": job.project_id,
             "folder_id": job.folder_id,
             "created_at": _iso(job.created_at),
@@ -276,13 +281,52 @@ def schedule_current(db: Session, job: Job, *, url_changed: bool = True) -> bool
     return True
 
 
+def attach_callback(db: Session, job: Job, callback_url: Optional[str]) -> bool:
+    """
+    A later request for an existing job (a duplicate upload, an Idempotency-Key
+    replay) brought a `callback_url`: the job notifies that URL from now on (last
+    request wins) and, when it already finished, sends its terminal event to it
+    once `db` commits, unless this same URL already has that event pending or
+    delivered. Without a URL nothing changes. The caller commits.
+    """
+    if not callback_url:
+        return False
+    # Re-read the job under its row lock: the status this decides on is the committed
+    # one, not the one loaded earlier. A worker settling the job at the same moment
+    # either commits first (we see its terminal status and send the event here) or
+    # waits for this commit (its listener sees the URL, `_url_under_lock`).
+    locked = db.query(Job).filter(Job.id == job.id).populate_existing().with_for_update().first()
+    job = locked if locked is not None else job
+    url_changed = job.callback_url != callback_url
+    job.callback_url = callback_url
+    return schedule_current(db, job, url_changed=url_changed)
+
+
+def _url_under_lock(session: Session, job: Job) -> None:
+    """
+    A job turning terminal with no callback_url in memory: read the committed one
+    under the row lock, so a URL a replay attached since this job was loaded is not
+    missed (the other half of `attach_callback`'s lock). One primary-key read of the
+    row this flush is about to lock anyway.
+    """
+    url = session.connection().execute(
+        select(Job.callback_url).where(Job.id == job.id).with_for_update()).scalar()
+    if url:
+        set_committed_value(job, "callback_url", url)
+
+
 def _on_before_flush(session: Session, flush_context, instances) -> None:
-    for job in list(session.dirty) + list(session.new):
+    new = set(session.new)
+    for job in list(session.dirty) + list(new):
         if not isinstance(job, Job):
             continue
         try:
             added = inspect(job).attrs.status.history.added
-            if not added or event_for(added[0]) is None or not _wants_delivery(job):
+            if not added or event_for(added[0]) is None:
+                continue
+            if not job.callback_url and job not in new and job.job_type == "MAIN":
+                _url_under_lock(session, job)
+            if not _wants_delivery(job):
                 continue
             _arm(session, job)
         except Exception:  # never into the code that settles the job

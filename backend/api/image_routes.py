@@ -75,7 +75,9 @@ from shared.engines import dispatch as engine_dispatch
 from shared.models import Job, JobStatus as DBJobStatus, User, ImageAnalysisSubmission as Submission
 from shared.image_full import fingerprint
 from shared.redis_client import VISION_HEARTBEAT_TTL_SECONDS, get_redis_client
+from shared import webhooks
 from shared.schemas import (
+    CALLBACK_URL_DESCRIPTION,
     IMAGE_ANALYZE_PURGE_SOURCE_DESCRIPTION,
     IMAGE_PURGE_SOURCE_DESCRIPTION,
     ImageAnalyzeRequest,
@@ -203,6 +205,22 @@ def _error(
     }
     detail.update(extra or {})
     return HTTPException(status_code=status_code, detail=detail, headers=headers)
+
+
+def _checked_callback_url(value) -> Optional[str]:
+    """
+    The request's `callback_url`, validated (spec 0027), or None when it was not sent.
+
+    Refused in this family's envelope, `{"detail": {"error_code":
+    "INVALID_CALLBACK_URL", "message", "job_id": null}}`, before anything is written.
+    Not a str: a direct Python call passing the Form() default.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return webhooks.validate_callback_url(value)
+    except webhooks.InvalidCallbackUrl as e:
+        raise _error(422, "INVALID_CALLBACK_URL", text=str(e)) from None
 
 
 def parse_tags_or_422(raw) -> List[str]:
@@ -516,6 +534,7 @@ def _create_vision_job(
     output_format: str = "json",
     service_tier: Optional[str] = None,
     submission: Optional["_Idempotency"] = None,
+    callback_url: Optional[str] = None,
 ) -> Job:
     """
     Cria o job antes do despacho, exatamente como `/transcribe`.
@@ -529,6 +548,9 @@ def _create_vision_job(
     this same commit, before anything is dispatched, so two identical requests
     racing make one job. The loser gets `_IdempotencyRaceLost` (nothing of its
     own was kept) and replays the winner's job.
+
+    `callback_url` is written in the creating commit (never after): a fast settle
+    must already see it for its completion webhook (shared/webhooks.py).
     """
     created_at = datetime.utcnow()
 
@@ -547,6 +569,7 @@ def _create_vision_job(
         project_id=location.project_id if location else None,
         folder_id=location.folder_id if location else None,
         service_tier=service_tier,
+        callback_url=callback_url,
     )
     try:
         db.add(db_job)
@@ -741,6 +764,7 @@ async def _run_vision(
     tier: Optional["service_tiers.Resolution"] = None,
     idempotency_key: Optional[str] = None,
     location_fields: Optional[LocationFields] = None,
+    callback_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Valida, cria o job, despacha e espera — para os quatro pontos de entrada.
@@ -752,6 +776,9 @@ async def _run_vision(
     `idempotency_key` (the optional Idempotency-Key header): a repeated request
     with the same key answers from the job the key already points at instead of
     creating another one (see `_replay`). Without it nothing below changes.
+
+    `callback_url` (already validated by the route) is stored on the new job; a
+    replay attaches it to the existing job instead (`webhooks.attach_callback`).
     """
     mime = _validate_image_bytes(image_bytes)
     safe_name = _safe_filename(filename, mime)
@@ -768,7 +795,7 @@ async def _run_vision(
             _lookup_submission, db, current_user.id, submission.key_hash, submission.request_hash)
         if submission.previous is not None and not submission.previous.failed:
             return await _replay(kind, submission.previous.job_id, image_bytes, mime, checksum, safe_name,
-                                 db, wait, tier, plan)
+                                 db, wait, tier, plan, callback_url)
 
     # Get-or-add only once the image is known to be valid
     location = (
@@ -790,6 +817,7 @@ async def _run_vision(
         purge_source=purge_source,
         output_format=output_format,
         service_tier=tier.applied if tier is not None else None,
+        callback_url=callback_url,
     )
     try:
         if submission is None:
@@ -805,7 +833,8 @@ async def _run_vision(
             _lookup_submission, db, current_user.id, submission.key_hash, submission.request_hash)
         if previous is None or previous.failed:
             raise _error(503, 'IMAGE_SUBMISSION_CONFLICT')
-        return await _replay(kind, previous.job_id, image_bytes, mime, checksum, safe_name, db, wait, tier, plan)
+        return await _replay(kind, previous.job_id, image_bytes, mime, checksum, safe_name, db, wait, tier, plan,
+                             callback_url)
 
     logger.info(
         f"VISION {kind.upper()} JOB created: {job_id} | user: {current_user.username} "
@@ -1067,13 +1096,28 @@ def _claim_submission(db: Session, user_id: str, job_id: str, submission: _Idemp
         raise _AttemptRace()
 
 
-def _replay_job(db: Session, job_id: str, source: Optional[str]) -> Dict[str, Any]:
-    """What a replay answers with, read from the existing job (not from the repeated request)"""
+def _flex_job_of(db: Session, job_id: str) -> bool:
+    found = db.get(Job, job_id)
+    return found is not None and service_tiers.of(found.service_tier) == service_tiers.FLEX
+
+
+def _replay_job(db: Session, job_id: str, source: Optional[str],
+                callback_url: Optional[str] = None) -> Dict[str, Any]:
+    """
+    What a replay answers with, read from the existing job (not from the repeated request).
+
+    A `callback_url` in the replay is attached to that job as /upload does for a
+    duplicate (`webhooks.attach_callback`): last URL wins, a job that already
+    finished sends its event to a new URL now, the same URL never gets it twice.
+    """
     from shared.models import Folder, Project
     from shared.schemas import UploadFolderInfo, UploadProjectInfo
     job = db.get(Job, job_id)
     if job is None:  # deleted since the key was looked up
         raise _error(410, 'IMAGE_JOB_DELETED')
+    if callback_url:
+        webhooks.attach_callback(db, job, callback_url)
+        db.commit()
     project = db.get(Project, job.project_id) if job.project_id else None
     folder = db.get(Folder, job.folder_id) if job.folder_id else None
     return {
@@ -1137,7 +1181,7 @@ async def _wait_for_existing_job(bind, job_id: str, timeout_seconds: float) -> O
 
 
 async def _replay(kind, job_id, image_bytes, mime, checksum, safe_name, db, wait, tier,
-                  plan: Optional[UploadPlan]) -> Dict[str, Any]:
+                  plan: Optional[UploadPlan], callback_url: Optional[str] = None) -> Dict[str, Any]:
     """
     A repeated request answered from the job its Idempotency-Key points at: nothing
     is created or dispatched. wait=false: the same 202 body with that job_id.
@@ -1145,7 +1189,10 @@ async def _replay(kind, job_id, image_bytes, mime, checksum, safe_name, db, wait
     stored result when it already completed); on timeout the normal 504 with job_id.
     The image echoed is the request's own (its sha256 is part of the key).
     """
-    job = await run_in_threadpool(_replay_job, db, job_id, getattr(plan, "source", None))
+    refused = wait and kind in ("describe", "ocr") and await run_in_threadpool(_flex_job_of, db, job_id)
+    # A replay refused below (REQUIRES_ASYNC) changes nothing on the job, its URL included
+    job = await run_in_threadpool(_replay_job, db, job_id, getattr(plan, "source", None),
+                                  None if refused else callback_url)
     tier_fields = {} if tier is None else {
         "service_tier_requested": tier.requested, "service_tier": service_tiers.of(job["service_tier"])}
     logger.info(f"VISION {kind.upper()} replay of job {job_id} (Idempotency-Key)")
@@ -1252,6 +1299,7 @@ async def describe_image(
     """
     _require_vision_enabled()
 
+    callback_url = _checked_callback_url(request.callback_url)
     tier = resolve_service_tier(http_request, current_user, db, request.service_tier, request.wait)
     tags = parse_tags_or_422(request.tags)
     plan = _plan_location(db, current_user, http_request, _json_location(request))
@@ -1272,6 +1320,7 @@ async def describe_image(
         tier=tier,
         idempotency_key=idempotency_key,
         location_fields=_json_location(request),
+        callback_url=callback_url,
     )
     return _describe_response(common, request.task, request.output_format, request.wait)
 
@@ -1317,6 +1366,7 @@ async def analyze_image(request: ImageFullAnalyzeRequest | ImageAnalyzeRequest, 
     erros continuam JSON. Não entra na Idempotency-Key.
     """
     _require_vision_enabled()
+    request.callback_url = _checked_callback_url(request.callback_url)
     tier = resolve_service_tier(http_request, current_user, db, request.service_tier, request.wait)
     if isinstance(request, ImageFullAnalyzeRequest):
         from api.image_full_routes import run_full
@@ -1331,7 +1381,8 @@ async def analyze_image(request: ImageFullAnalyzeRequest | ImageAnalyzeRequest, 
         filename=request.filename, task=request.task, current_user=current_user, db=db, tags=tags,
         plan=plan, path=http_request.url.path, options=options.model_dump(), wait=request.wait,
         purge_source=request.purge_source, output_format=request.output_format, tier=tier,
-        idempotency_key=idempotency_key, location_fields=_json_location(request))
+        idempotency_key=idempotency_key, location_fields=_json_location(request),
+        callback_url=request.callback_url)
     return _analyze_response(common, request.wait, request.output_format)
 
 
@@ -1353,6 +1404,7 @@ async def analyze_image_upload(
     purge_source: bool = Form(False, description=IMAGE_ANALYZE_PURGE_SOURCE_DESCRIPTION),
     output_format: ImageOutputFormat = Form("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION + IMAGE_OUTPUT_FORMAT_IDEMPOTENCY),
     service_tier: Optional[str] = Form("auto", description=service_tiers.DESCRIPTION),
+    callback_url: Optional[str] = Form(None, description=CALLBACK_URL_DESCRIPTION),
     http_request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("images.analyze")), db: Session = Depends(get_db),
@@ -1371,11 +1423,12 @@ async def analyze_image_upload(
     _require_vision_enabled()
     if mode not in ('single', 'full'):
         raise _error(422, 'INVALID_VISION_OPTIONS', key='IMAGE_MODE_INVALID')
+    callback_url = _checked_callback_url(callback_url)
     tier = resolve_service_tier(http_request, current_user, db, service_tier, wait)
     if mode == 'full':
         from api.image_full_routes import run_full
         fields = await http_request.form()
-        allowed = {'file', 'mode', 'full_options', 'datalake', 'wait', 'tags', 'purge_source', 'output_format', 'project', 'project_id', 'folder', 'folder_id', 'service_tier'}
+        allowed = {'file', 'mode', 'full_options', 'datalake', 'wait', 'tags', 'purge_source', 'output_format', 'project', 'project_id', 'folder', 'folder_id', 'service_tier', 'callback_url'}
         if set(fields) - allowed:
             raise _error(422, 'INVALID_VISION_OPTIONS', key='IMAGE_FIELDS_INCOMPATIBLE_FULL',
                          fields=', '.join(sorted(set(fields)-allowed)))
@@ -1383,7 +1436,7 @@ async def analyze_image_upload(
             full = ImageFullAnalyzeRequest(mode='full', image_base64='multipart', filename=file.filename,
                 full_options=json.loads(full_options) if full_options else {},
                 datalake=json.loads(datalake) if datalake else None, wait=wait, purge_source=purge_source,
-                output_format=output_format,
+                output_format=output_format, callback_url=callback_url,
                 **{key: getattr(location, key) for key in ("project", "project_id", "folder", "folder_id")})
         except (ValueError, TypeError) as exc:
             raise _error(422, 'INVALID_VISION_OPTIONS', detail=str(exc)) from exc
@@ -1406,7 +1459,7 @@ async def analyze_image_upload(
         task=options.task, current_user=current_user, db=db, tags=tag_list,
         plan=plan, path=http_request.url.path, options=options.model_dump(), wait=wait,
         purge_source=purge_source, output_format=output_format, tier=tier,
-        idempotency_key=idempotency_key, location_fields=location)
+        idempotency_key=idempotency_key, location_fields=location, callback_url=callback_url)
     return _analyze_response(common, wait, output_format)
 
 
@@ -1428,6 +1481,7 @@ async def describe_image_upload(
     output_format: ImageOutputFormat = Form("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION),
     wait: bool = Form(True, description=IMAGE_WAIT_DESCRIPTION),
     service_tier: Optional[str] = Form("auto", description=service_tiers.DESCRIPTION),
+    callback_url: Optional[str] = Form(None, description=CALLBACK_URL_DESCRIPTION),
     http_request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("images.analyze")),
@@ -1448,6 +1502,7 @@ async def describe_image_upload(
     if task not in VISION_CAPTION_TASKS:
         raise _error(422, "UNSUPPORTED_CAPTION_TASK", task=task)
 
+    callback_url = _checked_callback_url(callback_url)
     tier = resolve_service_tier(http_request, current_user, db, service_tier, wait)
     tag_list = parse_tags_or_422(tags)
     plan = _plan_location(db, current_user, http_request, location)
@@ -1468,6 +1523,7 @@ async def describe_image_upload(
         tier=tier,
         idempotency_key=idempotency_key,
         location_fields=location,
+        callback_url=callback_url,
     )
     return _describe_response(common, task, output_format, wait)
 
@@ -1501,6 +1557,7 @@ async def ocr_image(
     """
     _require_vision_enabled()
 
+    callback_url = _checked_callback_url(request.callback_url)
     tier = resolve_service_tier(http_request, current_user, db, request.service_tier, request.wait)
     tags = parse_tags_or_422(request.tags)
     plan = _plan_location(db, current_user, http_request, _json_location(request))
@@ -1521,6 +1578,7 @@ async def ocr_image(
         tier=tier,
         idempotency_key=idempotency_key,
         location_fields=_json_location(request),
+        callback_url=callback_url,
     )
     return _ocr_response(common, request.output_format, request.wait)
 
@@ -1536,6 +1594,7 @@ async def ocr_image_upload(
     output_format: ImageOutputFormat = Form("json", description=IMAGE_OUTPUT_FORMAT_DESCRIPTION),
     wait: bool = Form(True, description=IMAGE_WAIT_DESCRIPTION),
     service_tier: Optional[str] = Form("auto", description=service_tiers.DESCRIPTION),
+    callback_url: Optional[str] = Form(None, description=CALLBACK_URL_DESCRIPTION),
     http_request: Request = None,
     location: LocationFields = Depends(upload_location_form),
     current_user: User = Depends(require("images.analyze")),
@@ -1544,6 +1603,7 @@ async def ocr_image_upload(
     """Igual a `POST /images/ocr`, com a imagem em `multipart/form-data`."""
     _require_vision_enabled()
 
+    callback_url = _checked_callback_url(callback_url)
     tier = resolve_service_tier(http_request, current_user, db, service_tier, wait)
     tag_list = parse_tags_or_422(tags)
     plan = _plan_location(db, current_user, http_request, location)
@@ -1564,6 +1624,7 @@ async def ocr_image_upload(
         tier=tier,
         idempotency_key=idempotency_key,
         location_fields=location,
+        callback_url=callback_url,
     )
     return _ocr_response(common, output_format, wait)
 

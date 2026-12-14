@@ -1,12 +1,23 @@
 # Webhook de conclusão de job
 
-`POST /upload`, `POST /convert` e `POST /transcribe` aceitam o campo `callback_url`. Quando o
-job principal termina, a plataforma envia um `POST` assinado a essa URL, em vez de você
-consultar `GET /jobs/{job_id}` em loop. Disponível desde a API 1.7.0.
+Toda rota que cria um job aceita o campo `callback_url`. Quando o job principal termina, a
+plataforma envia um `POST` assinado a essa URL, em vez de você consultar `GET /jobs/{job_id}`
+em loop. Documentos e transcrição desde a API 1.7.0; imagens, análise facial e sessões ao
+vivo desde a versão seguinte à 1.22.0.
 
-Fora do escopo desta versão: as rotas `/images/*`, a análise facial e as sessões ao vivo;
-eventos dos jobs filhos (`SPLIT`, `PAGE`, `MERGE`); rotação do segredo; endpoint de log de
-entregas; reenvio manual.
+| Rota | Onde vai `callback_url` |
+|---|---|
+| `POST /upload`, `POST /convert`, `POST /transcribe` | campo do formulário |
+| `POST /images/describe`, `/images/ocr`, `/images/analyze` (`mode=single` e `mode=full`), `/images/faces` | campo do corpo JSON |
+| `POST /images/describe/upload`, `/images/ocr/upload`, `/images/analyze/upload`, `/images/faces/upload` | campo do formulário |
+| `POST /transcribe/live/sessions` | campo do corpo JSON |
+
+O refazer de uma página (`POST /jobs/{id}/pages/{n}/retry`) não cria job: o novo término do
+job pai gera um evento novo para a URL que ele já tem.
+
+Fora do escopo: evento por lote (agregue pelos eventos de cada job); `callback_url` padrão por
+API key; eventos dos jobs filhos (`SPLIT`, `PAGE`, `MERGE`) e dos passos de `mode=full`;
+rotação do segredo; endpoint de log de entregas; reenvio manual.
 
 ## Como pedir
 
@@ -17,8 +28,14 @@ curl -X POST http://localhost:8000/upload \
   -F "callback_url=https://app.exemplo.com/hooks/ingestify"
 ```
 
-A URL é validada antes de qualquer arquivo ser gravado. Recusa com `422`
-`{"detail": {"code": "INVALID_CALLBACK_URL", "message": "..."}}` quando:
+A URL é validada antes de qualquer arquivo, job ou chave de idempotência ser gravado. Recusa
+com `422` no envelope de erro de cada família:
+
+- documentos, transcrição e sessões ao vivo:
+  `{"detail": {"code": "INVALID_CALLBACK_URL", "message": "..."}}`;
+- rotas `/images/*`: `{"detail": {"error_code": "INVALID_CALLBACK_URL", "message": "...", "job_id": null}}`.
+
+A recusa acontece quando:
 
 - o esquema não é `https` (`http` só com `WEBHOOK_ALLOW_HTTP=true`, para desenvolvimento);
 - não há host, ou há usuário/senha na URL, ou a URL passa de 2048 caracteres;
@@ -31,9 +48,24 @@ Nomes que resolvem para endereço privado só podem ser vistos na hora do envio:
 recusada ali (`last_error: CALLBACK_URL_NOT_PUBLIC`), sem abrir conexão. O fragmento (`#...`)
 é descartado.
 
-Arquivo repetido no mesmo projeto: o job existente é devolvido (`duplicate: true`) e passa a
-notificar a URL do último pedido; se já terminou, o evento sai na hora. Repetir o pedido com
-a mesma URL não envia de novo.
+### Pedido repetido (arquivo duplicado ou `Idempotency-Key`)
+
+A mesma regra vale para um arquivo repetido no mesmo projeto (`duplicate: true`) e para uma
+repetição com a mesma `Idempotency-Key` nas rotas de imagem:
+
+- `callback_url` **não** faz parte da chave: repetir com outra URL não gera
+  `409 IMAGE_IDEMPOTENCY_KEY_REUSED`;
+- repetição **com** `callback_url`: o job existente passa a notificar a URL do último pedido.
+  Se já terminou, o evento sai na hora para essa URL, uma vez. Repetir com a mesma URL não
+  envia de novo (o mesmo término já está `pending` ou `delivered` para ela);
+- repetição **sem** `callback_url`: a URL gravada continua valendo;
+- repetição depois de uma tentativa `failed` (Idempotency-Key): é uma tentativa nova (job
+  novo), com a URL deste pedido.
+- repetição recusada (por exemplo `wait=true` de um job flex, 422 `REQUIRES_ASYNC`): não muda
+  nada, nem a URL.
+
+Uma repetição que anexa a URL no mesmo instante em que o job termina não perde o evento: a
+repetição e o worker leem o job sob o lock da linha, e um dos dois o arma.
 
 ## O evento
 
@@ -50,6 +82,7 @@ nunca vai no corpo, busque-o em `GET /jobs/{job_id}/result` com as suas credenci
     "status": "completed",
     "name": "contrato.pdf",
     "type": "main",
+    "source_type": "file",
     "project_id": "…", "folder_id": null,
     "created_at": "2026-10-01T08:00:00", "completed_at": "2026-10-01T09:00:00",
     "total_pages": 12, "pages_completed": 12, "pages_failed": 0,
@@ -63,7 +96,24 @@ nunca vai no corpo, busque-o em `GET /jobs/{job_id}/result` com as suas credenci
 |---|---|
 | `job.completed` | O job terminou com sucesso. |
 | `job.failed` | Falhou depois de esgotadas as tentativas automáticas. `data.error` traz `code` e `message`. |
-| `job.partial` | Terminou com lacunas (páginas que falharam). `data.error` explica. |
+| `job.partial` | Terminou com lacunas: páginas que falharam (documentos) ou tarefas que falharam (`/images/analyze` com `mode=full`, `/images/faces`). `data.error` explica. |
+
+`data.source_type` diz o tipo do job: `file`, `url`, `gdrive`, `dropbox` (documentos),
+`audio` (transcrição e sessões ao vivo) ou `image` (rotas `/images/*`). Em jobs de imagem e ao vivo,
+`total_pages`, `pages_completed` e `pages_failed` são `null`. Numa falha de visão, `data.error.code`
+pode vir `null`, e `message` traz o texto do erro.
+
+| Job | Eventos possíveis |
+|---|---|
+| Documento, transcrição | `job.completed`, `job.failed`, `job.partial` |
+| `describe`, `ocr`, `analyze` (`mode=single`) | `job.completed`, `job.failed` |
+| `analyze` (`mode=full`), `faces` | `job.completed`, `job.failed`, `job.partial` (final: não há retry automático de tarefa) |
+| Sessão ao vivo | `job.completed` (transcrição final publicada), `job.failed` |
+
+O evento sai do término do job, qualquer que seja o motor que o executou (worker local,
+motor remoto, Colab): não depende de `wait` nem de `service_tier`. Um pedido com `wait=true`
+que termina dentro do prazo também gera o evento. Um job que falha já na requisição (503 com
+`job_id`, por exemplo broker fora do ar) também gera `job.failed`.
 
 Um job com tentativa automática pela frente (retry do Celery) **não** gera evento: só o
 resultado final conta. Job `cancelled` também não gera evento. Um PDF dividido gera um evento só, depois do merge (e, com
@@ -129,7 +179,8 @@ Seis tentativas no total, com 30 s, 2 min, 10 min, 30 min e 2 h entre elas. A co
 para o endereço IP já validado (sem resolver o nome de novo), com o `Host` e o SNI originais,
 o que impede DNS rebinding.
 
-`GET /jobs/{job_id}` traz o bloco `webhook` (só em jobs principais com `callback_url`):
+`GET /jobs/{job_id}` traz o bloco `webhook` (só em jobs principais com `callback_url`, de
+qualquer tipo):
 
 ```json
 "webhook": {"url_host": "app.exemplo.com", "status": "delivered", "attempts": 1,
