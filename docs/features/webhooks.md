@@ -61,6 +61,8 @@ repetição com a mesma `Idempotency-Key` nas rotas de imagem:
 - repetição **sem** `callback_url`: a URL gravada continua valendo;
 - repetição depois de uma tentativa `failed` (Idempotency-Key): é uma tentativa nova (job
   novo), com a URL deste pedido.
+- repetição recusada (por exemplo `wait=true` de um job flex, 422 `REQUIRES_ASYNC`): não muda
+  nada, nem a URL.
 
 Mande a URL já no primeiro pedido. Uma repetição que anexa a URL no mesmo instante em que o
 job termina pode perder o evento (ver "Limites conhecidos").

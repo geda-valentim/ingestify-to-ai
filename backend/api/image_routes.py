@@ -1096,6 +1096,11 @@ def _claim_submission(db: Session, user_id: str, job_id: str, submission: _Idemp
         raise _AttemptRace()
 
 
+def _flex_job_of(db: Session, job_id: str) -> bool:
+    found = db.get(Job, job_id)
+    return found is not None and service_tiers.of(found.service_tier) == service_tiers.FLEX
+
+
 def _replay_job(db: Session, job_id: str, source: Optional[str],
                 callback_url: Optional[str] = None) -> Dict[str, Any]:
     """
@@ -1184,7 +1189,10 @@ async def _replay(kind, job_id, image_bytes, mime, checksum, safe_name, db, wait
     stored result when it already completed); on timeout the normal 504 with job_id.
     The image echoed is the request's own (its sha256 is part of the key).
     """
-    job = await run_in_threadpool(_replay_job, db, job_id, getattr(plan, "source", None), callback_url)
+    refused = wait and kind in ("describe", "ocr") and await run_in_threadpool(_flex_job_of, db, job_id)
+    # A replay refused below (REQUIRES_ASYNC) changes nothing on the job, its URL included
+    job = await run_in_threadpool(_replay_job, db, job_id, getattr(plan, "source", None),
+                                  None if refused else callback_url)
     tier_fields = {} if tier is None else {
         "service_tier_requested": tier.requested, "service_tier": service_tiers.of(job["service_tier"])}
     logger.info(f"VISION {kind.upper()} replay of job {job_id} (Idempotency-Key)")

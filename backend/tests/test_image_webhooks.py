@@ -363,6 +363,20 @@ def test_a_replay_of_a_failed_attempt_is_a_new_job_with_the_new_url(env, queued)
     assert [j for j, _ in queued] == [failed, new]
 
 
+@pytest.mark.parametrize("route", ["/images/describe", "/images/analyze/full"])
+def test_a_replay_refused_as_requires_async_leaves_the_url_alone(env, queued, route):
+    env.run_now = False
+    job_id = job_id_of(post(env, route, URL, key="radar-8", wait=False))
+    with env.Session() as db:
+        db.get(Job, job_id).service_tier = "flex"  # the job it replays runs at flex
+        db.commit()
+
+    refused = post(env, route, OTHER, key="radar-8", wait=True)
+
+    assert refused.status_code == 422, refused.text
+    assert job(env, job_id).callback_url == URL and queued == []
+
+
 # ---------------------------------------------------------------------------
 # GET /jobs/{id}
 # ---------------------------------------------------------------------------

@@ -65,7 +65,7 @@ def lookup(db, user_id, key_hash, request_hash):
     return Previous(row=row, job_id=row.job_id, attempt=row.attempt or 1, failed=job.status == JobStatus.FAILED)
 
 
-def _attach_callback(db, job_id, callback_url):
+def _attach_callback(db, job_id, callback_url, wait=False):
     """
     A replay's `callback_url` (validated by the route) on the job it returns, as
     /upload does for a duplicate: last URL wins, a finished job sends its event to a
@@ -73,9 +73,10 @@ def _attach_callback(db, job_id, callback_url):
     """
     if not callback_url:
         return
-    from shared import webhooks
+    from shared import service_tiers, webhooks
     job = db.get(Job, job_id)
-    if job is not None:
+    # wait=true on a flex job is refused by run_full (REQUIRES_ASYNC): it changes nothing
+    if job is not None and not (wait and service_tiers.of(job.service_tier) == service_tiers.FLEX):
         webhooks.attach_callback(db, job, callback_url)
         db.commit()
 
@@ -114,7 +115,7 @@ def submit(request, http_request, image_bytes, filename, current_user, db, tags,
     callback_url = getattr(request, 'callback_url', None)
     previous = lookup(db, current_user.id, key_hash, request_hash)
     if previous is not None and not previous.failed:
-        _attach_callback(db, previous.job_id, callback_url)
+        _attach_callback(db, previous.job_id, callback_url, getattr(request, 'wait', False))
         return previous.job_id, previous.attempt
     face_models = []
     if standalone_faces or raw_options.get('profile') == 'image-full-v2':
@@ -205,7 +206,7 @@ def submit(request, http_request, image_bytes, filename, current_user, db, tags,
         previous = lookup(db, current_user.id, key_hash, request_hash)
         if previous is None or previous.failed:
             raise _error(503, 'IMAGE_SUBMISSION_CONFLICT')
-        _attach_callback(db, previous.job_id, callback_url)
+        _attach_callback(db, previous.job_id, callback_url, getattr(request, 'wait', False))
         return previous.job_id, previous.attempt
     except Exception as exc:
         db.rollback()
