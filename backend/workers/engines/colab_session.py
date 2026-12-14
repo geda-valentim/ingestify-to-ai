@@ -338,7 +338,7 @@ class Manager:
 
     # --- deciding (CA4, CA5, CA7, CA12) ------------------------------------------------------
 
-    def problem(self, engine: Engine) -> Optional[str]:
+    def problem(self, engine: Engine, has_work: bool = False) -> Optional[str]:
         """Why the engine must not hold a session now (None: it may)"""
         now = self.utcnow()
         if engine.status != "active":
@@ -373,7 +373,13 @@ class Manager:
             # and the idle time it may still spend before stopping, plus one item (CA12)
             accrued = max(Decimal(str(max(self.clock() - self.started_unix, 0.0))) * self.rate - self.attributed_usd,
                           Decimal("0"))
-            need = colab.round_up(accrued + Decimal(s.idle_stop_seconds) * rate) + colab.estimate(engine.config, 1)
+            if has_work:
+                # Reservations are waiting: they are already funded (headroom counts them), so only
+                # the time not charged yet must fit; the idle window is asked for once they ran
+                need = colab.round_up(accrued)
+            else:
+                need = (colab.round_up(accrued + Decimal(s.idle_stop_seconds) * rate)
+                        + colab.estimate(engine.config, 1))
         if room is None or room < need:
             return "the engine's budget for the period is used up"  # CA12
         return None
@@ -585,7 +591,7 @@ class Manager:
 
     def serve(self, engine: Engine) -> float:
         s = colab.settings(engine.config)
-        problem = self.problem(engine)
+        problem = self.problem(engine, has_work=bool(self.reserved_ids(1)))
         if problem:
             self.stop(engine, problem)
             return IDLE_POLL_SECONDS

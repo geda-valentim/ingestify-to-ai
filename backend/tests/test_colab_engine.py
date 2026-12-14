@@ -1055,3 +1055,18 @@ def test_new_credentials_stop_the_live_session_with_the_old_adapter(cw):
     cw.manager.cycle()
     assert len(cw.transport.named("unassign")) == 1 and cw.manager.handle is None
     assert cw.manager.adapter is not old
+
+
+def test_funded_reservations_run_even_when_the_idle_window_no_longer_fits(cw):
+    items = open_session(cw)
+    tick(cw)  # 3 reservations
+    with cw.Session() as db:
+        from shared.engines import budget
+        engine = db.get(Engine, COLAB)
+        period = budget.period_start(engine, cw.clock2.utcnow())
+        reserved = budget.reserved(db, COLAB, period)
+        # Just enough for what is reserved and a little time, not for a further idle window
+        engine.limit_usd = reserved + Decimal("0.001")
+        db.commit()
+    cw.manager.cycle()
+    assert all(cw.item(item).state == "done" for item, _ in items)
