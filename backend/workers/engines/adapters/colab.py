@@ -139,6 +139,10 @@ def bootstrap_code(cli: bool = False) -> str:
         "import base64 as _b, json as _j, os as _o, subprocess as _s, sys as _y",
         f"_d = {colab_runner.install_dir()!r}",
         "_o.makedirs(_d, exist_ok=True)",
+        # No progress bars on stdout; no lookup of an HF_TOKEN in the Colab UI vault (it times
+        # out outside the UI: seen in the live smoke of 2026-12-14); the model is public
+        "_o.environ.update(HF_HUB_DISABLE_PROGRESS_BARS='1', HF_HUB_DISABLE_IMPLICIT_TOKEN='1', "
+        "TRANSFORMERS_VERBOSITY='error')",
         f"for _n, _c in {files!r}.items():",
         "    open(_o.path.join(_d, _n), 'wb').write(_b.b64decode(_c))",
         f"_p = _s.run([_y.executable, '-m', 'pip', 'install', '-q', *{list(PINS)!r}], capture_output=True, text=True)",
