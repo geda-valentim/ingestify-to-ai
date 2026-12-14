@@ -104,7 +104,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 #   mode=single: a same-key retry returns the existing job instead of redoing the work; #171)
 # 1.23.0: minor (optional callback_url on every job-creating route: images describe/ocr/analyze/faces
 #   and live transcription sessions; event body gains data.source_type; #175)
-API_VERSION = "1.23.0"
+# 1.23.1: patch (internal: colab engine for flex vision in blocks, spec 0026; flex-only route
+#   steps; no client-facing contract change; #174 #176 #177)
+API_VERSION = "1.23.1"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
