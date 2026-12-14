@@ -280,8 +280,16 @@ class Manager:
             room = budget.headroom(db, engine, budget.period_start(engine, now))
         finally:
             db.close()
-        need = colab.round_up(Decimal(str(colab.settings(engine.config).open_seconds))
-                              * colab.rate_usd_per_s(engine.config)) + colab.estimate(engine.config, 1)
+        rate = colab.rate_usd_per_s(engine.config)
+        s = colab.settings(engine.config)
+        if self.handle is None:  # an opening and one item
+            need = colab.round_up(Decimal(str(s.open_seconds)) * rate) + colab.estimate(engine.config, 1)
+        else:
+            # The live session's time not charged to an item yet (its idle_tail is booked at the stop)
+            # and the idle time it may still spend before stopping, plus one item (CA12)
+            accrued = max(Decimal(str(max(self.clock() - self.started_unix, 0.0))) * self.rate - self.attributed_usd,
+                          Decimal("0"))
+            need = colab.round_up(accrued + Decimal(s.idle_stop_seconds) * rate) + colab.estimate(engine.config, 1)
         if room is None or room < need:
             return "the engine's budget for the period is used up"  # CA12
         return None
@@ -1001,6 +1009,24 @@ def on_execute_message(usage: EngineUsage, engine: Engine, *, session_factory=No
     holder = f"{ledger.holder_id()}:{threading.get_ident()}"
     if not ledger.take_over(usage.id, holder, usage.heartbeat_at, session_factory=session_factory, now=now):
         return "busy"
+
+    def state_of(db):
+        d = ledger.dispatch_of(db, usage)
+        return ledger.subject_state(db, usage.subject_type, usage.subject_id, usage.job_id,
+                                    ledger.page_number_of(d))[0]
+    state = ledger.run_txn(session_factory, state_of)
+    if state == "completed":
+        # finish() persisted the result before the manager died: the item is done, never run again
+        ledger.settle_succeeded(usage.id, holder, measured_seconds=0, session_factory=session_factory,
+                                actual_usd=Decimal("0"), cost_basis="shared")
+        remote_vision.release(usage.job_id)
+        return "succeeded:colab"
+    if state == "closed":
+        # Cancelled (or failed for good) meanwhile: the job keeps its state, the item is done
+        ledger.settle_closed(usage.id, holder, outcome="cancelled", counts=False, session_factory=session_factory,
+                             actual_usd=Decimal("0"), cost_basis="shared", error_code="CANCELLED")
+        remote_vision.release(usage.job_id)
+        return "cancelled:colab"
     change = remote._fail(usage, engine, holder,
                           EngineError(ErrorCode.TRANSIENT, "the colab session holding this item was lost"),
                           None, Decimal("0"), time.monotonic(), session_factory, clock)

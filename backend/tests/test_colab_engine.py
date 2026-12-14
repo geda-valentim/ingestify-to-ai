@@ -717,3 +717,37 @@ def test_images_too_large_for_a_block_never_open_a_session(cw):
             db.commit()
     cw.manager.cycle()
     assert cw.transport.named("assign") == []
+
+
+def test_a_takeover_never_requeues_a_cancelled_or_completed_job(cw):
+    (item1, job1), (item2, job2), (item3, job3) = open_session(cw)
+    tick(cw)
+    from shared.engines import ledger
+    for usage_id in cw.manager._claim(cw.manager.reserved_ids(10)):
+        ledger.record_call(usage_id, "test-holder", "ingestify-colab_1-x#1", cw.clock2.utcnow(),
+                           cw.clock2.utcnow() + timedelta(seconds=300), session_factory=cw.Session)
+    with cw.Session() as db:
+        rows = {u.job_id: u.id for u in db.query(EngineUsage).filter(EngineUsage.engine_id == COLAB,
+                                                                      EngineUsage.status == "running")}
+        db.get(Job, job1).status = JobStatus.CANCELLED
+        db.get(Job, job2).status = JobStatus.COMPLETED
+        db.commit()
+    when = cw.clock2.utcnow() + timedelta(seconds=200)
+
+    def run(job):
+        return remote.run(rows[job], session_factory=cw.Session, celery=cw.celery, redis_client=cw.redis,
+                          now=lambda: when)
+    assert run(job1) == "cancelled:colab" and cw.job(job1).status == JobStatus.CANCELLED
+    assert run(job2) == "succeeded:colab" and cw.job(job2).status == JobStatus.COMPLETED
+    assert run(job3) == "requeued:colab" and cw.item(item3).state == "waiting"
+    assert cw.item(item1).state == "done" and cw.item(item2).state == "done"
+
+
+def test_a_live_session_stops_before_its_unbooked_time_overruns_the_budget(cw):
+    open_session(cw)
+    with cw.Session() as db:
+        db.get(Engine, COLAB).limit_usd = Decimal("0.01")
+        db.commit()
+    cw.clock2.advance(300)  # about US$ 0.011 accrued at the session rate, not booked yet
+    cw.manager.cycle()
+    assert cw.manager.handle is None and len(cw.transport.named("unassign")) == 1
