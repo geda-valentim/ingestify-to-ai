@@ -282,8 +282,11 @@ class Manager:
             db.close()
         rate = colab.rate_usd_per_s(engine.config)
         s = colab.settings(engine.config)
-        if self.handle is None:  # an opening and one item
-            need = colab.round_up(Decimal(str(s.open_seconds)) * rate) + colab.estimate(engine.config, 1)
+        if self.handle is None:
+            # An opening, then what a live session needs (below) right after it: the idle window
+            # and one item - so a session that opens is never stopped before its first block
+            need = (colab.round_up((Decimal(str(s.open_seconds)) + Decimal(s.idle_stop_seconds)) * rate)
+                    + colab.estimate(engine.config, 1))
         else:
             # The live session's time not charged to an item yet (its idle_tail is booked at the stop)
             # and the idle time it may still spend before stopping, plus one item (CA12)
@@ -572,20 +575,22 @@ class Manager:
             payload = transport.execute(handle, adapter_module().block_code(block, transport.cli), timeout=deadline)
             results = parse_block(payload, block_id, {str(item.usage_id) for item in items})
         except Exception as e:  # noqa: BLE001
-            beat.stop()
             seconds = self.monotonic() - started
             code, detail = adapter_module().classify(e)
             logger.warning(f"[ENGINES] colab {engine.slug}: block {block_id} of {len(items)} failed after "
                            f"{seconds:.0f}s: {code} {detail}; its items go back to the backlog")
             for item in items:
                 self._requeue(item.usage_id, ErrorCode.TRANSIENT, f"colab block lost: {code}", seconds)
+            beat.stop()  # only now: the rows stay ours (heartbeats, lease) until each one is requeued
             self._after_failed_block(engine, e)
             self._kick()
             return
-        beat.stop()
         self.block_failures = 0
         seconds = self.monotonic() - started
+        # The heartbeats and the lease go on while the results are stored: storing a large block
+        # may take longer than the lease, and the sweeper must never take these rows over meanwhile
         self._settle_block(engine, items, results, seconds, block_id)
+        beat.stop()
         if beat.lost and not self.lease():
             logger.warning(f"[ENGINES] colab {engine.slug}: lease lost during block {block_id}; session left "
                            f"to its holder")
