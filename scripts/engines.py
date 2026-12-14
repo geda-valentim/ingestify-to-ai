@@ -100,10 +100,10 @@ Manage execution engines (spec 0003) from the server shell.
 
   The colab engine (spec 0026, docs/runbooks/colab-flex.md): flex vision in blocks on a
   short-lived Google Colab session paid with a plan's monthly compute units:
-    python scripts/engines.py colab-login-check --adc-file adc.json | --engine colab_1
+    python scripts/engines.py colab-login-check --adc-file - < adc.json | --engine colab_1
         The credential against the account (CU balance, rate, active sessions), no session
         opened. --engine opens the sealed one: worker-remote only.
-    python scripts/engines.py colab-import --slug colab_1 --adc-file adc.json [--monthly-cu 200] [--gpu T4] [--apply]
+    python scripts/engines.py colab-import --slug colab_1 --adc-file - [--monthly-cu 200] [--gpu T4] [--apply] < adc.json
         Create the engine (paused) from the authorized_user JSON of `gcloud auth
         application-default login` and seal client_id, client_secret and refresh_token;
         limit_usd = monthly_cu x usd_per_cu. api container (public key).
@@ -476,8 +476,11 @@ def _read_adc(path: str) -> dict:
     """The three fields of a `gcloud auth application-default login` authorized_user JSON (never printed)"""
     import json
 
-    data = json.loads(Path(path).read_text())
-    if data.get("type") != "authorized_user":
+    # "-": standard input. The containers drop to an unprivileged user, so a mounted 0600 file of
+    # the host is unreadable inside them; `... --adc-file - < adc.json` always works
+    data = json.loads(sys.stdin.read() if path == "-" else Path(path).read_text())
+    if not isinstance(data, dict) or data.get("type") != "authorized_user":
+        data = data if isinstance(data, dict) else {}
         raise ValueError(f"{path}: not an authorized_user credential (type {data.get('type')!r})")
     missing = [k for k in COLAB_ADC_FIELDS if not isinstance(data.get(k), str) or not data[k].strip()]
     if missing:

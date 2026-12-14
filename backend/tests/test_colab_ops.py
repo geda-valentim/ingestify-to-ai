@@ -188,3 +188,62 @@ def test_no_divergence_alert_while_an_orphaned_session_awaits_recovery(cw, monke
     cw.clock2.advance(3601)
     cw.manager.cycle()
     assert sent == []
+
+
+def test_the_runbooks_activation_sequence_end_to_end(cli, world, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """
+    docs/runbooks/colab-flex.md, as the owner runs it: colab-import from standard input, the
+    connection test, activate, the vision route with a flex-only colab step, then the session
+    manager and the dispatcher - every call through the real code paths
+    """
+    import io
+    import json as _json
+
+    from shared.config import get_settings
+    from shared.engines import dispatch
+    from tests.test_colab_engine import FakeTransport, add_item as add_flex_item
+    from workers.engines import remote, remote_tasks
+    from workers.engines.adapters.colab import ColabAdapter
+
+    monkeypatch.setattr(get_settings(), "engine_service_tiers_enabled", True)
+    monkeypatch.setattr("sys.stdin", io.StringIO(_json.dumps({"type": "authorized_user", **CREDS})))
+    assert cli.main(["colab-import", "--slug", "colab_1", "--adc-file", "-", "--apply"]) == 0
+    assert CREDS["refresh_token"] not in capsys.readouterr().out
+    with world.Session() as db:
+        engine = db.query(Engine).filter_by(slug="colab_1").one()
+        engine_id = engine.id
+
+    transport = FakeTransport(None)
+
+    def factory(engine, creds):
+        adapter = ColabAdapter(remote.snapshot(engine), creds)
+        adapter.transport = transport
+        return adapter
+    monkeypatch.setattr(remote, "adapter_factory", factory)
+    report = remote_tasks.test_engine_now("colab_1", session_factory=world.Session)
+    assert report["ok"] is True and transport.named("assign") == []
+
+    assert cli.main(["activate", "colab_1"]) == 0, capsys.readouterr().out
+    remote_tasks.publish_heartbeat("worker-remote-test", client=world.redis.client)
+    assert cli.main(["routes", "set", "vision", "--step", "local",
+                     "--step", "colab_1 tiers=flex min_backlog=1"]) == 0, capsys.readouterr().out
+    # The flex-only rule holds through the CLI as well (CA3)
+    assert cli.main(["routes", "set", "vision", "--step", "local", "--step", "colab_1"]) == 1
+    dispatch.reset_caches()
+
+    # A flex backlog: the manager opens a session, the dispatcher fills a block, the block runs
+    from tests.test_colab_engine import Clock
+    clock = Clock(world.now)
+    transport.clock = clock
+    world.clock2 = clock
+    items = [add_flex_item(world) for _ in range(3)]
+    manager = colab_session.Manager(engine_id, session_factory=world.Session, redis_client=world.redis,
+                                    celery=world.celery, adapter_factory=factory, clock=clock.time,
+                                    utcnow=clock.utcnow, monotonic=clock.mono, holder="test-holder")
+    clock.advance(901)  # start_min_items is 50 by default: the oldest item's wait opens the session
+    manager.cycle()
+    assert transport.named("assign") and colab.warm(colab.read_session(world.redis.client, engine_id))
+    world.tick(at=clock.utcnow())
+    manager.cycle()
+    for item, job_id in items:
+        assert world.item(item).state == "done"

@@ -50,6 +50,9 @@ operador.
    docker compose --profile engines up -d --no-deps worker-remote
    ```
 
+   `worker-control` e `worker-control-watchdog` usam a mesma imagem (`ingestify-to-ai-worker-remote`):
+   recrie-os também no mesmo deploy, para que todos rodem o mesmo código.
+
 4. Um cliente que mande os lotes visuais como `flex` assíncrono (`service_tier=flex`, `wait=false` e
    polling de `GET /jobs/{id}`).
 
@@ -65,11 +68,13 @@ gcloud auth application-default login \
 O comando grava `~/.config/gcloud/application_default_credentials.json` (tipo `authorized_user`).
 Copie o arquivo para o servidor com permissão `0600`, fora de qualquer repositório.
 
-Confira a credencial **sem abrir sessão** (saldo, taxa e sessões ativas da conta):
+Confira a credencial **sem abrir sessão** (saldo, taxa e sessões ativas da conta). O arquivo entra
+pela entrada padrão (`--adc-file -`): os containers rodam como usuário sem privilégio e não leriam um
+arquivo `0600` montado do host.
 
 ```bash
-docker compose --profile engines run --rm -v /caminho/adc.json:/tmp/adc.json:ro worker-remote \
-  python scripts/engines.py colab-login-check --adc-file /tmp/adc.json
+docker compose --profile engines run --rm -T worker-remote \
+  python scripts/engines.py colab-login-check --adc-file - < /caminho/adc.json
 ```
 
 ## Passo 2: criar o motor
@@ -79,7 +84,7 @@ tem a chave pública e o banco. Sem `--apply`, o comando só mostra o plano.
 
 ```bash
 docker compose exec -T api python scripts/engines.py colab-import --slug colab_1 \
-  --adc-file /tmp/adc.json --monthly-cu 200 --apply
+  --adc-file - --monthly-cu 200 --apply < /caminho/adc.json
 ```
 
 Depois apague a cópia do arquivo no servidor.
@@ -138,7 +143,7 @@ docker compose exec -T api python scripts/engines.py colab-config --engine colab
 | `idle_stop_seconds` | 120 | Ociosidade que para a sessão |
 | `max_session_seconds` | 39600 | Limite da sessão (11 h) |
 | `block_max_items` | 64 | Imagens por bloco (capacidade do motor com sessão pronta) |
-| `max_block_bytes` | 32 MiB | Bytes de imagens por bloco |
+| `max_block_bytes` | 8 MiB | Bytes de imagens por bloco (imagens acima de 4 MiB ficam nos outros passos) |
 | `transport` | `kernel` | `cli` usa o `colab exec` por bloco (plano B, se a API interna do CLI quebrar) |
 
 A GPU é a do binding (`T4` ou `L4`): `set-capacity colab_1 vision --workers 1 --gpu-type L4`.
@@ -177,7 +182,20 @@ docker compose --profile engines logs -f worker-remote | grep colab
 - `pause colab_1`: a sessão para no próximo ciclo e as reservas voltam para a fila.
 - Para tirar o Colab da rota, grave a rota de novo sem o passo colab.
 
-## Portão de qualidade (antes de ativar a rota)
+## Portão de qualidade (antes de gravar a rota)
 
-Compare o texto do Colab com o do worker local nas 200 imagens do portão do `flex`. Exija igualdade
-em pelo menos 95 % das imagens e revise as diferenças. O custo esperado é menor que 0,1 CU.
+Não há script para este passo: ele é manual. Compare o texto do Colab com o do worker local nas 200
+imagens do portão do `flex`. Exija igualdade em pelo menos 95 % das imagens e revise as diferenças. O
+custo esperado é menor que 0,1 CU.
+
+## Limites ainda não verificados ao vivo
+
+- O transporte `kernel` (websocket persistente com a credencial selada). Até agora só o caminho do CLI
+  rodou numa T4, num teste manual.
+- O transporte `cli` com `--auth adc`.
+- A busca pelo notebook hash depois de uma queda entre a atribuição e o registro.
+- A renovação do token do proxy e a reconexão.
+- Blocos grandes. O padrão é `max_block_bytes` 8 MiB e imagem de até 4 MiB; blocos de até cerca de
+  0,1 MB já rodaram.
+
+No canário, acompanhe os logs do `worker-remote` (`grep colab`) e use imagens de tamanho real.
