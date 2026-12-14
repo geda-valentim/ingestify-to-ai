@@ -394,6 +394,10 @@ class Manager:
             step = next((st for st in (route.steps if route else ()) if engine.id in st.get("engine_ids", [])), None)
             if step is None:
                 return False
+            cap = step.get("spend_cap")
+            if cap and not budget.spend_cap_ok(db, engine, VISION, cap, colab.estimate(engine.config, 1),
+                                               self.utcnow()):
+                return False  # the dispatcher refuses every reservation while the step's cap is spent
             rule = ((step.get("tier_rules") or {}).get(service_tiers.FLEX) or {}).get("when")
             when = rule or step.get("when") or {}
             if not when:
@@ -817,6 +821,16 @@ class Manager:
         handle = self.handle
         if handle is None:
             return
+        # Under the lease, renewed, and checked again before the session is unassigned and its
+        # records dropped: a session another process has taken over is never torn down from here
+        beat = _Beat(self, [], state="stopping")
+        beat.start()
+        try:
+            self._stop_owned(engine, handle, reason, backoff, beat)
+        finally:
+            beat.stop()
+
+    def _stop_owned(self, engine: Optional[Engine], handle, reason: str, backoff: bool, beat) -> None:
         self._record("stopping")
         # Reservations nobody claimed go back to the backlog before the session goes
         for usage_id in self.reserved_ids(10_000):
@@ -826,6 +840,12 @@ class Manager:
             # The session's last stretch, read at its boundary while it is still assigned (its rate is
             # still the account's own); the drops after it are not this engine's
             self.track_usage(engine, force=True, ours=True)
+        if beat.lost or not self.lease():
+            logger.warning(f"[ENGINES] colab {self.engine_id}: lease lost while stopping {handle.name}; "
+                           f"left to its holder")
+            self.adapter.transport.disconnect(handle)
+            self.handle = None
+            return
         stopped = self._unassign(handle)
         ended = self.utcnow()
         if stopped:

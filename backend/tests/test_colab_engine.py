@@ -952,3 +952,25 @@ def test_an_idle_tail_written_twice_for_a_session_charges_once(cw):
     again = cw.manager.write_idle_tail(engine, "ingestify-colab_1-x", datetime.fromisoformat(
         started.replace(microsecond=0).isoformat()), ended, Decimal("0"), 0.0, Decimal("0.0000366667"), 0)
     assert first is not None and again is None and len(usages(cw, kind="idle_tail")) == 1
+
+
+def test_no_session_while_the_steps_spend_cap_is_used(cw):
+    with cw.Session() as db:
+        route = db.get(FeatureRoute, "vision")
+        steps = [dict(st) for st in route.steps]
+        steps[1]["spend_cap"] = {"usd": "0.000001", "window": "day"}
+        route.steps = steps
+        db.commit()
+    for _ in range(3):
+        add_item(cw)
+    cw.manager.cycle()
+    assert cw.transport.named("assign") == []
+
+
+def test_a_stop_never_tears_down_a_session_after_the_lease_is_lost(cw):
+    open_session(cw)
+    name = cw.manager.handle.name
+    cw.manager.lease = lambda: False
+    cw.manager.stop(cw.manager._engine(), "test")
+    assert cw.transport.named("unassign") == [] and cw.manager.handle is None
+    assert name in colab.read_owned(cw.redis.client, COLAB)  # the new holder still owns it
