@@ -132,6 +132,7 @@ class Manager:
         self.rate = Decimal("0")
         self.info: Dict[str, Any] = {}
         self.gpu = "T4"
+        self.opening_name: Optional[str] = None
         self._usage_checked = 0.0
         self._session_since_reading = False
 
@@ -192,7 +193,7 @@ class Manager:
 
     def _record(self, state: str, **extra) -> None:
         handle = self.handle
-        record = {"name": extra.pop("name", handle.name if handle else None), "state": state,
+        record = {"name": extra.pop("name", handle.name if handle else self.opening_name), "state": state,
                   "holder": self.holder, "started_at": _iso(self.started_utc) if self.started_utc else None,
                   "last_item_unix": self.last_item_unix, "items": self.items, **extra}
         try:
@@ -285,16 +286,24 @@ class Manager:
             return "the engine's budget for the period is used up"  # CA12
         return None
 
-    def backlog(self) -> tuple:
-        """(count, oldest enqueued_at) of the flex vision items waiting that a remote step may take"""
+    def backlog(self, engine: Optional[Engine] = None) -> tuple:
+        """
+        (count, oldest enqueued_at) of the flex vision items waiting that this engine could take:
+        remote allowed, out of backoff, and within the image size the dispatcher lets through
+        (a backlog of images too large for a block must never open a paid session)
+        """
+        from workers.engines.colab_executor import ColabExecutor
         now = self.utcnow()
+        max_bytes = int(((engine.config or {}) if engine is not None else {}).get("max_input_bytes")
+                        or ColabExecutor.max_input_bytes)
         db = _session(self.session_factory)
         try:
             count, oldest = (db.query(func.count(JobDispatch.id), func.min(JobDispatch.enqueued_at))
                              .filter(JobDispatch.feature == VISION, JobDispatch.state == "waiting",
                                      JobDispatch.service_tier == service_tiers.FLEX,
                                      JobDispatch.remote_allowed.is_(True),
-                                     or_(JobDispatch.not_before.is_(None), JobDispatch.not_before <= now))
+                                     or_(JobDispatch.not_before.is_(None), JobDispatch.not_before <= now),
+                                     or_(JobDispatch.media_bytes.is_(None), JobDispatch.media_bytes <= max_bytes))
                              .one())
             return int(count or 0), oldest
         finally:
@@ -310,7 +319,7 @@ class Manager:
         if self.problem(engine) or self._backing_off():
             return False
         s = colab.settings(engine.config)
-        count, oldest = self.backlog()
+        count, oldest = self.backlog(engine)
         if count >= s.start_min_items:
             return True
         return bool(count and oldest is not None
@@ -325,6 +334,7 @@ class Manager:
         gpu = bindings(engine.config or {})[VISION].gpu_type or "T4"
         name, nbh = adapter.new_name(self.utcnow()), str(uuid.uuid4())
         self.gpu = gpu
+        self.opening_name = name
         self.started_unix, self.started_utc = self.clock(), self.utcnow()
         self.block_seconds, self.attributed_usd, self.items, self.blocks, self.block_failures = 0.0, Decimal("0"), 0, 0, 0
         self.last_item_unix = self.clock()
@@ -336,6 +346,10 @@ class Manager:
         colab.write_owned(self.redis, self.engine_id, name,
                           self._owned_entry(nbh=nbh, endpoint=None, gpu=gpu))
         handle = None
+        # The opening may take minutes (assignment, pins, model): the lease is renewed meanwhile,
+        # so no other process takes the engine over and adopts or stops this session halfway
+        beat = _Beat(self, [], state="starting")
+        beat.start()
         try:
             handle = transport.assign(name, nbh, gpu)
             self.handle = handle
@@ -347,6 +361,7 @@ class Manager:
             if info.get("fingerprint") != adapter_module().fingerprint() or not info.get("loaded"):
                 raise EngineError(ErrorCode.COLD_START_FAILED, "the session did not load this engine's runner")
         except Exception as e:  # noqa: BLE001
+            beat.stop()
             code, detail = adapter_module().classify(e)
             logger.warning(f"[ENGINES] colab {engine.slug}: session {name} did not open: {code} {detail}")
             self.handle = handle
@@ -364,6 +379,13 @@ class Manager:
                 colab.drop_owned(self.redis, self.engine_id, name)
                 self._drop_record()
             self._backoff(engine, code, detail)
+            return False
+        beat.stop()
+        if beat.lost or not self.lease():
+            # Another process holds the engine now: it adopts (or stops) the owned session
+            logger.warning(f"[ENGINES] colab {engine.slug}: lease lost while opening {name}; left to its holder")
+            transport.disconnect(handle)
+            self.handle = None
             return False
         self.info = info
         colab.write_owned(self.redis, self.engine_id, name, self._owned_entry(gpu=gpu))
@@ -556,6 +578,11 @@ class Manager:
         self.block_failures = 0
         seconds = self.monotonic() - started
         self._settle_block(engine, items, results, seconds, block_id)
+        if beat.lost and not self.lease():
+            logger.warning(f"[ENGINES] colab {engine.slug}: lease lost during block {block_id}; session left "
+                           f"to its holder")
+            transport.disconnect(handle)
+            self.handle = None
 
     def _after_failed_block(self, engine: Engine, exc: BaseException) -> None:
         """A lost session gets one reconnect; a block that failed otherwise twice in a row stops it"""
@@ -724,6 +751,9 @@ class Manager:
         """
         billed = max((ended - started).total_seconds(), 0.0)
         total = colab.round_up(Decimal(str(billed)) * rate)
+        # What the session's items paid, from the ledger: a snapshot in Redis may predate the
+        # last settles of a manager that died (the items would be charged again here)
+        attributed = max(attributed, self._items_usd(engine.id, name))
         idle = max(total - attributed, Decimal("0"))
         now = self.utcnow()
 
@@ -744,6 +774,16 @@ class Manager:
             return ledger.run_txn(self.session_factory, work)
         except IntegrityError:
             return None  # already written for this session
+
+    def _items_usd(self, engine_id: str, name: str) -> Decimal:
+        db = _session(self.session_factory)
+        try:
+            value = db.query(func.sum(EngineUsage.actual_usd)).filter(
+                EngineUsage.engine_id == engine_id, EngineUsage.kind == "job", EngineUsage.status == "settled",
+                EngineUsage.container_id == name[:128]).scalar()
+            return Decimal(str(value)) if value is not None else Decimal("0")
+        finally:
+            db.close()
 
     # --- recovery (§4.7) -------------------------------------------------------------------------
 
@@ -781,6 +821,7 @@ class Manager:
                 continue
             handle = adapter_module().Handle(name=name, nbh=entry.get("nbh") or "", endpoint=endpoint,
                                              kernel_id=entry.get("kernel_id"))
+            attributed = max(attributed, self._items_usd(engine.id, name))
             if (self.handle is None and record.get("name") == name and self.problem(engine) is None
                     and self._adopt(handle)):
                 self.handle, self.started_utc = handle, started
@@ -882,9 +923,10 @@ def record_usage(engine_id: str, balance: float, rate: float, count: int, *, our
 class _Beat(threading.Thread):
     """Renews the block's rows, the session record and the lease while the block runs"""
 
-    def __init__(self, manager: Manager, usage_ids: List[int]):
+    def __init__(self, manager: Manager, usage_ids: List[int], state: str = "ready"):
         super().__init__(name=f"colab-beat-{manager.engine_id[:8]}", daemon=True)
-        self.manager, self.usage_ids = manager, usage_ids
+        self.manager, self.usage_ids, self.state = manager, usage_ids, state
+        self.lost = False  # the lease went to another process meanwhile
         self._stop = threading.Event()
 
     def run(self) -> None:
@@ -894,8 +936,10 @@ class _Beat(threading.Thread):
                     ledger.heartbeat(usage_id, self.manager.holder, session_factory=self.manager.session_factory)
                 except Exception:
                     pass
-            self.manager._record("ready", busy=True)
-            self.manager.lease()
+            if not self.manager.lease():
+                self.lost = True
+                continue
+            self.manager._record(self.state, busy=True)
 
     def stop(self) -> None:
         self._stop.set()

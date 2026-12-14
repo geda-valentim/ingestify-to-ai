@@ -656,3 +656,62 @@ def test_test_connection_reads_the_account_without_opening_a_session(cw):
     assert report.ok and "500.0 CU" in report.detail and cw.transport.named("assign") == []
     cw.transport.balance = 0
     assert adapter.test_connection().code == "QUOTA_EXHAUSTED"
+
+
+# --- review follow-ups ---------------------------------------------------------------------------
+
+
+def test_the_lease_is_renewed_while_a_session_opens_and_a_lost_lease_leaves_it(cw, monkeypatch):
+    for _ in range(3):
+        add_item(cw)
+    renewals = []
+    original_lease = cw.manager.lease
+    monkeypatch.setattr(colab_session, "HEARTBEAT_SECONDS", 0.01)
+    real_execute = cw.transport.execute
+
+    def slow_bootstrap(handle, code, timeout):
+        if "_icr.load()" in code:
+            time.sleep(0.1)  # the beat renews the lease meanwhile
+        return real_execute(handle, code, timeout)
+    cw.transport.execute = slow_bootstrap
+    cw.manager.lease = lambda: renewals.append(1) or original_lease()
+    engine = cw.manager._engine()
+    cw.manager._build_adapter(engine)
+    assert cw.manager.open(engine) is True
+    assert len(renewals) >= 2 and record(cw)["state"] == "ready"
+
+
+def test_an_opening_whose_lease_went_elsewhere_is_left_to_the_new_holder(cw):
+    for _ in range(3):
+        add_item(cw)
+    cw.manager.cycle()  # builds the adapter, opens
+    cw.manager._stop_session(cw.manager._engine(), "reset", backoff=False)
+    cw.manager.lease = lambda: False
+    assert cw.manager.open(cw.manager._engine()) is False
+    assert cw.manager.handle is None
+    first, second = [c[1] for c in cw.transport.named("assign")]
+    assert cw.transport.named("unassign") == [("unassign", f"ep-{first}")]  # the second is never stopped here
+    assert list(colab.read_owned(cw.redis.client, COLAB)) == [second]  # owned: its new holder decides
+
+
+def test_the_idle_tail_never_charges_items_again_when_the_snapshot_is_stale(cw):
+    open_session(cw, n=4)
+    tick(cw)
+    cw.manager.cycle()
+    paid = sum(Decimal(str(u.actual_usd)) for u in usages(cw))
+    assert paid > 0
+    cw.manager.attributed_usd = Decimal("0")  # as if the manager died before writing its snapshot
+    cw.clock2.advance(121)
+    cw.manager.cycle()
+    [tail] = usages(cw, kind="idle_tail")
+    assert paid + Decimal(str(tail.actual_usd)) == Decimal(tail.units["billed_usd"])
+
+
+def test_images_too_large_for_a_block_never_open_a_session(cw):
+    for _ in range(3):
+        item, _ = add_item(cw)
+        with cw.Session() as db:
+            db.get(JobDispatch, item).media_bytes = 20 * 1024 * 1024
+            db.commit()
+    cw.manager.cycle()
+    assert cw.transport.named("assign") == []
