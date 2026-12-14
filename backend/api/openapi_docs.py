@@ -102,7 +102,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 #   loop froze for 120 s ~10x/day; #170)
 # 1.22.0: minor (optional Idempotency-Key on /images/describe, /images/ocr and /images/analyze
 #   mode=single: a same-key retry returns the existing job instead of redoing the work; #171)
-API_VERSION = "1.22.0"
+# 1.23.0: minor (optional callback_url on every job-creating route: images describe/ocr/analyze/faces
+#   and live transcription sessions; event body gains data.source_type; #175)
+API_VERSION = "1.23.0"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,

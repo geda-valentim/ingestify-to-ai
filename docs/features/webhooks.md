@@ -3,7 +3,7 @@
 Toda rota que cria um job aceita o campo `callback_url`. Quando o job principal termina, a
 plataforma envia um `POST` assinado a essa URL, em vez de você consultar `GET /jobs/{job_id}`
 em loop. Documentos e transcrição desde a API 1.7.0; imagens, análise facial e sessões ao
-vivo desde a versão seguinte à 1.22.0.
+vivo desde a 1.23.0.
 
 | Rota | Onde vai `callback_url` |
 |---|---|
