@@ -205,8 +205,12 @@ class Manager:
             db.close()
 
     def _build_adapter(self, engine: Engine):
-        key = (engine.credentials_updated_at, engine.version)
+        key = engine.credentials_updated_at
         if self.adapter is None or key != self._adapter_key:
+            if self.adapter is not None and self.handle is not None:
+                # New credentials (maybe another account): the live session is stopped with the
+                # adapter that opened it, the only one that can reach its runtime
+                self.stop(engine, "the engine's credentials changed")
             factory = self.adapter_factory or remote.adapter_factory
             self.adapter = factory(engine, remote.open_credentials(engine))
             self._adapter_key = key

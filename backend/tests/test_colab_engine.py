@@ -1044,3 +1044,14 @@ def test_spending_after_a_stop_is_not_attributed_to_the_engine(cw):
     cw.manager.cycle()
     with cw.Session() as db:
         assert Decimal(db.get(Engine, COLAB).config["colab_usage"]["consumed_cu"]) == before
+
+
+def test_new_credentials_stop_the_live_session_with_the_old_adapter(cw):
+    open_session(cw)
+    old = cw.manager.adapter
+    with cw.Session() as db:
+        db.get(Engine, COLAB).credentials_updated_at = datetime.utcnow()
+        db.commit()
+    cw.manager.cycle()
+    assert len(cw.transport.named("unassign")) == 1 and cw.manager.handle is None
+    assert cw.manager.adapter is not old
