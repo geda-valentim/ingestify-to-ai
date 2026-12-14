@@ -175,19 +175,33 @@ class Manager:
         try:
             if self.redis.set(key, self.holder, nx=True, px=LEASE_MS):
                 return True
-            held = self.redis.get(key)
-            held = held.decode() if isinstance(held, bytes) else held
-            return held == self.holder and bool(self.redis.pexpire(key, LEASE_MS))
+            return self._if_holder(key, lambda pipe: pipe.pexpire(key, LEASE_MS))
         except Exception as e:  # fail closed: without Redis no manager drives the engine
             logger.warning(f"[ENGINES] colab {self.engine_id}: lease unreadable ({type(e).__name__})")
             return False
 
+    def _if_holder(self, key: str, action) -> bool:
+        """Run `action` on the lease only if this process still holds it, atomically (WATCH/MULTI):
+        a lease that expired and went to another process between the read and the write is left alone"""
+        from redis.exceptions import WatchError
+
+        with self.redis.pipeline() as pipe:
+            try:
+                pipe.watch(key)
+                held = pipe.get(key)
+                if (held.decode() if isinstance(held, bytes) else held) != self.holder:
+                    pipe.unwatch()
+                    return False
+                pipe.multi()
+                action(pipe)
+                return bool(pipe.execute()[0])
+            except WatchError:
+                return False
+
     def release_lease(self) -> None:
         key = colab.LEASE_KEY.format(engine_id=self.engine_id)
         try:
-            held = self.redis.get(key)
-            if (held.decode() if isinstance(held, bytes) else held) == self.holder:
-                self.redis.delete(key)
+            self._if_holder(key, lambda pipe: pipe.delete(key))
         except Exception:
             pass
 
@@ -754,11 +768,12 @@ class Manager:
         for usage_id in self.reserved_ids(10_000):
             _, change = ledger.release(usage_id, error_code="COLAB_STOPPED", session_factory=self.session_factory)
             ledger.apply_job_change(self.redis_client, change)
+        if engine is not None and self.adapter is not None:
+            # The session's last stretch, read at its boundary while it is still assigned (its rate is
+            # still the account's own); the drops after it are not this engine's
+            self.track_usage(engine, force=True, ours=True)
         stopped = self._unassign(handle)
         ended = self.utcnow()
-        if stopped and engine is not None and self.adapter is not None:
-            # The session's last stretch, read at its boundary; afterwards drops are not this engine's
-            self.track_usage(engine, force=True, ours=True)
         if stopped:
             if engine is not None:
                 self.write_idle_tail(engine, handle.name, self.started_utc or ended, ended, self.attributed_usd,
@@ -930,11 +945,12 @@ class Manager:
             ours = self._session_since_reading or self.handle is not None
         self._session_since_reading = self.handle is not None
         record_usage(engine.id, balance, rate, count, ours=ours, our_rate=colab.cu_per_hour(engine.config),
-                     session_factory=self.session_factory, now=self.utcnow())
+                     session_factory=self.session_factory, now=self.utcnow(), live=self.handle is not None)
 
 
 def record_usage(engine_id: str, balance: float, rate: float, count: int, *, ours: bool, our_rate: Decimal,
-                 session_factory=None, now: Optional[datetime] = None) -> Dict[str, Any]:
+                 session_factory=None, now: Optional[datetime] = None, live: bool = False) -> Dict[str, Any]:
+    # `live`: this engine's session is assigned right now (the rate may be learned only then)
     """
     Fold one `colab usage` reading into config["colab_usage"] and provider_reported_usd (CA13).
     A drop of the balance counts only when this engine had a session since the previous
@@ -957,7 +973,7 @@ def record_usage(engine_id: str, balance: float, rate: float, count: int, *, our
             share = Decimal("1") if count <= 1 else (
                 min(Decimal("1"), our_rate / Decimal(str(rate))) if rate > 0 else Decimal("0"))
             consumed += drop * share
-        if ours and count == 1 and rate > 0:
+        if live and count == 1 and rate > 0:  # the only assignment is ours: its rate is ours
             tracked["cu_per_hour"] = str(round(rate, 4))
         tracked.update(consumed_cu=str(consumed), last_balance=balance, last_rate=rate, last_count=count,
                        last_at=_iso(now))

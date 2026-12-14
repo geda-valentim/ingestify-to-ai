@@ -592,7 +592,8 @@ def test_ca13_balance_drops_count_only_while_our_session_ran(cw):
     record_usage = colab_session.record_usage
     now = cw.clock2.utcnow()
     record_usage(COLAB, 500.0, 0.0, 0, ours=False, our_rate=Decimal("1.32"), session_factory=cw.Session, now=now)
-    record_usage(COLAB, 499.0, 1.32, 1, ours=True, our_rate=Decimal("1.32"), session_factory=cw.Session, now=now)
+    record_usage(COLAB, 499.0, 1.32, 1, ours=True, our_rate=Decimal("1.32"), session_factory=cw.Session, now=now,
+                 live=True)
     record_usage(COLAB, 497.0, 2.64, 2, ours=True, our_rate=Decimal("1.32"), session_factory=cw.Session, now=now)
     record_usage(COLAB, 496.0, 1.0, 1, ours=False, our_rate=Decimal("1.32"), session_factory=cw.Session, now=now)
     tracked = record_usage(COLAB, 696.0, 0.0, 0, ours=True, our_rate=Decimal("1.32"), session_factory=cw.Session,
@@ -855,3 +856,24 @@ def test_the_idle_tail_counts_only_committed_item_charges(cw):
     cw.manager.cycle()
     [tail] = usages(cw, kind="idle_tail")
     assert paid + Decimal(str(tail.actual_usd)) == Decimal(tail.units["billed_usd"])
+
+
+def test_the_rate_is_never_learned_from_another_projects_session(cw):
+    now = cw.clock2.utcnow()
+    colab_session.record_usage(COLAB, 500.0, 0.0, 0, ours=False, our_rate=Decimal("1.32"), session_factory=cw.Session,
+                               now=now)
+    # Our session just stopped; the one assignment left is another project's (rate 4.0)
+    colab_session.record_usage(COLAB, 499.0, 4.0, 1, ours=True, our_rate=Decimal("1.32"), session_factory=cw.Session,
+                               now=now, live=False)
+    with cw.Session() as db:
+        assert colab.cu_per_hour(db.get(Engine, COLAB).config) == Decimal("1.32")
+
+
+def test_the_lease_is_renewed_and_released_only_by_its_holder(cw):
+    redis = cw.redis.client
+    key = colab.LEASE_KEY.format(engine_id=COLAB)
+    assert cw.manager.lease() is True
+    redis.set(key, "another-process", px=60_000)  # expired and taken over meanwhile
+    assert cw.manager.lease() is False
+    cw.manager.release_lease()
+    assert redis.get(key) == "another-process"
