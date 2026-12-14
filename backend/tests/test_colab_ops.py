@@ -174,3 +174,17 @@ def test_the_divergence_is_checked_when_a_paused_engines_session_stops(cw, monke
     cw.manager.cycle()  # paused: stopped, boundary read while live, then the check after the idle_tail
     assert cw.manager.handle is None
     assert [a[0] for a in sent] == [alerts.COST_DIVERGENCE]
+
+
+def test_no_divergence_alert_while_an_orphaned_session_awaits_recovery(cw, monkeypatch):  # noqa: F811
+    sent = []
+    monkeypatch.setattr(alerts, "alert", lambda *a, **k: sent.append(a))
+    cw.manager.cycle()  # first reading
+    colab.write_owned(cw.redis.client, COLAB, "ingestify-colab_1-20261214090000-abcd",
+                      {"nbh": "x", "endpoint": "ep-old", "started_at": cw.clock2.utcnow().isoformat()})
+    cw.transport.assigned = lambda: (_ for _ in ()).throw(RuntimeError("list failed"))  # recovery cannot run
+    cw.transport.balance = 490.0
+    cw.manager._session_since_reading = True
+    cw.clock2.advance(3601)
+    cw.manager.cycle()
+    assert sent == []

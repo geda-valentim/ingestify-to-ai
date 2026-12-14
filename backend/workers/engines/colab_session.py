@@ -1127,7 +1127,10 @@ class Manager:
             ours = self._session_since_reading or self.handle is not None
         self._session_since_reading = self.handle is not None
         record_usage(engine.id, balance, rate, count, ours=ours, our_rate=colab.cu_per_hour(engine.config),
-                     session_factory=self.session_factory, now=self.utcnow(), live=self.handle is not None)
+                     session_factory=self.session_factory, now=self.utcnow(),
+                     # An owned session not recovered yet counts as live: its opening and idle time are
+                     # not booked until recover() stops it (no divergence comparison before that)
+                     live=self.handle is not None or bool(colab.read_owned(self.redis, self.engine_id)))
 
 
 def record_usage(engine_id: str, balance: float, rate: float, count: int, *, ours: bool, our_rate: Decimal,
