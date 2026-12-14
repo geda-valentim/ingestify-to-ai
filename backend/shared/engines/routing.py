@@ -429,7 +429,12 @@ def remote_capacity(db: Session, steps: List[Dict[str, Any]], overrides: Optiona
         for engine_id in step.get("engine_ids", []):
             engine = db.get(Engine, engine_id)
             from shared.engine_control.registry import execution_mode
-            if engine is None or execution_mode(engine.adapter_type) != 'remote_runner':
+            mode = execution_mode(engine.adapter_type) if engine is not None else None
+            if mode == "block_session":
+                # A colab engine (spec 0026): one manager thread runs its blocks, whatever their size
+                total += 1
+                continue
+            if mode != 'remote_runner':
                 continue
             config = (overrides or {}).get(engine_id, engine.config or {})
             own = bindings(config)
@@ -527,7 +532,8 @@ def validate(db: Session, feature: str, spec: RouteSpec, *, fingerprint_of=None,
             raise RouteError("Remote engines not ready: " + "; ".join(
                 f"{slug}: {', '.join(p)}" for slug, p in broken.items()), status=409)
         from shared.engine_control.registry import execution_mode
-        needs_remote_worker=any(execution_mode(e.adapter_type)=='remote_runner' for e in remote_engines)
+        needs_remote_worker = any(execution_mode(e.adapter_type) in ("remote_runner", "block_session")
+                                  for e in remote_engines)
         if needs_remote_worker and not (remote_worker_alive or _remote_worker_alive)():
             raise RouteError("No worker-remote is running to execute remote steps: "
                              "docker compose --profile engines up -d worker-remote", status=409,

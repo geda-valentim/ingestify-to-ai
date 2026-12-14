@@ -10,6 +10,10 @@ WORKDIR /app
 COPY backend/requirements-remote.txt ./
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -r requirements-remote.txt
+# The Colab CLI of the colab engine (spec 0026), by hash, its dependencies above
+COPY backend/requirements-colab.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --no-deps --require-hashes -r requirements-colab.txt && pip check
 
 COPY backend/workers/ ./workers/
 COPY backend/shared/ ./shared/

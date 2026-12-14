@@ -431,8 +431,17 @@ def _start(sender=None, **kwargs):
     hostname = getattr(sender, "hostname", None) or socket.gethostname()
     threading.Thread(target=_loop, args=(hostname,), name="engine-remote-heartbeat", daemon=True).start()
     logger.info(f"[ENGINES] worker-remote heartbeat started as {hostname}")
+    # The session managers of colab engines (spec 0026): one thread per engine, each
+    # working only while it holds its engine's lease; nothing happens without a colab engine
+    from workers.engines import colab_session
+    colab_session.start_supervisor(celery_app)
 
 
 @worker_shutting_down.connect
 def _stop_heartbeat(**kwargs):
     _stop.set()
+    try:
+        from workers.engines import colab_session
+        colab_session.stop_supervisor()
+    except Exception:
+        pass

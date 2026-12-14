@@ -105,8 +105,15 @@ def queue_ahead(adapter_type: str, feature: str, binding: Binding) -> int:
     return max(int(per_worker or 0), 0) * binding.workers
 
 
-def placement_limit(adapter_type: str, feature: str, binding: Binding) -> int:
-    """In-flight rows (reserved/spawning/running) at which the engine counts as full for placement"""
+def placement_limit(adapter_type: str, feature: str, binding: Binding, engine=None) -> int:
+    """
+    In-flight rows (reserved/spawning/running) at which the engine counts as full for placement.
+    A colab engine (spec 0026): its block capacity while its session is warm, else 0 - `engine`
+    (its id and config) is needed for that, and without it a colab engine is never placeable.
+    """
+    if adapter_type == "colab":
+        from shared.engines import colab
+        return colab.placement_limit(engine.id, engine.config) if engine is not None else 0
     return binding.capacity + queue_ahead(adapter_type, feature, binding)
 
 
@@ -192,6 +199,28 @@ def _validate_local(by_feature: Dict[str, Binding], gpus: List[LocalGpu], vision
     return list(uses.values())
 
 
+def validate_colab(config: dict, by_feature: Dict[str, Binding]) -> List[VramUse]:
+    """
+    A colab engine (spec 0026): vision only, one session (workers=1, E=1) on a T4 or L4;
+    the block size and the session's rules live in config["colab"] (shared.engines.colab)
+    """
+    from shared.engines import colab
+
+    for feature, binding in by_feature.items():
+        if feature != colab.FEATURE:
+            raise CapacityError(f"The colab adapter runs {colab.FEATURE} only, not {feature}")
+        if binding.gpu_ref or binding.gpu_type not in colab.GPU_OPTIONS:
+            raise CapacityError(f"{feature}: gpu_type must be one of {', '.join(colab.GPU_OPTIONS)}")
+        if binding.workers != 1 or binding.executions_per_worker != 1:
+            raise CapacityError(f"{feature}: a colab engine runs one session: workers=1 and executions_per_worker=1 "
+                                f"(the block size is colab.block_max_items)")
+    try:
+        colab.validate(config)
+    except ValueError as e:
+        raise CapacityError(str(e)) from None
+    return []
+
+
 def _validate_modal(config: dict, by_feature: Dict[str, Binding], vision_model_id) -> List[VramUse]:
     from shared.engines import pricing
 
@@ -241,6 +270,9 @@ def deploy_state(adapter_type: str, deployments: dict, feature: str, binding: Bi
     """
     if adapter_type == "local":
         return "local"
+    from shared.engine_control.registry import deploys
+    if not deploys(adapter_type):
+        return "deployed"  # colab (spec 0026): the code goes up with every session, nothing to redeploy
     deployed = (deployments or {}).get(feature)
     if not deployed:
         return "not_deployed"

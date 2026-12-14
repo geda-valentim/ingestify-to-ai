@@ -1,0 +1,6 @@
+# The Colab CLI of the colab engine (spec 0026), pinned by hash and installed with
+# --no-deps after requirements-remote.txt (which carries its dependencies):
+#   pip install --no-deps --require-hashes -r requirements-colab.txt
+# A new version needs tests/test_colab_cli_contract.py to pass against it first.
+google-colab-cli==0.8.1 \
+    --hash=sha256:ea7cb8a6a2ec33ac02394dc7be8acd11ca1f31444e1fa529813e8298a1d0b29e

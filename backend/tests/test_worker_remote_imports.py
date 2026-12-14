@@ -43,6 +43,10 @@ import workers.engines.modal_deploy
 import workers.engines.pipeline
 import workers.engines.adapters.modal
 import workers.engines.modal_apps.fingerprint
+# The colab engine (spec 0026): its modules import without colab_cli too (loaded lazily,
+# the API and worker-dispatch images do not have it)
+import workers.engines.colab_session, workers.engines.colab_executor, workers.engines.colab_runner
+import workers.engines.adapters.colab, shared.engines.colab
 print("ok")
 """
 

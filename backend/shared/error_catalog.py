@@ -370,6 +370,10 @@ _PT = {
         "Transcrição ao vivo exige uma única réplica com uma execução por worker.",
         ["fix_input"],
     ),
+    "COLAB_HAS_NO_RUNTIME_PROFILE": (
+        "Um motor Colab não tem perfil de execução: a sessão abre e para sozinha. Ajuste-o com engines.py colab-config.",
+        ["fix_input"],
+    ),
     "LIVE_REQUIRES_CUDA": (
         "Transcrição ao vivo exige uma GPU (gpu_ref) no perfil.",
         ["fix_input"],
