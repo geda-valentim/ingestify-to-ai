@@ -1029,3 +1029,18 @@ def test_removing_the_credentials_stops_a_live_session(cw):
         db.commit()
     cw.manager.cycle()
     assert cw.manager.handle is None and len(cw.transport.named("unassign")) == 1
+
+
+def test_spending_after_a_stop_is_not_attributed_to_the_engine(cw):
+    open_session(cw)
+    tick(cw)
+    cw.manager.cycle()
+    cw.clock2.advance(121)
+    cw.manager.cycle()  # stopped, boundary sample taken
+    with cw.Session() as db:
+        before = Decimal(db.get(Engine, COLAB).config["colab_usage"]["consumed_cu"])
+    cw.transport.balance -= 10  # another project, an hour later
+    cw.clock2.advance(3601)
+    cw.manager.cycle()
+    with cw.Session() as db:
+        assert Decimal(db.get(Engine, COLAB).config["colab_usage"]["consumed_cu"]) == before

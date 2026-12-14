@@ -893,6 +893,9 @@ class Manager:
             self.handle = None
             return
         stopped = self._unassign(handle)
+        if stopped:
+            # The boundary sample above was the session's last: later drops are not this engine's
+            self._session_since_reading = False
         ended = self.utcnow()
         if stopped:
             if engine is not None:
