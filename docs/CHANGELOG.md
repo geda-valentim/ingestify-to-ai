@@ -2,6 +2,24 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: motor Colab para o nível `flex` da visão (API 1.23.1)
+
+**Por que é patch:** mudança interna de motores e rotas; o contrato dos clientes não muda.
+
+**Novo (#174, #176, #177; spec 0026)**
+- Motor remoto `colab` para a visão (OCR e descrição com Florence-2): abre uma sessão Colab T4 só
+  com fila `flex`, processa as imagens em blocos numa conexão persistente com o kernel e para a
+  sessão quando ociosa. Custo rateado por item (`cost_basis="shared"`) mais uma linha `idle_tail`
+  por sessão; teto mensal em CU (`monthly_cu`, padrão 200).
+- Rotas: um passo pode ter `tiers` sem `standard`; um passo `colab` exige `tiers=["flex"]`; com
+  `ENGINE_SERVICE_TIERS_ENABLED=false`, passos sem `standard` são pulados.
+- Operação: `scripts/engines.py colab-import`, `colab-login-check`, `colab-status`, `colab-config`;
+  runbook em `docs/runbooks/colab-flex.md`.
+
+**Implantação:** rebuild da imagem do `worker-remote` (instala `google-colab-cli` 0.8.1 por hash) e
+recriação de `worker-remote`, `worker-control` e `worker-control-watchdog`; restart da API, do
+dispatch e do beat. O motor nasce pausado e sem rota; a ativação segue o runbook.
+
 ## 2026-12: webhook de conclusão (`callback_url`) em todas as rotas que criam job (API 1.23.0)
 
 **Por que é minor:** parâmetro opcional novo e campo aditivo no evento. Sem `callback_url`, nada muda.
