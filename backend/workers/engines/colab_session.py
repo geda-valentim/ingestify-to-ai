@@ -870,6 +870,9 @@ class Manager:
         session's whole time x rate. One row per session (container_id = name,
         segment_start = its start: a second write is a no-op).
         """
+        # Whole seconds, as the owned entry stores it (_iso): a recovery writing the same session's
+        # tail hits the same (container_id, kind, segment_start) key and is a no-op, never a second charge
+        started = started.replace(microsecond=0)
         billed = max((ended - started).total_seconds(), 0.0)
         total = colab.round_up(Decimal(str(billed)) * rate)
         # What the session's items paid, from the ledger: a snapshot in Redis may predate the

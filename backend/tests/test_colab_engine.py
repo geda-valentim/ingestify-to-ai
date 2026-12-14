@@ -940,3 +940,15 @@ def test_recovery_never_stops_a_session_once_the_lease_is_lost(cw):
     cw.manager.lease = lambda: False
     cw.manager.recover(cw.manager._engine())
     assert cw.transport.named("unassign") == []
+
+
+def test_an_idle_tail_written_twice_for_a_session_charges_once(cw):
+    engine = cw.manager._engine()
+    started = cw.clock2.utcnow().replace(microsecond=123456)
+    ended = started + timedelta(seconds=100)
+    first = cw.manager.write_idle_tail(engine, "ingestify-colab_1-x", started, ended, Decimal("0"), 0.0,
+                                       Decimal("0.0000366667"), 0)
+    # A recovery from the owned entry, whose start was stored without microseconds
+    again = cw.manager.write_idle_tail(engine, "ingestify-colab_1-x", datetime.fromisoformat(
+        started.replace(microsecond=0).isoformat()), ended, Decimal("0"), 0.0, Decimal("0.0000366667"), 0)
+    assert first is not None and again is None and len(usages(cw, kind="idle_tail")) == 1
