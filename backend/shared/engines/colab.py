@@ -43,7 +43,7 @@ OWNED_TTL_SECONDS = 36 * 3600
 # dispatcher stops reserving at once, instead of for the key's whole TTL
 HEARTBEAT_FRESH_SECONDS = 60
 
-# Session names: ingestify-<slug>-<yyyymmddHHMM>. Only names with the engine's own
+# Session names: ingestify-<slug>-<yyyymmddHHMMSS>-<4 hex>. Only names with the engine's own
 # prefix are ever stopped (the Colab account is shared with other projects)
 _SLUG = re.compile(r"[^a-z0-9_-]+")
 

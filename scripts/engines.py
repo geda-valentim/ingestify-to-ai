@@ -34,7 +34,7 @@ Manage execution engines (spec 0003) from the server shell.
         --step "modal_1,modal_2 min_backlog=15 rule.priority.min_backlog=1 rule.flex.min_backlog=1 rule.flex.remote_queue_ahead=2" \
         [--tier "priority cap_weight=2"] [--tier "flex max_wait=43200"]
         Service tiers (spec 0025): a remote step may list the tiers it takes
-        (tiers=standard,priority; standard is required) and per-tier rules
+        (tiers=standard,priority; a colab engine's step must say tiers=flex) and per-tier rules
         (rule.<priority|flex>.min_wait|min_backlog|remote_queue_ahead=N) that replace
         the step's base condition, which stays standard's. --tier sets a tier's
         cap_weight (1-10) and max_wait (seconds). Used only with ENGINE_SERVICE_TIERS_ENABLED.
@@ -97,6 +97,18 @@ Manage execution engines (spec 0003) from the server shell.
         (local: prints the one-off container command that runs it next to the live workers)
     python scripts/engines.py speed [--engine modal_1]
         What the estimate uses per (engine, feature, gpu, E): learned from 50 rows on.
+
+  The colab engine (spec 0026, docs/runbooks/colab-flex.md): flex vision in blocks on a
+  short-lived Google Colab session paid with a plan's monthly compute units:
+    python scripts/engines.py colab-login-check --adc-file - < adc.json | --engine colab_1
+        The credential against the account (CU balance, rate, active sessions), no session
+        opened. --engine opens the sealed one: worker-remote only.
+    python scripts/engines.py colab-import --slug colab_1 --adc-file - [--monthly-cu 200] [--gpu T4] [--apply] < adc.json
+        Create the engine (paused) from the authorized_user JSON of `gcloud auth
+        application-default login` and seal client_id, client_secret and refresh_token;
+        limit_usd = monthly_cu x usd_per_cu. api container (public key).
+    python scripts/engines.py colab-config --engine colab_1 [monthly_cu=150 start_min_items=30 ...]
+    python scripts/engines.py colab-status --engine colab_1
 
 Inside Docker (the API container has the database and the public key):
     docker compose exec -T api python scripts/engines.py import-env < /path/to/.env
@@ -455,6 +467,187 @@ def _alive() -> dict:
         return {}
 
 
+# --- the colab engine (spec 0026) ------------------------------------------------------------
+
+COLAB_ADC_FIELDS = ("client_id", "client_secret", "refresh_token")
+
+
+def _read_adc(path: str) -> dict:
+    """The three fields of a `gcloud auth application-default login` authorized_user JSON (never printed)"""
+    import json
+
+    # "-": standard input. The containers drop to an unprivileged user, so a mounted 0600 file of
+    # the host is unreadable inside them; `... --adc-file - < adc.json` always works
+    data = json.loads(sys.stdin.read() if path == "-" else Path(path).read_text())
+    if not isinstance(data, dict) or data.get("type") != "authorized_user":
+        data = data if isinstance(data, dict) else {}
+        raise ValueError(f"{path}: not an authorized_user credential (type {data.get('type')!r})")
+    missing = [k for k in COLAB_ADC_FIELDS if not isinstance(data.get(k), str) or not data[k].strip()]
+    if missing:
+        raise ValueError(f"{path}: missing {', '.join(missing)}")
+    return {k: data[k].strip() for k in COLAB_ADC_FIELDS}
+
+
+def _colab_report(report) -> int:
+    if report.ok:
+        print(f"✅ {report.detail}")
+        return 0
+    print(f"❌ {report.code}: {report.detail}")
+    return 1
+
+
+def _colab_login_check(args) -> int:
+    """The credential against the Colab account, without opening a session (balance, rate, sessions)"""
+    from shared.engines.redact import register_secret
+    from workers.engines.adapters.colab import ColabAdapter
+
+    if args.adc_file:
+        credentials = _read_adc(args.adc_file)
+        for value in credentials.values():
+            register_secret(value)
+        return _colab_report(ColabAdapter({"id": "login-check", "slug": "login-check", "config": {}},
+                                          credentials).test_connection())
+    from shared.database import SessionLocal
+    from shared.models import Engine
+    from workers.engines import remote
+
+    with SessionLocal() as db:
+        engine = db.query(Engine).filter(Engine.slug == args.engine, Engine.adapter_type == "colab").first()
+        if engine is None:
+            print(f"❌ No colab engine {args.engine!r}")
+            return 1
+        db.expunge(engine)
+    return _colab_report(remote.adapter_factory(engine, remote.open_credentials(engine)).test_connection())
+
+
+def _colab_set(db, engine, values: dict) -> None:
+    """config["colab"] merged with `values`, validated and audited; limit_usd follows monthly_cu x usd_per_cu"""
+    from shared.engines import colab, store
+    from shared.engines.capacity import validate_engine_config
+    from shared.models import Engine
+
+    # Under the engine's row lock, re-read: the session manager writes config.colab_usage too
+    db.query(Engine).filter(Engine.id == engine.id).with_for_update().populate_existing().one()
+    config = dict(engine.config or {})
+    before = dict(config.get("colab") or {})
+    after = {**before, **values}
+    config["colab"] = after
+    validate_engine_config("colab", config)
+    engine.config = config
+    engine.version = (engine.version or 0) + 1
+    store.audit(db, actor_user_id=None, auth_method="cli", ip=None, action="engine.colab_config", engine=engine,
+                before={"colab": before}, after={"colab": after})
+    # The derived ceiling in the same transaction, under the same lock: two concurrent changes can
+    # never leave settings and limit_usd disagreeing
+    limit = colab.limit_usd(config)
+    if engine.limit_usd is None or engine.limit_usd != limit:
+        previous = engine.limit_usd
+        if previous is None:
+            engine.min_remaining_usd = 0
+        if engine.health == "exhausted" and (previous is None or limit > previous):
+            engine.health, engine.health_reason, engine.health_until = "unknown", None, None
+        engine.limit_usd = limit
+        store.audit(db, actor_user_id=None, auth_method="cli", ip=None, action="engine.set_budget", engine=engine,
+                    before={"limit_usd": str(previous) if previous is not None else None},
+                    after={"limit_usd": str(limit), "source": "colab.monthly_cu x colab.usd_per_cu"})
+    db.commit()
+
+
+def _parse_colab_values(pairs, stored=None) -> dict:
+    """key=value pairs, converted by ColabConfig together with the engine's stored settings (cross-field rules)"""
+    from shared.engines.colab import ColabConfig
+
+    values = {}
+    for pair in pairs or []:
+        key, _, value = pair.partition("=")
+        if key not in ColabConfig.model_fields or not value:
+            raise ValueError(f"unknown setting {pair!r}; one of: {', '.join(ColabConfig.model_fields)}")
+        values[key] = value
+    # Validated (and converted) by the model, stored as JSON-friendly text/numbers
+    clean = ColabConfig(**{**(stored or {}), **values}).model_dump(mode="json")
+    return {k: clean[k] for k in values}
+
+
+def _colab(args) -> int:
+    import json
+
+    if args.command == "colab-login-check":
+        try:
+            return _colab_login_check(args)
+        except (OSError, ValueError) as e:
+            print(f"❌ {e}")
+            return 1
+
+    from shared.config import get_settings
+    from shared.database import SessionLocal
+    from shared.engines import colab, colab_stats, store
+    from shared.engines.capacity import CapacityError, validate_engine_config
+    from shared.models import AdminAudit, Engine
+
+    db = SessionLocal()
+    try:
+        if args.command == "colab-import":
+            credentials = _read_adc(args.adc_file)
+            engine = db.query(Engine).filter(Engine.slug == args.slug).first()
+            if engine is not None and engine.adapter_type != "colab":
+                print(f"❌ {args.slug} is a {engine.adapter_type} engine")
+                return 1
+            action = "create" if engine is None else "update-credentials"
+            print(f"{args.slug}: {action} (client …{credentials['client_id'][-4:]}, gpu {args.gpu}, "
+                  f"monthly_cu {args.monthly_cu if args.monthly_cu is not None else 'unchanged'})")
+            if not args.apply:
+                print("Plan only: --apply writes (the engine stays paused).")
+                return 0
+            public = get_settings().engine_secrets_public_key
+            if not public:
+                print("❌ ENGINE_SECRETS_PUBLIC_KEY is not set: run this in the api container")
+                return 1
+            if engine is None:
+                config = {"features": {"vision": {"gpu_type": args.gpu, "workers": 1, "executions_per_worker": 1}},
+                          "colab": {}}
+                validate_engine_config("colab", config)
+                engine = Engine(slug=args.slug, display_name=args.name or args.slug, adapter_type="colab",
+                                config=config, deployments={}, status="paused", health="unknown",
+                                credentials_masked={})
+                db.add(engine)
+                db.flush()  # the id is part of what the credentials are sealed to
+                db.add(AdminAudit(auth_method="cli", action="engine.created", target_type="engine",
+                                  target_id=engine.id, before=None, after={"slug": engine.slug, "adapter_type": "colab"}))
+                db.commit()
+            if engine.status == "active":
+                # New credentials are untested: the engine stops taking work (its session stops on the
+                # manager's next cycle) until `test` passes and it is activated again
+                store.set_status(db, engine, "paused", version=None, actor_user_id=None, auth_method="cli")
+                print(f"⏸  {engine.slug} paused: test and activate it again after the import")
+            store.set_credentials(db, engine, credentials, public_key=public, version=None, actor_user_id=None,
+                                  auth_method="cli")
+            values = {"monthly_cu": str(args.monthly_cu)} if args.monthly_cu is not None else {}
+            _colab_set(db, engine, _parse_colab_values([f"{k}={v}" for k, v in values.items()],
+                                                       (engine.config or {}).get("colab")))
+            print(f"✅ {engine.slug}: credentials sealed, limit US$ {engine.limit_usd} per period, status "
+                  f"{engine.status}. Next: `engines.py test --engine {engine.slug}` (worker-remote), then activate.")
+            return 0
+
+        engine = db.query(Engine).filter(Engine.slug == args.engine, Engine.adapter_type == "colab").first()
+        if engine is None:
+            print(f"❌ No colab engine {args.engine!r}")
+            return 1
+        if args.command == "colab-config":
+            if args.values:
+                _colab_set(db, engine, _parse_colab_values(args.values, (engine.config or {}).get("colab")))
+                print(f"✅ {engine.slug} updated; limit US$ {engine.limit_usd} per period")
+            print(json.dumps(colab.settings(engine.config).model_dump(mode="json"), indent=1))
+            return 0
+        print(json.dumps(colab_stats.view(db, engine), indent=1, default=str))  # colab-status
+        return 0
+    except (CapacityError, ValueError, OSError, store.EngineStateError) as e:
+        db.rollback()
+        print(f"❌ {e}")
+        return 1
+    finally:
+        db.close()
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Manage Ingestify execution engines (spec 0003).")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -554,6 +747,27 @@ def main(argv=None) -> int:
     speed_p.add_argument("--engine", help="one engine (default all)")
     speed_p.add_argument("--json", action="store_true")
 
+    # The colab engine (spec 0026; docs/runbooks/colab-flex.md)
+    cimp = sub.add_parser("colab-import", help="create a colab engine (paused) and seal its credentials "
+                                               "from a gcloud application-default authorized_user JSON")
+    cimp.add_argument("--slug", required=True)
+    cimp.add_argument("--adc-file", required=True)
+    cimp.add_argument("--name")
+    cimp.add_argument("--gpu", default="T4", choices=("T4", "L4"))
+    cimp.add_argument("--monthly-cu", type=float, help="CU per period (default 200); limit_usd follows")
+    cimp.add_argument("--apply", action="store_true", help="write; without it only the plan is shown")
+    ccfg = sub.add_parser("colab-config", help="show or change a colab engine's settings (config.colab)")
+    ccfg.add_argument("--engine", required=True)
+    ccfg.add_argument("values", nargs="*", help="key=value, e.g. monthly_cu=150 start_min_items=30")
+    ccfg.add_argument("--show", action="store_true", help="print the settings (the default without values)")
+    cst = sub.add_parser("colab-status", help="a colab engine's live session and the period's metrics")
+    cst.add_argument("--engine", required=True)
+    clog = sub.add_parser("colab-login-check", help="check a colab credential against the account "
+                                                    "without opening a session")
+    who = clog.add_mutually_exclusive_group(required=True)
+    who.add_argument("--adc-file", help="an authorized_user JSON (nothing is written)")
+    who.add_argument("--engine", help="the sealed credentials of an engine (worker-remote only)")
+
     parser.add_argument(
         "--installation-principal",
         help="explicit registered installation CLI principal (before the command)",
@@ -617,6 +831,9 @@ def main(argv=None) -> int:
 
     if args.command == "speed":
         return _speed(args)
+
+    if args.command.startswith("colab-"):
+        return _colab(args)
 
     if args.command == "import-modal-toml":
         return _import(accounts_from_modal_toml(Path(args.path).read_text()), args.limit_usd, args.apply)

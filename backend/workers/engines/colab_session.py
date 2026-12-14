@@ -60,7 +60,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 
 from shared import service_tiers
-from shared.engines import budget, budget_watch, colab, dispatch, feature_health, ledger, routing
+from shared.engines import alerts, budget, budget_watch, colab, dispatch, feature_health, ledger, routing
 from shared.engines.capacity import bindings
 from shared.engines.redact import redact
 from shared.models import Engine, EngineUsage, JobDispatch
@@ -79,6 +79,10 @@ BACKOFF_BASE_SECONDS = 15 * 60
 BACKOFF_MAX_SECONDS = 2 * 3600
 MAX_BLOCK_FAILURES = 2  # consecutive failed blocks (not lost sessions) before the session is stopped
 SUPERVISOR_SECONDS = 15.0
+# The ledger and the balance drop may differ by this much before cost_divergence fires
+# (once per period), and only once either side reached DIVERGENCE_MIN_USD (0.5 CU)
+DIVERGENCE_RATIO = Decimal("0.2")
+DIVERGENCE_MIN_USD = Decimal("0.05")
 BAD_HEALTH = ("unhealthy", "exhausted", "degraded")
 VISION = colab.FEATURE
 
@@ -916,6 +920,7 @@ class Manager:
             if engine is not None:
                 self.write_idle_tail(engine, handle.name, self.started_utc or ended, ended, self.attributed_usd,
                                      self.block_seconds, self.rate, self.items)
+                self._recheck_divergence(engine)
             colab.drop_owned(self.redis, self.engine_id, handle.name)
         else:  # kept as owned: the next recover() tries again
             colab.write_owned(self.redis, self.engine_id, handle.name, self._owned_entry(stop_failed=_iso(ended)))
@@ -928,6 +933,23 @@ class Manager:
         self._kick()
         if backoff and engine is not None and not served:
             self._backoff(engine, "NO_ITEMS", "the session served no item")
+
+    def _recheck_divergence(self, engine: Engine) -> None:
+        """
+        The ledger against the balance once the session's idle_tail is booked: the boundary reading
+        was taken while it ran (no comparison then), and a paused engine takes no later reading
+        """
+        if not getattr(self, "_last_read_ok", False):
+            return  # the boundary reading failed: the stored balance predates the session's end
+        try:
+            tracked = ((self._engine() or engine).config or {}).get("colab_usage") or {}
+            if tracked.get("last_balance") is None:
+                return
+            record_usage(engine.id, float(tracked["last_balance"]), float(tracked.get("last_rate") or 0),
+                         int(tracked.get("last_count") or 0), ours=False, our_rate=colab.cu_per_hour(engine.config),
+                         session_factory=self.session_factory, now=self.utcnow(), live=False)
+        except Exception as e:  # noqa: BLE001 - an alert never fails a stop
+            logger.warning(f"[ENGINES] colab {engine.slug}: divergence check failed: {type(e).__name__}")
 
     def _unassign(self, handle) -> bool:
         if not self.adapter.owns(handle.name):  # CA8: never a session without this engine's prefix
@@ -1098,21 +1120,28 @@ class Manager:
         if not force and now - self._usage_checked < interval:
             return
         self._usage_checked = now
+        self._last_read_ok = False
         try:
             balance, rate, count = self.adapter.transport.usage()
         except Exception as e:  # noqa: BLE001 - next interval
             logger.warning(f"[ENGINES] colab {engine.slug}: usage unreadable: {adapter_module().classify(e)[1]}")
             return
+        self._last_read_ok = True
         if ours is None:
             ours = self._session_since_reading or self.handle is not None
         self._session_since_reading = self.handle is not None
         record_usage(engine.id, balance, rate, count, ours=ours, our_rate=colab.cu_per_hour(engine.config),
-                     session_factory=self.session_factory, now=self.utcnow(), live=self.handle is not None)
+                     session_factory=self.session_factory, now=self.utcnow(),
+                     # An owned session not recovered yet counts as live: its opening and idle time are
+                     # not booked until recover() stops it (no divergence comparison before that)
+                     live=self.handle is not None, pending=bool(colab.read_owned(self.redis, self.engine_id)))
 
 
 def record_usage(engine_id: str, balance: float, rate: float, count: int, *, ours: bool, our_rate: Decimal,
-                 session_factory=None, now: Optional[datetime] = None, live: bool = False) -> Dict[str, Any]:
-    # `live`: this engine's session is assigned right now (the rate may be learned only then)
+                 session_factory=None, now: Optional[datetime] = None, live: bool = False,
+                 pending: bool = False) -> Dict[str, Any]:
+    # `live`: this engine's session is assigned right now (the rate may be learned only then, and the
+    # ledger is not compared with the balance: the session's idle_tail is booked only at its stop)
     """
     Fold one `colab usage` reading into config["colab_usage"] and provider_reported_usd (CA13).
     A drop of the balance counts only when this engine had a session since the previous
@@ -1139,8 +1168,6 @@ def record_usage(engine_id: str, balance: float, rate: float, count: int, *, our
             tracked["cu_per_hour"] = str(round(rate, 4))
         tracked.update(consumed_cu=str(consumed), last_balance=balance, last_rate=rate, last_count=count,
                        last_at=_iso(now))
-        config["colab_usage"] = tracked
-        row.config = config
         reported = colab.round_down(consumed * colab.settings(config).usd_per_cu)
         if row.provider_reported_period == start and row.provider_reported_usd is not None:
             reported = max(reported, Decimal(str(row.provider_reported_usd)))
@@ -1148,8 +1175,30 @@ def record_usage(engine_id: str, balance: float, rate: float, count: int, *, our
         if balance <= 0:
             row.health, row.health_reason = "exhausted", "QUOTA_EXHAUSTED: the Colab account has no compute units left"
             row.health_until = budget.period_end(row, now)
-        return tracked
-    return ledger.run_txn(session_factory, work)
+        # §4.6: the ledger against the balance drop, once per period when they differ by more than 20 %
+        alert = None
+        booked = budget.settled(db, row.id, start)
+        larger = max(booked, reported)
+        # Only once a drop was attributed: before it (the period's first reading) there is nothing to compare
+        # Nor while a session runs: its opening and idle time are booked (idle_tail) only when it stops
+        # `pending`: an owned session not recovered yet - its costs are unbooked too, but it may already be
+        # gone, so it never lets the rate be learned (only `live` does)
+        if (not live and not pending and reported > 0 and larger >= DIVERGENCE_MIN_USD and abs(booked - reported) > DIVERGENCE_RATIO * larger
+                and tracked.get("divergence_alerted") != start.isoformat()):
+            tracked["divergence_alerted"] = start.isoformat()
+            alert = {"slug": row.slug, "ledger_usd": str(booked), "reported_usd": str(reported),
+                     "consumed_cu": str(consumed), "period": start.isoformat()}
+        # One assignment of a new dict, after every read: an in-place change of the loaded
+        # JSON would not be seen as a change once the session autoflushed it
+        row.config = {**config, "colab_usage": dict(tracked)}
+        return tracked, alert
+    tracked, alert = ledger.run_txn(session_factory, work)
+    if alert is not None:
+        alerts.alert(alerts.COST_DIVERGENCE, alert["slug"],
+                     f"colab: the ledger booked US$ {alert['ledger_usd']} this period, the Colab balance dropped "
+                     f"US$ {alert['reported_usd']} ({alert['consumed_cu']} CU) while its sessions ran",
+                     {k: v for k, v in alert.items() if k != "slug"}, now=now)
+    return tracked
 
 
 class _Beat(threading.Thread):
