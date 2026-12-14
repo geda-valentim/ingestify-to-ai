@@ -992,3 +992,14 @@ def test_a_stored_result_whose_settle_raises_is_never_run_again(cw, monkeypatch)
     cw.manager.cycle()
     for item, job_id in items:
         assert cw.job(job_id).status == JobStatus.COMPLETED and cw.item(item).state == "done"
+
+
+def test_items_of_users_who_may_not_go_remote_never_open_a_session(cw):
+    from shared.models import User
+    with cw.Session() as db:
+        db.get(User, ROOT).remote_spend_limit_usd = Decimal("0")
+        db.commit()
+    for _ in range(3):
+        add_item(cw)
+    cw.manager.cycle()
+    assert cw.transport.named("assign") == []

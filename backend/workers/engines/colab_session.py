@@ -98,6 +98,29 @@ def _excludes(entries, engine_id: str, now: datetime) -> bool:
     return False
 
 
+def _user_may_go_remote(db, route, user_id) -> bool:
+    """
+    The dispatcher's per-user gates of a remote engine, decided once per user: engines.remote.use on
+    a route for admins (dispatcher._may_use_remote) and a remote spend limit that is not 0
+    (dispatcher._remote_blocked_by_cap). Cannot tell: no (never a paid session on a guess).
+    """
+    from shared.engines import user_limits
+    try:
+        if route is not None and route.remote_allowed_for == "admins":
+            from shared.iam.remote import can_use_remote_by_id
+            if not can_use_remote_by_id(db, user_id):
+                return False
+        if user_id:
+            limit = user_limits.effective_limit(user_limits.read_override(db, user_id),
+                                                route.user_period_limit_usd if route is not None else None)
+            if user_limits.blocks_remote(limit):
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        return False
+
+
 def _session(session_factory):
     if session_factory is not None:
         return session_factory()
@@ -352,7 +375,7 @@ class Manager:
                         or ColabExecutor.max_input_bytes)
         db = _session(self.session_factory)
         try:
-            rows = (db.query(JobDispatch.enqueued_at, JobDispatch.exclude_engines)
+            rows = (db.query(JobDispatch.enqueued_at, JobDispatch.exclude_engines, JobDispatch.user_id)
                     .filter(JobDispatch.feature == VISION, JobDispatch.state == "waiting",
                             JobDispatch.service_tier == service_tiers.FLEX,
                             JobDispatch.remote_allowed.is_(True),
@@ -360,7 +383,16 @@ class Manager:
                             or_(JobDispatch.media_bytes.is_(None), JobDispatch.media_bytes <= max_bytes))
                     .order_by(JobDispatch.enqueued_at).limit(BACKLOG_SCAN).all())
             # The dispatcher's exclusion rule (an engine error keeps an item off this engine for a while)
-            usable = [at for at, excluded in rows if not _excludes(excluded, self.engine_id, now)]
+            route = routing.load_route(db, VISION)
+            allowed: Dict[Any, bool] = {}
+            usable = []
+            for at, excluded, user_id in rows:
+                if _excludes(excluded, self.engine_id, now):
+                    continue
+                if user_id not in allowed:
+                    allowed[user_id] = _user_may_go_remote(db, route, user_id)
+                if allowed[user_id]:
+                    usable.append(at)
             return len(usable), (usable[0] if usable else None)
         finally:
             db.close()
