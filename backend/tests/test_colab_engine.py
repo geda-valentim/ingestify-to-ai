@@ -254,7 +254,9 @@ def test_the_colab_config_is_validated():
                           ({"features": {"vision": {**T4, "gpu_type": "A100"}}}, "gpu_type"),
                           ({"features": {"vision": {**T4, "workers": 2}}}, "one session"),
                           ({"features": {"vision": dict(T4)}, "colab": {"block_max_items": 0}}, "block_max_items"),
-                          ({"features": {"vision": dict(T4)}, "colab": {"bogus": 1}}, "bogus")]:
+                          ({"features": {"vision": dict(T4)}, "colab": {"bogus": 1}}, "bogus"),
+                          ({"features": {"vision": dict(T4)}, "colab": {"max_session_seconds": 600}},
+                           "opening plus one full block")]:
         with pytest.raises(CapacityError, match=error):
             validate_engine_config("colab", config)
 

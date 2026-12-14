@@ -26,7 +26,7 @@ import time
 from decimal import ROUND_UP, Decimal
 from typing import Any, Dict, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 ADAPTER = "colab"
 FEATURE = "vision"
@@ -75,6 +75,17 @@ class ColabConfig(BaseModel):
     # kernel: one Jupyter websocket kept open for the whole session (colab_cli.runtime);
     # cli: the CLI's exec per block (plan B, spec §4.4), when the internal API breaks
     transport: str = Field("kernel", pattern=r"^(kernel|cli)$")
+
+    @model_validator(mode="after")
+    def _a_session_fits_a_block(self):
+        # The manager stops a session that has no room left for a whole block (CA7): a limit
+        # below the opening plus one full block would open paid sessions that never serve
+        need = self.open_seconds + 60 + self.block_max_items * self.max_image_seconds
+        if self.max_session_seconds <= need:
+            raise ValueError(f"max_session_seconds must exceed the opening plus one full block "
+                             f"({need:.0f}s with block_max_items={self.block_max_items} and "
+                             f"max_image_seconds={self.max_image_seconds:g})")
+        return self
 
 
 DEFAULTS = ColabConfig()
