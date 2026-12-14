@@ -833,3 +833,25 @@ def test_claimed_rows_are_heartbeated_while_the_block_is_prepared(cw, monkeypatc
     cw.manager.cycle()
     [beat] = seen
     assert len(beat.usage_ids) == 3  # the claims went into the beat's list as they happened
+
+
+def test_a_session_is_stopped_when_worker_remote_shuts_down(cw):
+    open_session(cw)
+    stop = __import__("threading").Event()
+    stop.set()
+    cw.manager.run(stop)  # the loop is over at once: shutdown stops the session
+    assert cw.manager.handle is None and len(cw.transport.named("unassign")) == 1
+    assert usages(cw, kind="idle_tail")
+    assert cw.redis.client.get(colab.LEASE_KEY.format(engine_id=COLAB)) is None
+
+
+def test_the_idle_tail_counts_only_committed_item_charges(cw):
+    open_session(cw, n=4)
+    tick(cw)
+    cw.manager.cycle()
+    paid = sum(Decimal(str(u.actual_usd)) for u in usages(cw))
+    cw.manager.attributed_usd += Decimal("1")  # an increment whose settle never committed
+    cw.clock2.advance(121)
+    cw.manager.cycle()
+    [tail] = usages(cw, kind="idle_tail")
+    assert paid + Decimal(str(tail.actual_usd)) == Decimal(tail.units["billed_usd"])

@@ -222,6 +222,16 @@ class Manager:
             if wait is None:
                 return  # the engine is gone
             stop.wait(wait)
+        self.shutdown()
+
+    def shutdown(self) -> None:
+        """worker-remote is stopping: a paid session never outlives the process that drives it"""
+        if self.handle is not None and self.lease():
+            try:
+                self.stop(None, "worker-remote is shutting down")
+            except Exception as e:  # noqa: BLE001 - the owned entry stays: the next manager stops it
+                logger.warning(f"[ENGINES] colab {self.engine_id}: stop at shutdown failed: {type(e).__name__}")
+        self.release_lease()
 
     def cycle(self) -> Optional[float]:
         engine = self._engine()
@@ -795,7 +805,7 @@ class Manager:
         total = colab.round_up(Decimal(str(billed)) * rate)
         # What the session's items paid, from the ledger: a snapshot in Redis may predate the
         # last settles of a manager that died (the items would be charged again here)
-        attributed = max(attributed, self._items_usd(engine.id, name))
+        attributed = self._items_usd(engine.id, name)  # committed item charges only, never a running total
         idle = max(total - attributed, Decimal("0"))
         now = self.utcnow()
 
@@ -863,7 +873,7 @@ class Manager:
                 continue
             handle = adapter_module().Handle(name=name, nbh=entry.get("nbh") or "", endpoint=endpoint,
                                              kernel_id=entry.get("kernel_id"))
-            attributed = max(attributed, self._items_usd(engine.id, name))
+            attributed = self._items_usd(engine.id, name)
             if (self.handle is None and record.get("name") == name and self.problem(engine) is None
                     and self._adopt(handle)):
                 self.handle, self.started_utc = handle, started
@@ -1108,5 +1118,12 @@ def start_supervisor(celery=None) -> threading.Thread:
     return thread
 
 
-def stop_supervisor() -> None:
+SHUTDOWN_WAIT_SECONDS = 60
+
+
+def stop_supervisor(wait_seconds: float = SHUTDOWN_WAIT_SECONDS) -> None:
+    """Stop every manager and wait (bounded) for each to stop its session: no paid runtime is left behind"""
     _stop.set()
+    deadline = time.monotonic() + wait_seconds
+    for thread in list(_managers.values()):
+        thread.join(max(deadline - time.monotonic(), 0))
