@@ -20,7 +20,7 @@ operador.
   os executa numa única chamada remota. Um item que falha falha sozinho; os outros são entregues.
 - **Parada.** A sessão para depois de `idle_stop_seconds` (120 s) sem itens, antes de
   `max_session_seconds` (11 h), ou quando o motor é pausado, fica sem orçamento ou sai da rota.
-- **Nomes.** Toda sessão do motor se chama `ingestify-<slug>-<yyyymmddHHMM>`. O motor só para
+- **Nomes.** Toda sessão do motor se chama `ingestify-<slug>-<yyyymmddHHMMSS>-<4 hex>`. O motor só para
   sessões com esse prefixo que ele mesmo registrou. Ele nunca usa `stop --all`: a conta Colab é
   compartilhada com o Radar.
 - **Queda.** Se a sessão cair no meio de um bloco, os itens sem resultado voltam para a fila, sem
