@@ -260,3 +260,13 @@ def test_no_divergence_recheck_after_a_failed_boundary_reading(cw, monkeypatch):
         db.commit()
     cw.manager.cycle()  # stopped; its boundary reading failed: nothing to compare with
     assert cw.manager.handle is None and sent == []
+
+
+def test_a_pending_recovery_never_teaches_another_projects_rate(cw):  # noqa: F811
+    colab.write_owned(cw.redis.client, COLAB, "ingestify-colab_1-20261214090000-abcd",
+                      {"nbh": "x", "endpoint": "ep-gone", "started_at": cw.clock2.utcnow().isoformat()})
+    cw.transport.assigned = lambda: (_ for _ in ()).throw(RuntimeError("list failed"))
+    cw.transport.rate, cw.transport.count = 4.0, 1  # the one assignment is another project's
+    cw.manager.cycle()
+    with cw.Session() as db:
+        assert colab.cu_per_hour(db.get(Engine, COLAB).config) == Decimal("1.32")

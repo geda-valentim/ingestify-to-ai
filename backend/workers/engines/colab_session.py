@@ -1134,11 +1134,12 @@ class Manager:
                      session_factory=self.session_factory, now=self.utcnow(),
                      # An owned session not recovered yet counts as live: its opening and idle time are
                      # not booked until recover() stops it (no divergence comparison before that)
-                     live=self.handle is not None or bool(colab.read_owned(self.redis, self.engine_id)))
+                     live=self.handle is not None, pending=bool(colab.read_owned(self.redis, self.engine_id)))
 
 
 def record_usage(engine_id: str, balance: float, rate: float, count: int, *, ours: bool, our_rate: Decimal,
-                 session_factory=None, now: Optional[datetime] = None, live: bool = False) -> Dict[str, Any]:
+                 session_factory=None, now: Optional[datetime] = None, live: bool = False,
+                 pending: bool = False) -> Dict[str, Any]:
     # `live`: this engine's session is assigned right now (the rate may be learned only then, and the
     # ledger is not compared with the balance: the session's idle_tail is booked only at its stop)
     """
@@ -1180,7 +1181,9 @@ def record_usage(engine_id: str, balance: float, rate: float, count: int, *, our
         larger = max(booked, reported)
         # Only once a drop was attributed: before it (the period's first reading) there is nothing to compare
         # Nor while a session runs: its opening and idle time are booked (idle_tail) only when it stops
-        if (not live and reported > 0 and larger >= DIVERGENCE_MIN_USD and abs(booked - reported) > DIVERGENCE_RATIO * larger
+        # `pending`: an owned session not recovered yet - its costs are unbooked too, but it may already be
+        # gone, so it never lets the rate be learned (only `live` does)
+        if (not live and not pending and reported > 0 and larger >= DIVERGENCE_MIN_USD and abs(booked - reported) > DIVERGENCE_RATIO * larger
                 and tracked.get("divergence_alerted") != start.isoformat()):
             tracked["divergence_alerted"] = start.isoformat()
             alert = {"slug": row.slug, "ledger_usd": str(booked), "reported_usd": str(reported),
