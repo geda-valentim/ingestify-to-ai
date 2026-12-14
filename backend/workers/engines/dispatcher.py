@@ -25,7 +25,9 @@ One tick, as the leader of the epoch-fenced lease:
     routes being removed (`draining`) hand their backlog back to today's path
 
 Service tiers (spec 0025), only with ENGINE_SERVICE_TIERS_ENABLED (read once per
-tick); with the flag off every line below is skipped and the route runs as before:
+tick); with the flag off every line below is skipped and the route runs as before,
+except that a step whose `tiers` leave standard out (flex only, spec 0026 CA2) is
+skipped for every item, never applied to all:
 
     order          priority 3 < standard 5 < flex 7 (submit), requeued at the tier's
                    priority - 1 (ledger.requeue, flag or not)
@@ -485,6 +487,18 @@ def _tier_allowed(step: dict, tier: str) -> bool:
     return not tiers or tier in tiers
 
 
+def _step_open(tick: _Tick, step: dict, cand: JobDispatch) -> bool:
+    """
+    May the item use the step at all, by its `tiers`? With service tiers on, by the
+    item's tier (spec 0025 CA9). With them off every item runs as standard, so a step
+    whose `tiers` leave standard out (a flex-only step, spec 0026 CA2) is skipped
+    for every item: turning the flag off never sends standard work to it.
+    """
+    if tick.tiers_on:
+        return _tier_allowed(step, service_tiers.of(cand.service_tier))
+    return _tier_allowed(step, service_tiers.STANDARD)
+
+
 def _conditions_hold(step: dict, cand: JobDispatch, backlog: int, now: datetime,
                      tiers_on: bool = False) -> Optional[str]:
     """
@@ -673,7 +687,7 @@ def _try_place(tick: _Tick, db: Session, route, cand: JobDispatch, engines: Dict
             step_engines = [e for e in step_engines if e.adapter_type == "local"]
         if not step_engines:
             continue
-        if tick.tiers_on and not _tier_allowed(step, service_tiers.of(cand.service_tier)):
+        if not _step_open(tick, step, cand):
             # Not transient: the step never takes this tier (CA9), so with nothing else
             # left the item is unplaceable and on_no_engine decides
             refusals.add("tier")
@@ -999,6 +1013,8 @@ def _could_run_on(tick: _Tick, db: Session, route, cand: JobDispatch, engine: En
     binding = bindings(engine.config or {}).get(route.feature)
     if step is None or executor is None or binding is None:
         return False
+    if not _step_open(tick, step, cand):
+        return False  # never placed there (a flex-only step with tiers off, spec 0026 CA2): not a skip
     if tick.tiers_on and not _tier_conditions_allow(step, cand, backlog, tick.now):
         return False
     if executor.remote and (not cand.remote_allowed or _unprobed(cand)

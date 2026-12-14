@@ -49,7 +49,6 @@ def test_steps_and_conditions_refuse_unknown_keys():
 
 
 @pytest.mark.parametrize("step,error", [
-    ({"tiers": ["priority", "flex"]}, "must include standard"),
     ({"tiers": ["standard", "standard"]}, "more than once"),
     ({"tiers": ["standard", "auto"]}, "Input should be"),
     ({"tier_rules": {"standard": {"when": {"min_backlog": 1}}}}, "Input should be"),  # base when is standard's
