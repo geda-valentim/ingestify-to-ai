@@ -70,7 +70,9 @@ class ColabConfig(BaseModel):
     # Longest a single image may take inside a block (the block's deadline adds them up)
     max_image_seconds: float = Field(30.0, gt=0, le=600)
     # A block's images travel inside the cell (base64): bounded
-    max_block_bytes: int = Field(32 * 1024 * 1024, ge=1024 * 1024, le=128 * 1024 * 1024)
+    # Kept small (the spec estimates ~1 MB for 64 images): one cell, one websocket frame; larger
+    # frames are not verified live
+    max_block_bytes: int = Field(8 * 1024 * 1024, ge=1024 * 1024, le=64 * 1024 * 1024)
     margin: Decimal = Field(Decimal("0.2"), ge=0, le=5, max_digits=5, decimal_places=3)
     # kernel: one Jupyter websocket kept open for the whole session (colab_cli.runtime);
     # cli: the CLI's exec per block (plan B, spec §4.4), when the internal API breaks

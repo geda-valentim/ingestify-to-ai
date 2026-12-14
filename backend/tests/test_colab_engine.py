@@ -720,7 +720,7 @@ def test_images_too_large_for_a_block_never_open_a_session(cw):
     for _ in range(3):
         item, _ = add_item(cw)
         with cw.Session() as db:
-            db.get(JobDispatch, item).media_bytes = 20 * 1024 * 1024
+            db.get(JobDispatch, item).media_bytes = 5 * 1024 * 1024
             db.commit()
     cw.manager.cycle()
     assert cw.transport.named("assign") == []

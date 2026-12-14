@@ -68,3 +68,31 @@ def test_the_adapter_builds_its_client_in_memory():
     built = transport.client()
     assert isinstance(built, client.Client) and built.settings_store is None and built.use_public_api is False
     assert built.session.credentials.refresh_token == "refresh"
+
+
+def _message(msg_type, content):
+    return {"header": {"msg_type": msg_type}, "parent_header": {}, "content": content}
+
+
+def test_the_kernel_return_channel_round_trips_through_output_hook():
+    """
+    The block's result comes back as a display_data message of colab_runner.MIME_TYPE; the pinned
+    jupyter_kernel_client turns it into the outputs list that ColabRuntime.execute_code returns,
+    which adapters.colab._payload reads. An error message raises instead.
+    """
+    from jupyter_kernel_client.client import output_hook
+
+    from workers.engines import colab_runner
+    from workers.engines.adapters.colab import RemoteCellError, _payload
+
+    outputs = []
+    output_hook(outputs, _message("stream", {"name": "stderr", "text": "a warning\n"}))
+    output_hook(outputs, _message("display_data", {"data": {colab_runner.MIME_TYPE: colab_runner.encode({"ok": 1})},
+                                                   "metadata": {}, "transient": {}}))
+    assert _payload(outputs) == {"ok": 1}
+
+    failed = []
+    output_hook(failed, _message("error", {"ename": "RuntimeError", "evalue": "INGESTIFY_NOT_LOADED",
+                                           "traceback": []}))
+    with pytest.raises(RemoteCellError, match="INGESTIFY_NOT_LOADED"):
+        _payload(failed)

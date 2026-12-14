@@ -30,7 +30,7 @@ class ColabExecutor:
     wants_db = False
     queues_ahead = False  # a block holds its capacity, never more (flex bursts are Modal's, 0025 §4.7)
     # An image travels base64 inside the block's cell: a larger one stays on the other steps
-    max_input_bytes = 16 * 1024 * 1024
+    max_input_bytes = 4 * 1024 * 1024
 
     def estimate(self, engine: Engine, binding: Binding, item: JobDispatch) -> Decimal:
         return colab.estimate(engine.config, images_of(item))
