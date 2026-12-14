@@ -614,9 +614,15 @@ def test_ca13_usage_is_read_every_10_minutes_with_a_session_and_hourly_without(c
     cw.manager.cycle()
     assert len(cw.transport.named("usage")) == 1  # no session: hourly
     open_session(cw)
+    assert len(cw.transport.named("usage")) == 2  # a fresh baseline at the opening
+    with cw.Session() as db:
+        db.get(Engine, COLAB).config = {**db.get(Engine, COLAB).config,
+                                        "colab": {**db.get(Engine, COLAB).config["colab"], "idle_stop_seconds": 3600}}
+        db.commit()
     cw.clock2.advance(601)
     cw.manager.cycle()
-    assert len(cw.transport.named("usage")) == 2
+    assert len(cw.transport.named("usage")) == 3  # with a session: every 10 minutes
+    assert cw.manager.handle is not None
 
 
 def test_an_empty_balance_exhausts_the_engine_until_the_period_ends(cw):
@@ -785,3 +791,19 @@ def test_two_sessions_opened_in_the_same_minute_get_different_names():
     now = datetime(2026, 12, 14, 9, 0, 0)
     first, second = adapter.new_name(now), adapter.new_name(now)
     assert first != second and adapter.owns(first) and adapter.owns(second)
+
+
+def test_idle_time_spending_by_others_is_never_attributed_to_the_next_session(cw):
+    cw.manager.cycle()  # first reading: 500 CU
+    cw.transport.balance = 480.0  # another project spends 20 CU while this engine is idle
+    for _ in range(3):
+        add_item(cw)
+    cw.manager.cycle()  # opens: a fresh baseline at 480, not attributed
+    tick(cw)
+    cw.manager.cycle()
+    cw.transport.balance = 479.9  # the session's own 0.1 CU
+    cw.clock2.advance(121)
+    cw.manager.cycle()  # stops: read at the boundary
+    with cw.Session() as db:
+        tracked = db.get(Engine, COLAB).config["colab_usage"]
+    assert Decimal(tracked["consumed_cu"]) == pytest.approx(Decimal("0.1"), abs=Decimal("0.0001"))

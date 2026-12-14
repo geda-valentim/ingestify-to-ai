@@ -354,6 +354,9 @@ class Manager:
         self.block_seconds, self.attributed_usd, self.items, self.blocks, self.block_failures = 0.0, Decimal("0"), 0, 0, 0
         self.last_item_unix = self.clock()
         self.rate = colab.rate_usd_per_s(engine.config)
+        # A fresh baseline before the session: whatever the account spent while this engine was idle
+        # (another project) is never attributed to it
+        self.track_usage(engine, force=True, ours=False)
         self._session_since_reading = True
         self._record("starting", name=name)
         # Owned before Colab assigns it: a crash right after the assignment still leaves
@@ -732,6 +735,9 @@ class Manager:
             ledger.apply_job_change(self.redis_client, change)
         stopped = self._unassign(handle)
         ended = self.utcnow()
+        if stopped and engine is not None and self.adapter is not None:
+            # The session's last stretch, read at its boundary; afterwards drops are not this engine's
+            self.track_usage(engine, force=True, ours=True)
         if stopped:
             if engine is not None:
                 self.write_idle_tail(engine, handle.name, self.started_utc or ended, ended, self.attributed_usd,
@@ -887,10 +893,11 @@ class Manager:
 
     # --- `colab usage` (CA13) --------------------------------------------------------------------
 
-    def track_usage(self, engine: Engine) -> None:
+    def track_usage(self, engine: Engine, *, force: bool = False, ours: Optional[bool] = None) -> None:
+        """`colab usage` on its cadence; `force` at a session's boundaries, `ours` saying whose the drop is"""
         interval = USAGE_WITH_SESSION_SECONDS if self.handle is not None else USAGE_WITHOUT_SESSION_SECONDS
         now = self.clock()
-        if now - self._usage_checked < interval:
+        if not force and now - self._usage_checked < interval:
             return
         self._usage_checked = now
         try:
@@ -898,7 +905,8 @@ class Manager:
         except Exception as e:  # noqa: BLE001 - next interval
             logger.warning(f"[ENGINES] colab {engine.slug}: usage unreadable: {adapter_module().classify(e)[1]}")
             return
-        ours = self._session_since_reading or self.handle is not None
+        if ours is None:
+            ours = self._session_since_reading or self.handle is not None
         self._session_since_reading = self.handle is not None
         record_usage(engine.id, balance, rate, count, ours=ours, our_rate=colab.cu_per_hour(engine.config),
                      session_factory=self.session_factory, now=self.utcnow())
