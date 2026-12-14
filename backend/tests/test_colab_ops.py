@@ -161,3 +161,16 @@ def test_colab_config_validates_against_the_stored_settings(cli, cw):  # noqa: F
     assert cli.main(["colab-config", "--engine", "colab_1", "max_session_seconds=1800"]) == 0
     with cw.Session() as db:
         assert db.get(Engine, COLAB).config["colab"]["max_session_seconds"] == 1800
+
+
+def test_the_divergence_is_checked_when_a_paused_engines_session_stops(cw, monkeypatch):  # noqa: F811
+    sent = []
+    monkeypatch.setattr(alerts, "alert", lambda *a, **k: sent.append(a))
+    open_session(cw)  # baseline 500 CU at the opening
+    cw.transport.balance = 495.0  # 5 CU gone while it ran; the session books far less
+    with cw.Session() as db:
+        db.get(Engine, COLAB).status = "paused"
+        db.commit()
+    cw.manager.cycle()  # paused: stopped, boundary read while live, then the check after the idle_tail
+    assert cw.manager.handle is None
+    assert [a[0] for a in sent] == [alerts.COST_DIVERGENCE]

@@ -920,6 +920,7 @@ class Manager:
             if engine is not None:
                 self.write_idle_tail(engine, handle.name, self.started_utc or ended, ended, self.attributed_usd,
                                      self.block_seconds, self.rate, self.items)
+                self._recheck_divergence(engine)
             colab.drop_owned(self.redis, self.engine_id, handle.name)
         else:  # kept as owned: the next recover() tries again
             colab.write_owned(self.redis, self.engine_id, handle.name, self._owned_entry(stop_failed=_iso(ended)))
@@ -932,6 +933,21 @@ class Manager:
         self._kick()
         if backoff and engine is not None and not served:
             self._backoff(engine, "NO_ITEMS", "the session served no item")
+
+    def _recheck_divergence(self, engine: Engine) -> None:
+        """
+        The ledger against the balance once the session's idle_tail is booked: the boundary reading
+        was taken while it ran (no comparison then), and a paused engine takes no later reading
+        """
+        try:
+            tracked = ((self._engine() or engine).config or {}).get("colab_usage") or {}
+            if tracked.get("last_balance") is None:
+                return
+            record_usage(engine.id, float(tracked["last_balance"]), float(tracked.get("last_rate") or 0),
+                         int(tracked.get("last_count") or 0), ours=False, our_rate=colab.cu_per_hour(engine.config),
+                         session_factory=self.session_factory, now=self.utcnow(), live=False)
+        except Exception as e:  # noqa: BLE001 - an alert never fails a stop
+            logger.warning(f"[ENGINES] colab {engine.slug}: divergence check failed: {type(e).__name__}")
 
     def _unassign(self, handle) -> bool:
         if not self.adapter.owns(handle.name):  # CA8: never a session without this engine's prefix
