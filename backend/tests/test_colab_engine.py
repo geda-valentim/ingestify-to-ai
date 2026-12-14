@@ -902,3 +902,19 @@ def test_a_session_stops_when_the_budget_period_changes(cw):
         add_item(cw)
     cw.manager.cycle()
     assert len(cw.transport.named("unassign")) == 1
+
+
+def test_a_failed_block_never_requeues_a_job_cancelled_meanwhile(cw):
+    (item1, job1), (item2, job2), (item3, job3) = open_session(cw)
+    tick(cw)
+
+    def lose(handle, code, timeout):
+        with cw.Session() as db:  # the user cancels while the block runs
+            db.get(Job, job1).status = JobStatus.CANCELLED
+            db.commit()
+        raise SessionLost("Connection was lost.")
+    real = cw.transport.execute
+    cw.transport.execute = lambda h, c, timeout: lose(h, c, timeout) if "run_encoded(" in c else real(h, c, timeout)
+    cw.manager.cycle()
+    assert cw.job(job1).status == JobStatus.CANCELLED and cw.item(item1).state == "done"
+    assert cw.item(item2).state == "waiting" and cw.item(item3).state == "waiting"

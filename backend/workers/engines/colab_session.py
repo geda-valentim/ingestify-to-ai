@@ -567,6 +567,9 @@ class Manager:
     def _requeue(self, usage_id: int, code: str, detail: str, seconds: float, *, counts: bool = False,
                  actual: Decimal = Decimal("0")) -> None:
         """The item goes back to the backlog, uncharged unless `actual`: its time stays in the idle_tail"""
+        usage, _ = self._read(usage_id)
+        if usage is not None and settle_if_terminal(usage, self.holder, self.session_factory):
+            return  # cancelled or completed meanwhile: never requeued
         _, change = ledger.settle_failed(usage_id, self.holder, error_code=code[:32], detail=detail, counts=counts,
                                          terminal=False, session_factory=self.session_factory, actual_usd=actual,
                                          cost_basis="shared", measured_seconds=round(max(seconds, 0.0), 3),
@@ -1106,23 +1109,9 @@ def on_execute_message(usage: EngineUsage, engine: Engine, *, session_factory=No
     if not ledger.take_over(usage.id, holder, usage.heartbeat_at, session_factory=session_factory, now=now):
         return "busy"
 
-    def state_of(db):
-        d = ledger.dispatch_of(db, usage)
-        return ledger.subject_state(db, usage.subject_type, usage.subject_id, usage.job_id,
-                                    ledger.page_number_of(d))[0]
-    state = ledger.run_txn(session_factory, state_of)
-    if state == "completed":
-        # finish() persisted the result before the manager died: the item is done, never run again
-        ledger.settle_succeeded(usage.id, holder, measured_seconds=0, session_factory=session_factory,
-                                actual_usd=Decimal("0"), cost_basis="shared")
-        remote_vision.release(usage.job_id)
-        return "succeeded:colab"
-    if state == "closed":
-        # Cancelled (or failed for good) meanwhile: the job keeps its state, the item is done
-        ledger.settle_closed(usage.id, holder, outcome="cancelled", counts=False, session_factory=session_factory,
-                             actual_usd=Decimal("0"), cost_basis="shared", error_code="CANCELLED")
-        remote_vision.release(usage.job_id)
-        return "cancelled:colab"
+    ended = settle_if_terminal(usage, holder, session_factory)
+    if ended:
+        return f"{ended}:colab"
     change = remote._fail(usage, engine, holder,
                           EngineError(ErrorCode.TRANSIENT, "the colab session holding this item was lost"),
                           None, Decimal("0"), time.monotonic(), session_factory, clock)
@@ -1130,6 +1119,29 @@ def on_execute_message(usage: EngineUsage, engine: Engine, *, session_factory=No
     if celery is not None:
         dispatch.kick(celery, redis_client)
     return "requeued:colab"
+
+
+def settle_if_terminal(usage: EngineUsage, holder: str, session_factory=None) -> Optional[str]:
+    """
+    A row about to go back to the backlog whose subject already ended is closed instead: requeue
+    would reset a cancelled or completed job to PENDING and run it again. "succeeded" (finish()
+    persisted the result), "cancelled" (the job was cancelled or failed for good), or None.
+    """
+    def state_of(db):
+        d = ledger.dispatch_of(db, usage)
+        return ledger.subject_state(db, usage.subject_type, usage.subject_id, usage.job_id,
+                                    ledger.page_number_of(d))[0]
+    state = ledger.run_txn(session_factory, state_of)
+    if state == "completed":
+        ledger.settle_succeeded(usage.id, holder, measured_seconds=0, session_factory=session_factory,
+                                actual_usd=Decimal("0"), cost_basis="shared")
+    elif state == "closed":
+        ledger.settle_closed(usage.id, holder, outcome="cancelled", counts=False, session_factory=session_factory,
+                             actual_usd=Decimal("0"), cost_basis="shared", error_code="CANCELLED")
+    else:
+        return None
+    remote_vision.release(usage.job_id)
+    return "succeeded" if state == "completed" else "cancelled"
 
 
 # --- the supervisor (one per worker-remote process) ---------------------------------------------
