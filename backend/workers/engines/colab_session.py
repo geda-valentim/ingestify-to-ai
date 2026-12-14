@@ -939,6 +939,8 @@ class Manager:
         The ledger against the balance once the session's idle_tail is booked: the boundary reading
         was taken while it ran (no comparison then), and a paused engine takes no later reading
         """
+        if not getattr(self, "_last_read_ok", False):
+            return  # the boundary reading failed: the stored balance predates the session's end
         try:
             tracked = ((self._engine() or engine).config or {}).get("colab_usage") or {}
             if tracked.get("last_balance") is None:
@@ -1118,11 +1120,13 @@ class Manager:
         if not force and now - self._usage_checked < interval:
             return
         self._usage_checked = now
+        self._last_read_ok = False
         try:
             balance, rate, count = self.adapter.transport.usage()
         except Exception as e:  # noqa: BLE001 - next interval
             logger.warning(f"[ENGINES] colab {engine.slug}: usage unreadable: {adapter_module().classify(e)[1]}")
             return
+        self._last_read_ok = True
         if ours is None:
             ours = self._session_since_reading or self.handle is not None
         self._session_since_reading = self.handle is not None

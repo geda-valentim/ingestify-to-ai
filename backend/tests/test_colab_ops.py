@@ -247,3 +247,16 @@ def test_the_runbooks_activation_sequence_end_to_end(cli, world, tmp_path, monke
     manager.cycle()
     for item, job_id in items:
         assert world.item(item).state == "done"
+
+
+def test_no_divergence_recheck_after_a_failed_boundary_reading(cw, monkeypatch):  # noqa: F811
+    sent = []
+    monkeypatch.setattr(alerts, "alert", lambda *a, **k: sent.append(a))
+    open_session(cw)
+    cw.transport.balance = 495.0
+    cw.transport.usage = lambda: (_ for _ in ()).throw(RuntimeError("ccu-info down"))
+    with cw.Session() as db:
+        db.get(Engine, COLAB).status = "paused"
+        db.commit()
+    cw.manager.cycle()  # stopped; its boundary reading failed: nothing to compare with
+    assert cw.manager.handle is None and sent == []
