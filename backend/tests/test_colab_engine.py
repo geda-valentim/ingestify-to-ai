@@ -807,3 +807,29 @@ def test_idle_time_spending_by_others_is_never_attributed_to_the_next_session(cw
     with cw.Session() as db:
         tracked = db.get(Engine, COLAB).config["colab_usage"]
     assert Decimal(tracked["consumed_cu"]) == pytest.approx(Decimal("0.1"), abs=Decimal("0.0001"))
+
+
+def test_an_assignment_whose_outcome_is_unknown_stays_owned(cw):
+    for _ in range(3):
+        add_item(cw)
+    cw.transport.assign = lambda *a: (_ for _ in ()).throw(TimeoutError("read timeout"))
+    cw.transport.find = lambda nbh, gpu: (_ for _ in ()).throw(RuntimeError("still down"))
+    cw.manager.cycle()
+    owned = colab.read_owned(cw.redis.client, COLAB)
+    assert len(owned) == 1 and list(owned.values())[0]["nbh"]
+
+
+def test_claimed_rows_are_heartbeated_while_the_block_is_prepared(cw, monkeypatch):
+    open_session(cw)
+    tick(cw)
+    seen = []
+    real = colab_session._Beat
+
+    class Spy(real):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            seen.append(self)
+    monkeypatch.setattr(colab_session, "_Beat", Spy)
+    cw.manager.cycle()
+    [beat] = seen
+    assert len(beat.usage_ids) == 3  # the claims went into the beat's list as they happened

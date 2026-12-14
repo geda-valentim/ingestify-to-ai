@@ -385,14 +385,22 @@ class Manager:
             self.handle = handle
             if handle is None:
                 # Never assigned - or assigned and not answered: the notebook hash finds it
+                unknown = False
                 try:
                     endpoint = transport.find(nbh, gpu)
                 except Exception:
-                    endpoint = None
+                    endpoint, unknown = None, True
                 if endpoint:
                     self.handle = adapter_module().Handle(name=name, nbh=nbh, endpoint=endpoint)
+            else:
+                unknown = False
             if self.handle is not None:
                 self._stop_session(engine, f"the opening failed ({code})", backoff=False)
+            elif unknown:
+                # Colab may have assigned it: the owned entry (its notebook hash) stays, recover() looks
+                # again, and no other session opens until it is resolved
+                self._drop_record()
+                logger.warning(f"[ENGINES] colab {engine.slug}: {name} may exist; kept as owned for recovery")
             else:
                 colab.drop_owned(self.redis, self.engine_id, name)
                 self._drop_record()
@@ -507,8 +515,8 @@ class Manager:
                                          container_id=self.handle.name if self.handle else None)
         ledger.apply_job_change(self.redis_client, change)
 
-    def _claim(self, usage_ids: List[int]) -> List[int]:
-        claimed = []
+    def _claim(self, usage_ids: List[int], beating: Optional[List[int]] = None) -> List[int]:
+        claimed = beating if beating is not None else []
         for usage_id in usage_ids:
             now = self.utcnow()
             outcome, reason, change = ledger.claim_remote(usage_id, self.holder, str(uuid.uuid4()),
@@ -516,12 +524,12 @@ class Manager:
                                                           session_factory=self.session_factory, now=now,
                                                           local_only=remote.LOCAL_ONLY_REFUSALS)
             if outcome == ledger.CLAIMED:
-                claimed.append(usage_id)
+                claimed.append(usage_id)  # heartbeated from now on when it is the beat's list
             else:
                 ledger.apply_job_change(self.redis_client, change)
                 if reason:
                     logger.info(f"[ENGINES] colab usage {usage_id} refused at claim: {reason}; requeued")
-        return claimed
+        return list(claimed)
 
     def _prepare(self, engine: Engine, usage_ids: List[int], max_bytes: int) -> List[Prepared]:
         prepared, total = [], 0
@@ -559,27 +567,33 @@ class Manager:
 
     def run_block(self, engine: Engine, usage_ids: List[int]) -> None:
         s = colab.settings(engine.config)
-        adapter, transport, handle = self.adapter, self.adapter.transport, self.handle
-        claimed = self._claim(usage_ids)
-        items = self._prepare(engine, claimed, s.max_block_bytes)
-        if not items:
-            return
-        self.blocks += 1
-        block_id = f"{handle.name}#{self.blocks}"
-        deadline = colab.block_deadline_seconds(engine.config, len(items))
-        spawned = self.utcnow()
-        for item in items:
-            ledger.record_call(item.usage_id, self.holder, block_id, spawned,
-                               spawned + timedelta(seconds=deadline + 60), session_factory=self.session_factory)
-        block = {"protocol": runner_module().PROTOCOL_VERSION, "block_id": block_id,
-                 "items": [{"id": str(item.usage_id), "operation": item.operation,
-                            "suffix": item.path.suffix.lower(), "options": item.options,
-                            "data": base64.b64encode(item.data).decode()} for item in items]}
-        beat = _Beat(self, [item.usage_id for item in items])
+        transport, handle = self.adapter.transport, self.handle
+        # One beat for the whole block, from the first claim to the last settle: the lease and every
+        # claimed row stay ours while a large block is claimed and read, run, and stored
+        beat = _Beat(self, [])
         beat.start()
-        started = self.monotonic()
-        failure = None
+        failure, items, block_id = None, [], None
         try:
+            claimed = self._claim(usage_ids, beat.usage_ids)
+            items = self._prepare(engine, claimed, s.max_block_bytes)
+            if not items:
+                return
+            if beat.lost and not self.lease():
+                for item in items:  # another process drives the engine now: nothing was sent
+                    self._requeue(item.usage_id, ErrorCode.TRANSIENT, "colab lease lost before the block", 0.0)
+                return
+            self.blocks += 1
+            block_id = f"{handle.name}#{self.blocks}"
+            deadline = colab.block_deadline_seconds(engine.config, len(items))
+            spawned = self.utcnow()
+            for item in items:
+                ledger.record_call(item.usage_id, self.holder, block_id, spawned,
+                                   spawned + timedelta(seconds=deadline + 60), session_factory=self.session_factory)
+            block = {"protocol": runner_module().PROTOCOL_VERSION, "block_id": block_id,
+                     "items": [{"id": str(item.usage_id), "operation": item.operation,
+                                "suffix": item.path.suffix.lower(), "options": item.options,
+                                "data": base64.b64encode(item.data).decode()} for item in items]}
+            started = self.monotonic()
             try:
                 payload = transport.execute(handle, adapter_module().block_code(block, transport.cli),
                                             timeout=deadline)
@@ -594,10 +608,7 @@ class Manager:
                     self._requeue(item.usage_id, ErrorCode.TRANSIENT, f"colab block lost: {code}", seconds)
             else:
                 self.block_failures = 0
-                seconds = self.monotonic() - started
-                # The heartbeats and the lease go on while the results are stored: storing a large
-                # block may take longer than the lease, and the sweeper must never take these rows over
-                self._settle_block(engine, items, results, seconds, block_id)
+                self._settle_block(engine, items, results, self.monotonic() - started, block_id)
         finally:
             # Always: a beat left running would keep failed rows alive for ever (the sweeper never
             # recovers them) and keep announcing a session that may be gone
