@@ -40,8 +40,9 @@ from datetime import datetime
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from sqlalchemy import event, inspect
+from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from shared.config import get_settings
 from shared.models import Job, JobStatus
@@ -290,18 +291,42 @@ def attach_callback(db: Session, job: Job, callback_url: Optional[str]) -> bool:
     """
     if not callback_url:
         return False
+    # Re-read the job under its row lock: the status this decides on is the committed
+    # one, not the one loaded earlier. A worker settling the job at the same moment
+    # either commits first (we see its terminal status and send the event here) or
+    # waits for this commit (its listener sees the URL, `_url_under_lock`).
+    locked = db.query(Job).filter(Job.id == job.id).populate_existing().with_for_update().first()
+    job = locked if locked is not None else job
     url_changed = job.callback_url != callback_url
     job.callback_url = callback_url
     return schedule_current(db, job, url_changed=url_changed)
 
 
+def _url_under_lock(session: Session, job: Job) -> None:
+    """
+    A job turning terminal with no callback_url in memory: read the committed one
+    under the row lock, so a URL a replay attached since this job was loaded is not
+    missed (the other half of `attach_callback`'s lock). One primary-key read of the
+    row this flush is about to lock anyway.
+    """
+    url = session.connection().execute(
+        select(Job.callback_url).where(Job.id == job.id).with_for_update()).scalar()
+    if url:
+        set_committed_value(job, "callback_url", url)
+
+
 def _on_before_flush(session: Session, flush_context, instances) -> None:
-    for job in list(session.dirty) + list(session.new):
+    new = set(session.new)
+    for job in list(session.dirty) + list(new):
         if not isinstance(job, Job):
             continue
         try:
             added = inspect(job).attrs.status.history.added
-            if not added or event_for(added[0]) is None or not _wants_delivery(job):
+            if not added or event_for(added[0]) is None:
+                continue
+            if not job.callback_url and job not in new and job.job_type == "MAIN":
+                _url_under_lock(session, job)
+            if not _wants_delivery(job):
                 continue
             _arm(session, job)
         except Exception:  # never into the code that settles the job

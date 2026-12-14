@@ -377,6 +377,42 @@ def test_a_replay_refused_as_requires_async_leaves_the_url_alone(env, queued, ro
     assert job(env, job_id).callback_url == URL and queued == []
 
 
+def test_a_url_attached_after_the_worker_loaded_the_job_is_not_lost(env, queued):
+    """The worker loaded the job without a URL; a replay attaches one before the worker settles"""
+    env.run_now = False
+    job_id = post(env, "/images/analyze", None, wait=False).json()["job_id"]
+    worker = env.Session()
+    loaded = worker.get(Job, job_id)
+    assert loaded.callback_url is None
+
+    with env.Session() as replay:
+        webhooks.attach_callback(replay, replay.get(Job, job_id), URL)
+        replay.commit()
+    loaded.status = JobStatus.COMPLETED
+    worker.commit()
+    worker.close()
+
+    assert [j for j, _ in queued] == [job_id] and state(env, job_id)["event"] == "job.completed"
+
+
+def test_a_job_the_worker_settled_after_the_replay_loaded_it_sends_its_event(env, queued):
+    """The replay loaded the job while running; the worker settles it before the URL is attached"""
+    env.run_now = False
+    job_id = post(env, "/images/analyze", None, wait=False).json()["job_id"]
+    replay = env.Session()
+    stale = replay.get(Job, job_id)
+    assert stale.status == JobStatus.PENDING
+
+    with env.Session() as worker:
+        worker.get(Job, job_id).status = JobStatus.COMPLETED
+        worker.commit()
+    webhooks.attach_callback(replay, stale, URL)
+    replay.commit()
+    replay.close()
+
+    assert [j for j, _ in queued] == [job_id] and state(env, job_id)["event"] == "job.completed"
+
+
 # ---------------------------------------------------------------------------
 # GET /jobs/{id}
 # ---------------------------------------------------------------------------

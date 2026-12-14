@@ -64,8 +64,8 @@ repetição com a mesma `Idempotency-Key` nas rotas de imagem:
 - repetição recusada (por exemplo `wait=true` de um job flex, 422 `REQUIRES_ASYNC`): não muda
   nada, nem a URL.
 
-Mande a URL já no primeiro pedido. Uma repetição que anexa a URL no mesmo instante em que o
-job termina pode perder o evento (ver "Limites conhecidos").
+Uma repetição que anexa a URL no mesmo instante em que o job termina não perde o evento: a
+repetição e o worker leem o job sob o lock da linha, e um dos dois o arma.
 
 ## O evento
 
@@ -214,10 +214,6 @@ O segredo é derivado por usuário, sem tabela: um usuário não lê o de outro.
 
 ## Limites conhecidos
 
-- Uma repetição (arquivo duplicado ou `Idempotency-Key`) que anexa a URL no mesmo instante
-  em que o worker grava o término pode perder o evento: o worker leu o job antes da URL, e a
-  repetição leu o status antes do término. O bloco `webhook` fica vazio. Mande a URL no
-  primeiro pedido.
 - Se o broker estiver fora no instante do commit, o evento não é enfileirado: `webhook.status`
   fica `pending` e nada o reenvia sozinho (varredura periódica fica para uma próxima versão).
 - Portas: como na fonte por URL, qualquer porta de um host público é aceita (o https obrigatório
