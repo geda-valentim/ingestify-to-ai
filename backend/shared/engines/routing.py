@@ -43,6 +43,10 @@ MAX_STEPS = 10
 # joins a route only when it is active, healthy, deployed and budgeted, and while a
 # worker-remote is alive to run it (spec 0003, slice 4a)
 REMOTE_ADAPTERS = frozenset({"modal"})
+# Adapters that work in blocks inside a short-lived session paid by a plan's monthly
+# credits (spec 0026): only the flex tier may use them, so their step must say
+# tiers=["flex"] - never standard or priority, and never every tier (no `tiers`)
+FLEX_ONLY_ADAPTERS = frozenset({"colab"})
 BAD_HEALTH = ("unhealthy", "exhausted", "degraded")
 # Threads of worker-remote kept for control tasks (test, cancel, reconcile)
 REMOTE_CONTROL_THREADS = 2
@@ -164,8 +168,11 @@ class RouteStep(BaseModel):
     scale_out_after_seconds: Optional[int] = Field(None, ge=0, le=86400)
     when: Optional[When] = None
     spend_cap: Optional[SpendCap] = None
-    # Remote steps only (spec 0025): the tiers that may use the step (None = all; must
-    # include standard, which an older image applies to everyone) and per-tier rules
+    # Remote steps only (spec 0025): the tiers that may use the step (None = all) and
+    # per-tier rules. Since spec 0026 §4.2 `tiers` may leave standard out (a flex-only
+    # step, the only kind a colab engine may join): every image in production reads
+    # `tiers` (1.21.0+), and with ENGINE_SERVICE_TIERS_ENABLED off the dispatcher skips
+    # such a step instead of applying it to everyone
     tiers: Optional[List[TierName]] = Field(None, min_length=1, max_length=3)
     tier_rules: Optional[Dict[RuleTier, TierRule]] = None
 
@@ -174,9 +181,6 @@ class RouteStep(BaseModel):
         if self.tiers is not None:
             if len(set(self.tiers)) != len(self.tiers):
                 raise ValueError("tiers lists a tier more than once")
-            if "standard" not in self.tiers:
-                raise ValueError("tiers must include standard (an image from before service tiers sends "
-                                 "every item through the step as standard)")
         if self.tier_rules is not None and not self.tier_rules:
             raise ValueError("tier_rules is empty: leave it out")
         rules = self.tier_rules or {}
@@ -472,6 +476,11 @@ def validate(db: Session, feature: str, spec: RouteSpec, *, fingerprint_of=None,
                     f"Engine {engine.slug} has no capacity for {feature}: "
                     f"set it first (PUT /admin/engines/{engine.slug}/features/{feature})"
                 )
+            if engine.adapter_type in FLEX_ONLY_ADAPTERS and step.tiers != [service_tiers.FLEX]:
+                # Before the readiness checks (CA3): the shape of the step is wrong whatever
+                # the engine's state, and it must never save as a step every tier may use
+                raise RouteError(f"Step {position}: engine {engine.slug} ({engine.adapter_type}) takes flex items "
+                                 f"only: its step needs tiers=flex (spec 0026)")
             from shared.engine_control.registry import external_data
             if not external_data(engine.adapter_type):
                 has_local = step_local = True
