@@ -1,5 +1,7 @@
 """
-Completion webhook of a job (`callback_url` on /upload, /convert and /transcribe).
+Completion webhook of a job (`callback_url` on every route that creates a job:
+/upload, /convert, /transcribe, /images/{describe,ocr,analyze,faces} and their
+/upload variants, /transcribe/live/sessions; spec 0027).
 
 When a MAIN job reaches COMPLETED, FAILED or PARTIAL and carries a `callback_url`,
 the platform POSTs a small signed JSON event to it (`job.completed`, `job.failed`,
@@ -8,7 +10,8 @@ the markdown: the receiver fetches `GET /jobs/{id}/result` with its own credenti
 
 A MAIN job becomes terminal in many places (the single-document path, the merge of
 a split PDF, the describe-figures stage, the stuck-job monitor, the engine ledger,
-every transcription failure path...). Instead of a call in each one, a Session
+every transcription failure path, the vision worker, the remote-engine ledger,
+the image_full finalize, a live session...). Instead of a call in each one, a Session
 listener watches every flush: a MAIN job whose `status` moved to a terminal value
 gets its `webhook_state` written *in the same transaction* (state "pending" and a
 delivery id), and once that transaction commits the delivery task is queued. So a
@@ -205,6 +208,7 @@ def build_payload(job: Job, delivery_id: str, event_name: str) -> bytes:
             "status": status,
             "name": job.name,
             "type": "main",
+            "source_type": job.source_type,
             "project_id": job.project_id,
             "folder_id": job.folder_id,
             "created_at": _iso(job.created_at),
@@ -274,6 +278,21 @@ def schedule_current(db: Session, job: Job, *, url_changed: bool = True) -> bool
         return False
     _arm(db, job)
     return True
+
+
+def attach_callback(db: Session, job: Job, callback_url: Optional[str]) -> bool:
+    """
+    A later request for an existing job (a duplicate upload, an Idempotency-Key
+    replay) brought a `callback_url`: the job notifies that URL from now on (last
+    request wins) and, when it already finished, sends its terminal event to it
+    once `db` commits, unless this same URL already has that event pending or
+    delivered. Without a URL nothing changes. The caller commits.
+    """
+    if not callback_url:
+        return False
+    url_changed = job.callback_url != callback_url
+    job.callback_url = callback_url
+    return schedule_current(db, job, url_changed=url_changed)
 
 
 def _on_before_flush(session: Session, flush_context, instances) -> None:

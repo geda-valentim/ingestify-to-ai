@@ -260,9 +260,7 @@ def _duplicate_response(db: Session, existing_job: Job, upload_location, message
             DUPLICATE_KEPT: ". " + (error_catalog.describe("SOURCE_DELETE_FAILED")[0] or ""),
         }[outcome]
     if callback_url:
-        url_changed = existing_job.callback_url != callback_url
-        existing_job.callback_url = callback_url
-        webhooks.schedule_current(db, existing_job, url_changed=url_changed)
+        webhooks.attach_callback(db, existing_job, callback_url)
         db.commit()
     return JobCreatedResponse(
         job_id=existing_job.id,

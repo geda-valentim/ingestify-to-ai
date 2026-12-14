@@ -1,8 +1,9 @@
 """
 Job completion webhook: the caller's signing secret (docs/features/webhooks.md).
 
-`callback_url` itself is a form field of /upload, /convert and /transcribe
-(api/routes.py); the delivery is shared/webhooks.py + workers/webhook_tasks.py.
+`callback_url` itself is a field of every job-creating route (api/routes.py,
+api/image_routes.py, api/face_routes.py, api/live_routes.py; spec 0027); the
+delivery is shared/webhooks.py + workers/webhook_tasks.py.
 """
 
 from fastapi import APIRouter, Depends, Response

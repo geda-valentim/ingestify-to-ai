@@ -245,7 +245,7 @@ class JobStatusResponse(BaseModel):
     project: Optional[ProjectRef] = None
     folder: Optional[FolderRef] = None
 
-    # Webhook de conclusão (callback_url): só nos jobs MAIN que informaram um
+    # Webhook de conclusão (callback_url, em toda rota que cria job): só nos jobs MAIN que informaram um
     webhook: Optional[WebhookInfo] = None
 
     # Para MAIN jobs
@@ -682,6 +682,18 @@ IMAGE_OUTPUT_FORMAT_IDEMPOTENCY = (
 )
 
 
+CALLBACK_URL_DESCRIPTION = (
+    "URL https que recebe um POST assinado quando o job termina (`job.completed`, "
+    "`job.failed` ou, só em mode=full e na análise facial, `job.partial`): só metadados, "
+    "nunca o resultado (busque-o em GET /jobs/{job_id}/result). Assinatura em "
+    "`X-Ingestify-Signature`, segredo em GET /webhooks/signing-secret. Hosts locais, redes "
+    "privadas e credenciais na URL são recusados (422 `INVALID_CALLBACK_URL`). O estado da "
+    "entrega aparece em `webhook` de GET /jobs/{job_id}. Não faz parte da Idempotency-Key: "
+    "uma repetição com URL passa a notificar essa URL (na hora, se o job já terminou; a mesma "
+    "URL não recebe de novo); sem URL, nada muda. Detalhes: docs/features/webhooks.md"
+)
+
+
 class ImageDescribeRequest(BaseModel):
     """Corpo JSON de `POST /images/describe`."""
 
@@ -712,6 +724,10 @@ class ImageDescribeRequest(BaseModel):
     # a non-string is kept as sent for the same reason (_tier_as_sent)
     service_tier: Optional[str] = Field("auto", description=SERVICE_TIER_DESCRIPTION)
     _service_tier_as_sent = field_validator("service_tier", mode="before")(_tier_as_sent)
+    # Plain string on purpose: a bad URL answers 422 INVALID_CALLBACK_URL in this family's
+    # envelope (api/image_routes._checked_callback_url), not the generic validation error
+    callback_url: Optional[str] = Field(None, description=CALLBACK_URL_DESCRIPTION)
+    _callback_url_as_sent = field_validator("callback_url", mode="before")(_tier_as_sent)
     task: Literal[
         "<MORE_DETAILED_CAPTION>",
         "<DETAILED_CAPTION>",
@@ -753,6 +769,10 @@ class ImageOcrRequest(BaseModel):
     # Plain string on purpose (spec 0025 CA5): see ImageDescribeRequest.service_tier
     service_tier: Optional[str] = Field("auto", description=SERVICE_TIER_DESCRIPTION)
     _service_tier_as_sent = field_validator("service_tier", mode="before")(_tier_as_sent)
+    # Plain string on purpose: a bad URL answers 422 INVALID_CALLBACK_URL in this family's
+    # envelope (api/image_routes._checked_callback_url), not the generic validation error
+    callback_url: Optional[str] = Field(None, description=CALLBACK_URL_DESCRIPTION)
+    _callback_url_as_sent = field_validator("callback_url", mode="before")(_tier_as_sent)
 
 
 class OcrLine(BaseModel):

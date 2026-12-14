@@ -187,17 +187,23 @@ tentativas automáticas; o resultado fica. Para apagar depois, use
 
 ## Webhooks (`callback_url`)
 
-`/upload`, `/convert` e `/transcribe` aceitam `callback_url` (https). Quando o job
+Toda rota que cria job aceita `callback_url` (https): `/upload`, `/convert`,
+`/transcribe`, `/images/describe`, `/images/ocr`, `/images/analyze` (single e full),
+`/images/faces` (e as variantes `/upload`) e `/transcribe/live/sessions`. Quando o job
 principal termina, a plataforma envia um POST assinado a essa URL com o evento
-`job.completed`, `job.failed` ou `job.partial` (só metadados: o markdown se busca em
-`GET /jobs/{job_id}/result`). Cabeçalhos: `X-Ingestify-Event`, `X-Ingestify-Delivery`
+`job.completed`, `job.failed` ou `job.partial` (este só em documentos, `mode=full` e
+análise facial). O corpo só traz metadados (`data.source_type` diz o tipo do job); o
+resultado se busca em `GET /jobs/{job_id}/result`. Cabeçalhos: `X-Ingestify-Event`, `X-Ingestify-Delivery`
 (id para deduplicar) e `X-Ingestify-Signature: t=<unix>,v1=<hex>`, o HMAC-SHA256 de
 `{t}.{corpo}` com o segredo de `GET /webhooks/signing-secret` (um por usuário). 2xx
 confirma; 5xx, 408, 429 e falha de rede são repetidos até 6 vezes (30 s a 2 h); outros
 4xx e redirecionamentos não. A mesma conversão pode gerar mais de um evento (uma
 página refeita depois de `job.partial` gera `job.completed`): deduplique por
 `X-Ingestify-Delivery`. `GET /jobs/{job_id}` traz o bloco `webhook` (estado da
-entrega). URL local, privada ou com credenciais: 422 `INVALID_CALLBACK_URL`.
+entrega). URL local, privada ou com credenciais: 422 `INVALID_CALLBACK_URL` (nas rotas
+de imagem, em `detail.error_code`). A URL não entra na `Idempotency-Key`: um arquivo
+repetido ou uma repetição da chave passa a notificar a URL do último pedido (na hora, se
+o job já terminou; a mesma URL não recebe duas vezes); sem URL, nada muda.
 Guia: docs/features/webhooks.md.
 
 ## Imagens da conversão (`image_mode`, `page_images`)

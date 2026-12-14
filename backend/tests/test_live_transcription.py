@@ -229,6 +229,63 @@ def test_sweeper_failure_keeps_confirmed_partial_and_releases_slot(world):
     assert world.redis.get_partial_transcript(job_id)[0] == RESULT['segments']
 
 
+
+# --- completion webhook (spec 0027) ---------------------------------------------------------
+
+HOOK_URL = 'https://hooks.example.com/live'
+
+
+@pytest.fixture
+def hooks(monkeypatch):
+    from workers import webhook_tasks
+    calls = []
+    monkeypatch.setattr(webhook_tasks.deliver_webhook, 'apply_async', lambda args, **kw: calls.append(tuple(args)))
+    return calls
+
+
+@pytest.mark.parametrize('bad', ['https://10.0.0.5/x', 'http://hooks.example.com/x', 7])
+def test_an_unsafe_callback_url_is_refused_before_a_slot_or_a_job_is_taken(world, bad):
+    r = world.client.post('/transcribe/live/sessions', json={'project_id': 'p', 'callback_url': bad})
+    assert r.status_code == 422 and r.json()['detail']['code'] == 'INVALID_CALLBACK_URL'
+    with world.db() as db:
+        assert db.query(Job).count() == 0
+    # The single slot is still free
+    assert world.client.post('/transcribe/live/sessions', json={'project_id': 'p'}).status_code == 201
+
+
+def test_a_live_session_notifies_once_its_final_transcript_is_published(world, hooks):
+    data = world.client.post('/transcribe/live/sessions', json={'project_id': 'p', 'callback_url': HOOK_URL}).json()
+    job_id = data['job_id']
+    with world.db() as db:
+        assert db.get(Job, job_id).callback_url == HOOK_URL
+    lease = world.store.consume(data['ticket'], job_id)
+    gen = lease['generation']
+    assert world.store.renew(job_id, gen, activate=True)
+    lifecycle.transition(job_id, gen, ['created'], 'streaming')
+    lifecycle.transition(job_id, gen, ['streaming'], 'finalizing', 16000)
+    assert hooks == []  # streaming and finalizing are not the end
+
+    finish(world, job_id, gen)
+
+    with world.db() as db:
+        assert db.get(Job, job_id).webhook_state['event'] == 'job.completed'
+    assert [j for j, _ in hooks] == [job_id]
+    assert world.client.get(f'/jobs/{job_id}').json()['webhook']['url_host'] == 'hooks.example.com'
+
+
+def test_a_live_session_that_fails_sends_job_failed(world, hooks):
+    job_id, gen = create_finalizing(world)
+    with world.db() as db:
+        db.get(Job, job_id).callback_url = HOOK_URL
+        db.commit()
+    world.redis.client.delete(f'live:lease:{job_id}')
+
+    lifecycle.sweep(world.store, world.redis)
+
+    with world.db() as db:
+        assert db.get(Job, job_id).webhook_state['event'] == 'job.failed'
+    assert [j for j, _ in hooks] == [job_id]
+
 class Model:
     def __init__(self, hypotheses):
         self.hypotheses = iter(hypotheses)

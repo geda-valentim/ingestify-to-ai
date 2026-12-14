@@ -65,6 +65,21 @@ def lookup(db, user_id, key_hash, request_hash):
     return Previous(row=row, job_id=row.job_id, attempt=row.attempt or 1, failed=job.status == JobStatus.FAILED)
 
 
+def _attach_callback(db, job_id, callback_url):
+    """
+    A replay's `callback_url` (validated by the route) on the job it returns, as
+    /upload does for a duplicate: last URL wins, a finished job sends its event to a
+    new URL now, the same URL never gets it twice (shared.webhooks.attach_callback).
+    """
+    if not callback_url:
+        return
+    from shared import webhooks
+    job = db.get(Job, job_id)
+    if job is not None:
+        webhooks.attach_callback(db, job, callback_url)
+        db.commit()
+
+
 def replay(db, user_id, key_hash, request_hash):
     """The job a repeated request returns, or None when it must create one."""
     previous = lookup(db, user_id, key_hash, request_hash)
@@ -94,9 +109,12 @@ def submit(request, http_request, image_bytes, filename, current_user, db, tags,
     # Neither is output_format: it only chooses how this response is rendered (the
     # default stored on the job is the one of the request that created it). Nor
     # service_tier (spec 0025): keys from before it must keep replaying, and a replay
-    # answers with the tier its job already has
+    # answers with the tier its job already has. Nor callback_url (spec 0027): a replay
+    # that brings one attaches it to the existing job (_attach_callback)
+    callback_url = getattr(request, 'callback_url', None)
     previous = lookup(db, current_user.id, key_hash, request_hash)
     if previous is not None and not previous.failed:
+        _attach_callback(db, previous.job_id, callback_url)
         return previous.job_id, previous.attempt
     face_models = []
     if standalone_faces or raw_options.get('profile') == 'image-full-v2':
@@ -143,7 +161,8 @@ def submit(request, http_request, image_bytes, filename, current_user, db, tags,
         job = Job(id=job_id, user_id=current_user.id, filename=name, name=name, source_type='image',
             mime_type=mime, file_size_bytes=len(image_bytes), file_checksum=hashlib.sha256(image_bytes).hexdigest(),
             job_type='MAIN', status=JobStatus.PENDING, created_at=now,
-            project_id=location.project_id, folder_id=location.folder_id, service_tier=service_tier)
+            project_id=location.project_id, folder_id=location.folder_id, service_tier=service_tier,
+            callback_url=callback_url)
         db.add(job)
         db.flush()
         set_job_tags(job, tags)
@@ -186,6 +205,7 @@ def submit(request, http_request, image_bytes, filename, current_user, db, tags,
         previous = lookup(db, current_user.id, key_hash, request_hash)
         if previous is None or previous.failed:
             raise _error(503, 'IMAGE_SUBMISSION_CONFLICT')
+        _attach_callback(db, previous.job_id, callback_url)
         return previous.job_id, previous.attempt
     except Exception as exc:
         db.rollback()

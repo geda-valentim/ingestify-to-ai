@@ -241,6 +241,15 @@ API_CATALOG = {
         ["fix_input"],
     ),
     # --- completion webhooks (callback_url) ------------------------------------------
+    # The coded refusal of a callback_url (spec 0027); the message is normally the specific
+    # CALLBACK_URL_* reason, this text is the fallback
+    "INVALID_CALLBACK_URL": (
+        {
+            "en": "callback_url is not a URL the platform delivers to: use a public https URL without credentials.",
+            "pt": "callback_url não é uma URL para a qual a plataforma entrega: use uma URL https pública, sem credenciais.",
+        },
+        ["fix_input"],
+    ),
     "CALLBACK_URL_EMPTY": (
         {"en": "callback_url is empty.", "pt": "callback_url está vazio."},
         ["fix_input"],
