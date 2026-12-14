@@ -521,7 +521,10 @@ def _colab_set(db, engine, values: dict) -> None:
     """config["colab"] merged with `values`, validated and audited; limit_usd follows monthly_cu x usd_per_cu"""
     from shared.engines import colab, store
     from shared.engines.capacity import validate_engine_config
+    from shared.models import Engine
 
+    # Under the engine's row lock, re-read: the session manager writes config.colab_usage too
+    db.query(Engine).filter(Engine.id == engine.id).with_for_update().populate_existing().one()
     config = dict(engine.config or {})
     before = dict(config.get("colab") or {})
     after = {**before, **values}
