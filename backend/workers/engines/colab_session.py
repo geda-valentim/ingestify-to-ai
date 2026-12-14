@@ -305,6 +305,10 @@ class Manager:
                 self.handle = None
             return IDLE_POLL_SECONDS
         if not engine.credentials_sealed:
+            if self.handle is not None and self.adapter is not None:
+                # Credentials removed mid-session: the adapter still holds the old ones in memory,
+                # enough to stop the paid runtime now instead of leaving it to Colab's own limits
+                self.stop(engine, "the engine's credentials were removed")
             return IDLE_POLL_SECONDS
         if (engine.status != "active" and self.handle is None
                 and not colab.read_owned(self.redis, self.engine_id)):

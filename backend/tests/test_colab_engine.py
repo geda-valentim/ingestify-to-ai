@@ -1019,3 +1019,13 @@ def test_items_of_users_over_their_remote_limit_never_open_a_session(cw):
         add_item(cw)
     cw.manager.cycle()
     assert cw.transport.named("assign") == []
+
+
+def test_removing_the_credentials_stops_a_live_session(cw):
+    open_session(cw)
+    with cw.Session() as db:
+        engine = db.get(Engine, COLAB)
+        engine.credentials_sealed, engine.status = None, "paused"
+        db.commit()
+    cw.manager.cycle()
+    assert cw.manager.handle is None and len(cw.transport.named("unassign")) == 1
