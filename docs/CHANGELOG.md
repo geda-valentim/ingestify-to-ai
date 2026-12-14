@@ -2,6 +2,27 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: webhook de conclusão (`callback_url`) em todas as rotas que criam job (API 1.23.0)
+
+**Por que é minor:** parâmetro opcional novo e campo aditivo no evento. Sem `callback_url`, nada muda.
+
+**Novo (#175)**
+- `callback_url` (https) passa a ser aceito em `/images/describe`, `/images/ocr`, `/images/analyze`
+  (`mode=single` e `mode=full`), `/images/faces` (JSON e `/upload`) e em `/transcribe/live/sessions`,
+  além de `/upload`, `/convert` e `/transcribe`. Mesma assinatura, cabeçalhos e repetições de antes.
+- Antes, `describe` e `ocr` em JSON ignoravam `callback_url` sem avisar; agora o valor é validado
+  (422 `INVALID_CALLBACK_URL`) e usado.
+- Eventos: `job.completed` e `job.failed` em todas; `job.partial` só em documentos, `analyze`
+  `mode=full` e faces. O corpo ganha `data.source_type`.
+- Com `Idempotency-Key`: a URL não entra no hash da chave (outra URL não dá 409). Vale a URL do último
+  pedido; job já concluído recebe o evento na hora, uma vez por URL. Repetição sem URL não muda nada.
+- Corrigido: um replay que anexava a URL no instante em que o job terminava podia perder o evento
+  (também no arquivo repetido de `/upload`).
+- Limitação: numa falha de visão, `data.error.code` vem `null`; o código tipado está em `GET /jobs/{id}`.
+
+**Implantação:** sem migração. Reiniciar a API e os workers que gravam jobs (visão, remoto, dispatch,
+faces/full, ao vivo e documentos), para carregarem o listener novo.
+
 ## 2026-12: `Idempotency-Key` nas operações simples de imagem (API 1.22.0)
 
 **Por que é minor:** header opcional novo. Sem ele, nada muda.
