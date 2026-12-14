@@ -108,6 +108,10 @@ def _fingerprint(feature: str, config_json: str, binding_json: str) -> str:
 def expected_fingerprint(engine: Engine, feature: str, binding: Binding) -> str:
     """What a deploy of the engine's current binding would record (cached per configuration)"""
     import json
+    if engine.adapter_type == "colab":
+        # No deploy (spec 0026): what every session sends up - florence_core, colab_runner, the pins
+        from workers.engines.colab_executor import fingerprint
+        return fingerprint()
     return _fingerprint(feature, json.dumps(engine.config or {}, sort_keys=True, default=str),
                         json.dumps(binding.model_dump(exclude_none=True), sort_keys=True))
 
@@ -742,6 +746,12 @@ def run(usage_id: int, *, session_factory=None, celery=None, redis_client=None, 
     usage, engine, d = read()
     if usage is None or usage.status in ("settled", "released"):
         return "skipped"
+    if engine is not None and engine.adapter_type == "colab":
+        # A colab item is run by its engine's session manager, in a block (spec 0026): a
+        # message here is the sweeper's, for a reservation nobody claimed or a holder gone silent
+        from workers.engines import colab_session
+        return colab_session.on_execute_message(usage, engine, session_factory=session_factory, celery=celery,
+                                                redis_client=redis_client, clock=clock)
     feature = usage.feature
     mode = "spawn"
     if usage.status == "reserved":

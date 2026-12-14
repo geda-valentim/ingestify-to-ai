@@ -159,5 +159,58 @@ MODAL = dict(
     stop_destructive=True,
     dynamic_scale=True,
 )
+# Google Colab (spec 0026): flex vision items in blocks inside a short-lived session,
+# paid with a plan's monthly compute units. No deploy (the code goes up when a session
+# opens), no runtime profiles; one manager thread of worker-remote per engine, so it
+# holds one worker-remote thread whatever its block size (execution_mode block_session)
+COLAB = dict(
+    type="colab",
+    title="Google Colab (flex)",
+    schema_version=1,
+    execution_mode="block_session",
+    create_connection=True,
+    requires_budget=True,
+    data_location="provider",
+    scale_unit="session",
+    control_scope="session",
+    deploys=False,
+    # The pieces of a `gcloud auth application-default login` authorized_user JSON
+    # (each under the 512-character limit of a credential field); scripts/engines.py
+    # colab-import reads the JSON file and seals them
+    credential_fields=[
+        field("client_id", "OAuth client ID", "secret", mask="last4"),
+        field("client_secret", "OAuth client secret", "secret", mask="none"),
+        field("refresh_token", "Refresh token", "secret", mask="none"),
+    ],
+    fields=[],
+    provider_fields=[],
+    features=["vision"],
+    actions=["test"],
+    stop_destructive=False,
+    dynamic_scale=False,
+)
+
+
+def _colab_executor():
+    from workers.engines.colab_executor import executor
+    return executor()
+
+
+def _colab_capacity(config, by_feature, vision_model_id):
+    from shared.engines.capacity import validate_colab
+    return validate_colab(config, by_feature)
+
+
 register("local", LOCAL, "workers.engine_control.local:LocalControlAdapter")
 register("modal", MODAL, "workers.engine_control.modal:ModalControlAdapter")
+register("colab", COLAB, "workers.engine_control.colab:ColabControlAdapter", job_factory=_colab_executor,
+         capacity_validator=_colab_capacity,
+         remote_factory="workers.engines.adapters.colab:ColabAdapter")
+
+
+def deploys(adapter_type):
+    """Does the adapter run code that a deploy put in the account (Modal), or ship it per session (Colab)?"""
+    try:
+        return descriptor(adapter_type).get("deploys", True)
+    except ValueError:
+        return True

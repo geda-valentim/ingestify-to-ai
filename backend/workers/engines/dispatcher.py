@@ -145,6 +145,16 @@ class _Tick:
     # Tier rank of each candidate holding a reservation (blocked_engine_id): a
     # reservation never holds an engine against a faster tier (CA10b)
     holder_rank: Dict[int, int] = field(default_factory=dict)
+    # placement_limit of each (engine, feature), read once per tick: a colab engine's
+    # depends on its session record in Redis (spec 0026), never read under a row lock
+    limits: Dict[Tuple[str, str], int] = field(default_factory=dict)
+
+
+def _placement_limit(tick: _Tick, engine: Engine, feature: str, binding) -> int:
+    key = (engine.id, feature)
+    if key not in tick.limits:
+        tick.limits[key] = placement_limit(engine.adapter_type, feature, binding, engine=engine)
+    return tick.limits[key]
 
 
 @dataclass
@@ -442,7 +452,7 @@ def _flex_limit(tick: _Tick, route: routing.RouteSnapshot, engines: Dict[str, En
             binding = bindings(engine.config or {}).get(route.feature) if engine is not None else None
             if executor is None or binding is None or not _remote(engine, executor):
                 continue
-            total += binding.capacity + ahead
+            total += _placement_limit(tick, engine, route.feature, binding) + ahead
     return 4 * total
 
 
@@ -577,7 +587,8 @@ def _ineligible(tick: _Tick, engine: Engine, cand: JobDispatch, feature: str, bl
         if not binding.vram_override_gb:
             return 'whisperx_footprint_required'
     if executor.remote:
-        max_bytes = (engine.config or {}).get("max_input_bytes") or DEFAULT_MAX_INPUT_BYTES
+        max_bytes = ((engine.config or {}).get("max_input_bytes") or getattr(executor, "max_input_bytes", None)
+                     or DEFAULT_MAX_INPUT_BYTES)
         if cand.media_bytes and int(cand.media_bytes) > int(max_bytes):
             return "too_large"
         if tick.local_only:
@@ -792,6 +803,10 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
     tier = service_tiers.of(cand.service_tier)
     weight = _cap_weight(tick, route, cand)
     now = tick.now
+    # Local engines also hold their queue-ahead (items waiting on the Celery queue): a
+    # step after this one (overflow) is tried only beyond running + queued. A colab
+    # engine holds its block capacity only while its session is warm (spec 0026)
+    limit = _placement_limit(tick, engine, feature, binding)
     try:
         if not lease.holds(db, tick.epoch):
             db.rollback()
@@ -801,9 +816,6 @@ def _place(tick: _Tick, db: Session, route, cand: JobDispatch, engine: Engine, i
         if placement_blocked(db, locked, route.feature):
             db.rollback()
             return "maintenance"
-        # Local engines also hold their queue-ahead (items waiting on the Celery queue):
-        # a step after this one (overflow) is tried only beyond running + queued
-        limit = placement_limit(locked.adapter_type, feature, binding)
         if not bursts:
             full = in_flight(db, locked.id, feature) >= limit
         elif is_flex:  # CA14: up to capacity + Q flex items, counting everything in flight

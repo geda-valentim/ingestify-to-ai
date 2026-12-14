@@ -321,6 +321,10 @@ job:{job_id}:figures:stage    # Work list + options of the describe stage (24h T
 job:{job_id}:figures:sent     # HASH sha256 -> dispatch time: the in-flight window (24h TTL)
 job:{job_id}:figures:backoff / :tick # Dispatch retries while the vision route is full
 job:{job_id}:figures:slots / :bytes # Document-wide cap on a split PDF's temporary figure PNGs (24h TTL)
+engines:colab:{engine_id}:session # Live Colab session of a colab engine {name, state: starting|ready|stopping, heartbeat, ...}; the dispatcher reserves its block capacity only while `ready` with a fresh heartbeat (spec 0026; 15 min TTL, renewed)
+engines:colab:{engine_id}:owned   # HASH session name -> {nbh, endpoint, started_at, block_seconds, attributed_usd, ...}: the only sessions the engine may stop, and what its idle_tail bills (36h TTL; a Colab assignment lives 24h at most)
+engines:colab:{engine_id}:lease   # Holder of the engine's session manager (one worker-remote process at a time; 60s TTL, renewed)
+engines:colab:{engine_id}:backoff (+ :level) # No new session until it expires: a failed opening or a session that served nothing (15 min doubling to 2h)
 ```
 
 **There is no per-page key namespace.** Each page is modelled as a *job* in its own

@@ -114,6 +114,7 @@ EN = {
     "HOST_COMMAND_TIMEOUT": "A docker compose command took too long on the host.",
     "MODEL_READINESS_TIMEOUT": "The workers did not confirm the model was loaded in time.",
     "LIVE_SINGLE_RESIDENT_REQUIRED": "Live transcription needs a single replica with one execution per worker.",
+    "COLAB_HAS_NO_RUNTIME_PROFILE": "A Colab engine has no runtime profile: its session opens and stops on its own. Tune it with engines.py colab-config.",
     "LIVE_REQUIRES_CUDA": "Live transcription needs a GPU (gpu_ref) in the profile.",
     "CANCELLED": "The operation was cancelled.",
     "MODEL_PROFILE_UNAVAILABLE": "The chosen model is not available for this adapter and feature.",
