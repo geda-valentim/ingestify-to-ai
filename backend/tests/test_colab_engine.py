@@ -1070,3 +1070,17 @@ def test_funded_reservations_run_even_when_the_idle_window_no_longer_fits(cw):
         db.commit()
     cw.manager.cycle()
     assert all(cw.item(item).state == "done" for item, _ in items)
+
+
+def test_a_transport_change_applies_from_the_next_session(cw):
+    open_session(cw)
+    first = cw.manager.adapter
+    with cw.Session() as db:
+        engine = db.get(Engine, COLAB)
+        engine.config = {**engine.config, "colab": {**engine.config["colab"], "transport": "cli"}}
+        db.commit()
+    cw.manager._build_adapter(cw.manager._engine())
+    assert cw.manager.adapter is first  # the live session keeps its transport
+    cw.manager.stop(cw.manager._engine(), "test")
+    cw.manager._build_adapter(cw.manager._engine())
+    assert cw.manager.adapter is not first and cw.manager.adapter.settings.transport == "cli"

@@ -205,8 +205,13 @@ class Manager:
             db.close()
 
     def _build_adapter(self, engine: Engine):
-        key = engine.credentials_updated_at
-        if self.adapter is None or key != self._adapter_key:
+        transport = colab.settings(engine.config).transport
+        key = (engine.credentials_updated_at, transport)
+        credentials_changed = self._adapter_key is not None and key[0] != self._adapter_key[0]
+        # A transport change (colab.transport, the plan-B CLI) applies from the next session: the live
+        # one keeps the transport that opened it
+        transport_waits = (self._adapter_key is not None and not credentials_changed and self.handle is not None)
+        if self.adapter is None or (key != self._adapter_key and not transport_waits):
             if self.adapter is not None and self.handle is not None:
                 # New credentials (maybe another account): the live session is stopped with the
                 # adapter that opened it, the only one that can reach its runtime
