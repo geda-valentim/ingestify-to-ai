@@ -1116,7 +1116,8 @@ class Manager:
 
 def record_usage(engine_id: str, balance: float, rate: float, count: int, *, ours: bool, our_rate: Decimal,
                  session_factory=None, now: Optional[datetime] = None, live: bool = False) -> Dict[str, Any]:
-    # `live`: this engine's session is assigned right now (the rate may be learned only then)
+    # `live`: this engine's session is assigned right now (the rate may be learned only then, and the
+    # ledger is not compared with the balance: the session's idle_tail is booked only at its stop)
     """
     Fold one `colab usage` reading into config["colab_usage"] and provider_reported_usd (CA13).
     A drop of the balance counts only when this engine had a session since the previous
@@ -1155,7 +1156,8 @@ def record_usage(engine_id: str, balance: float, rate: float, count: int, *, our
         booked = budget.settled(db, row.id, start)
         larger = max(booked, reported)
         # Only once a drop was attributed: before it (the period's first reading) there is nothing to compare
-        if (reported > 0 and larger >= DIVERGENCE_MIN_USD and abs(booked - reported) > DIVERGENCE_RATIO * larger
+        # Nor while a session runs: its opening and idle time are booked (idle_tail) only when it stops
+        if (not live and reported > 0 and larger >= DIVERGENCE_MIN_USD and abs(booked - reported) > DIVERGENCE_RATIO * larger
                 and tracked.get("divergence_alerted") != start.isoformat()):
             tracked["divergence_alerted"] = start.isoformat()
             alert = {"slug": row.slug, "ledger_usd": str(booked), "reported_usd": str(reported),

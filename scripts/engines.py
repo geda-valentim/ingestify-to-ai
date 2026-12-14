@@ -598,6 +598,11 @@ def _colab(args) -> int:
                 db.add(AdminAudit(auth_method="cli", action="engine.created", target_type="engine",
                                   target_id=engine.id, before=None, after={"slug": engine.slug, "adapter_type": "colab"}))
                 db.commit()
+            if engine.status == "active":
+                # New credentials are untested: the engine stops taking work (its session stops on the
+                # manager's next cycle) until `test` passes and it is activated again
+                store.set_status(db, engine, "paused", version=None, actor_user_id=None, auth_method="cli")
+                print(f"⏸  {engine.slug} paused: test and activate it again after the import")
             store.set_credentials(db, engine, credentials, public_key=public, version=None, actor_user_id=None,
                                   auth_method="cli")
             values = {"monthly_cu": str(args.monthly_cu)} if args.monthly_cu is not None else {}

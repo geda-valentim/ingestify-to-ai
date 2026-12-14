@@ -134,3 +134,23 @@ def test_a_divergence_between_ledger_and_balance_alerts_once_per_period(cw, monk
     [(event, slug, details)] = sent
     assert event == alerts.COST_DIVERGENCE and slug == "colab_1"
     assert details["ledger_usd"] == "0.100000" and details["reported_usd"] == "0.300000"
+
+
+def test_no_divergence_alert_while_a_session_runs(cw, monkeypatch):  # noqa: F811
+    sent = []
+    monkeypatch.setattr(alerts, "alert", lambda *a, **k: sent.append(a))
+    now = cw.clock2.utcnow()
+    record = colab_session.record_usage
+    record(COLAB, 500.0, 1.32, 1, ours=True, our_rate=Decimal("1.32"), session_factory=cw.Session, now=now, live=True)
+    record(COLAB, 497.0, 1.32, 1, ours=True, our_rate=Decimal("1.32"), session_factory=cw.Session, now=now, live=True)
+    assert sent == []  # its opening and idle time are not booked yet
+    record(COLAB, 497.0, 0.0, 0, ours=True, our_rate=Decimal("1.32"), session_factory=cw.Session, now=now)
+    assert len(sent) == 1  # once it stopped, nothing booked at all against 3 CU: an alert
+
+
+def test_colab_import_pauses_an_active_engine_before_new_credentials(cli, cw, tmp_path, capsys):  # noqa: F811
+    assert cli.main(["colab-import", "--slug", "colab_1", "--adc-file", adc_file(tmp_path), "--apply"]) == 0
+    with cw.Session() as db:
+        engine = db.get(Engine, COLAB)
+        assert engine.status == "paused" and "last_test" not in (engine.config or {})
+    assert "paused" in capsys.readouterr().out
