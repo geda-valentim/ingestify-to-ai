@@ -403,7 +403,9 @@ class ColabAdapter:
     # --- session names (CA8) -------------------------------------------------------------
 
     def new_name(self, now: Optional[datetime] = None) -> str:
-        return f"{colab.session_prefix(self.slug)}{(now or datetime.utcnow()):%Y%m%d%H%M}"
+        # Seconds and a random suffix: the name identifies the session in the ledger (container_id),
+        # and two sessions may open in the same minute
+        return f"{colab.session_prefix(self.slug)}{(now or datetime.utcnow()):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:4]}"
 
     def owns(self, name: Optional[str]) -> bool:
         return colab.owns(self.slug, name)

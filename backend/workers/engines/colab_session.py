@@ -250,6 +250,10 @@ class Manager:
             self.recover(engine)
         if self.handle is not None:
             return self.serve(engine)
+        if colab.read_owned(self.redis, self.engine_id):
+            # A session this engine owns is still unresolved (assignments unreadable, a stop that
+            # failed): never open a second paid one meanwhile; recover() tries again next cycle
+            return IDLE_POLL_SECONDS
         if self.should_open(engine):
             self.open(engine)
             return 0.0
@@ -571,26 +575,34 @@ class Manager:
         beat = _Beat(self, [item.usage_id for item in items])
         beat.start()
         started = self.monotonic()
+        failure = None
         try:
-            payload = transport.execute(handle, adapter_module().block_code(block, transport.cli), timeout=deadline)
-            results = parse_block(payload, block_id, {str(item.usage_id) for item in items})
-        except Exception as e:  # noqa: BLE001
-            seconds = self.monotonic() - started
-            code, detail = adapter_module().classify(e)
-            logger.warning(f"[ENGINES] colab {engine.slug}: block {block_id} of {len(items)} failed after "
-                           f"{seconds:.0f}s: {code} {detail}; its items go back to the backlog")
-            for item in items:
-                self._requeue(item.usage_id, ErrorCode.TRANSIENT, f"colab block lost: {code}", seconds)
-            beat.stop()  # only now: the rows stay ours (heartbeats, lease) until each one is requeued
-            self._after_failed_block(engine, e)
+            try:
+                payload = transport.execute(handle, adapter_module().block_code(block, transport.cli),
+                                            timeout=deadline)
+                results = parse_block(payload, block_id, {str(item.usage_id) for item in items})
+            except Exception as e:  # noqa: BLE001
+                failure = e
+                seconds = self.monotonic() - started
+                code, detail = adapter_module().classify(e)
+                logger.warning(f"[ENGINES] colab {engine.slug}: block {block_id} of {len(items)} failed after "
+                               f"{seconds:.0f}s: {code} {detail}; its items go back to the backlog")
+                for item in items:
+                    self._requeue(item.usage_id, ErrorCode.TRANSIENT, f"colab block lost: {code}", seconds)
+            else:
+                self.block_failures = 0
+                seconds = self.monotonic() - started
+                # The heartbeats and the lease go on while the results are stored: storing a large
+                # block may take longer than the lease, and the sweeper must never take these rows over
+                self._settle_block(engine, items, results, seconds, block_id)
+        finally:
+            # Always: a beat left running would keep failed rows alive for ever (the sweeper never
+            # recovers them) and keep announcing a session that may be gone
+            beat.stop()
+        if failure is not None:
+            self._after_failed_block(engine, failure)
             self._kick()
             return
-        self.block_failures = 0
-        seconds = self.monotonic() - started
-        # The heartbeats and the lease go on while the results are stored: storing a large block
-        # may take longer than the lease, and the sweeper must never take these rows over meanwhile
-        self._settle_block(engine, items, results, seconds, block_id)
-        beat.stop()
         if beat.lost and not self.lease():
             logger.warning(f"[ENGINES] colab {engine.slug}: lease lost during block {block_id}; session left "
                            f"to its holder")

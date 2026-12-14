@@ -751,3 +751,37 @@ def test_a_live_session_stops_before_its_unbooked_time_overruns_the_budget(cw):
     cw.clock2.advance(300)  # about US$ 0.011 accrued at the session rate, not booked yet
     cw.manager.cycle()
     assert cw.manager.handle is None and len(cw.transport.named("unassign")) == 1
+
+
+def test_no_new_session_while_an_owned_one_is_unresolved(cw):
+    for _ in range(3):
+        add_item(cw)
+    colab.write_owned(cw.redis.client, COLAB, "ingestify-colab_1-20261214090000-abcd",
+                      {"nbh": str(uuid4()), "endpoint": "ep-old", "started_at": cw.clock2.utcnow().isoformat()})
+    cw.transport.assigned = lambda: (_ for _ in ()).throw(RuntimeError("list failed"))
+    cw.manager.cycle()
+    assert cw.transport.named("assign") == []
+
+
+def test_the_block_heartbeat_stops_even_when_settling_raises(cw, monkeypatch):
+    open_session(cw)
+    tick(cw)
+    beats = []
+    real = colab_session._Beat
+
+    class Spy(real):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            beats.append(self)
+    monkeypatch.setattr(colab_session, "_Beat", Spy)
+    monkeypatch.setattr(cw.manager, "_settle_block", lambda *a: (_ for _ in ()).throw(RuntimeError("db down")))
+    with pytest.raises(RuntimeError):
+        cw.manager.cycle()
+    assert beats and all(b._stop.is_set() for b in beats)
+
+
+def test_two_sessions_opened_in_the_same_minute_get_different_names():
+    adapter = ColabAdapter({"id": COLAB, "slug": "colab_1", "config": {}}, CREDS)
+    now = datetime(2026, 12, 14, 9, 0, 0)
+    first, second = adapter.new_name(now), adapter.new_name(now)
+    assert first != second and adapter.owns(first) and adapter.owns(second)
