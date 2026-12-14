@@ -25,7 +25,8 @@ operador.
   compartilhada com o Radar.
 - **Queda.** Se a sessão cair no meio de um bloco, os itens sem resultado voltam para a fila, sem
   custo. Se o `worker-remote` morrer, o sweeper devolve os itens à fila em cerca de 2 min, e o próximo
-  gerente para (ou adota) a sessão órfã.
+  gerente para (ou adota) a sessão órfã. Quando o `worker-remote` é parado normalmente (deploy,
+  `docker compose stop`), o gerente para a própria sessão antes de sair.
 - **Custo.** Cada item é liquidado com `cost_basis=shared`: o tempo do bloco é rateado pelo tempo de
   cada imagem, a `cu_per_hour × usd_per_cu`. O resto do tempo da sessão (abertura, intervalos,
   ociosidade) vira uma linha `idle_tail` por sessão, com `container_id` igual ao nome da sessão.
