@@ -60,7 +60,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 
 from shared import service_tiers
-from shared.engines import budget, budget_watch, colab, dispatch, feature_health, ledger, routing
+from shared.engines import alerts, budget, budget_watch, colab, dispatch, feature_health, ledger, routing
 from shared.engines.capacity import bindings
 from shared.engines.redact import redact
 from shared.models import Engine, EngineUsage, JobDispatch
@@ -79,6 +79,10 @@ BACKOFF_BASE_SECONDS = 15 * 60
 BACKOFF_MAX_SECONDS = 2 * 3600
 MAX_BLOCK_FAILURES = 2  # consecutive failed blocks (not lost sessions) before the session is stopped
 SUPERVISOR_SECONDS = 15.0
+# The ledger and the balance drop may differ by this much before cost_divergence fires
+# (once per period), and only once either side reached DIVERGENCE_MIN_USD (0.5 CU)
+DIVERGENCE_RATIO = Decimal("0.2")
+DIVERGENCE_MIN_USD = Decimal("0.05")
 BAD_HEALTH = ("unhealthy", "exhausted", "degraded")
 VISION = colab.FEATURE
 
@@ -1139,8 +1143,6 @@ def record_usage(engine_id: str, balance: float, rate: float, count: int, *, our
             tracked["cu_per_hour"] = str(round(rate, 4))
         tracked.update(consumed_cu=str(consumed), last_balance=balance, last_rate=rate, last_count=count,
                        last_at=_iso(now))
-        config["colab_usage"] = tracked
-        row.config = config
         reported = colab.round_down(consumed * colab.settings(config).usd_per_cu)
         if row.provider_reported_period == start and row.provider_reported_usd is not None:
             reported = max(reported, Decimal(str(row.provider_reported_usd)))
@@ -1148,8 +1150,27 @@ def record_usage(engine_id: str, balance: float, rate: float, count: int, *, our
         if balance <= 0:
             row.health, row.health_reason = "exhausted", "QUOTA_EXHAUSTED: the Colab account has no compute units left"
             row.health_until = budget.period_end(row, now)
-        return tracked
-    return ledger.run_txn(session_factory, work)
+        # §4.6: the ledger against the balance drop, once per period when they differ by more than 20 %
+        alert = None
+        booked = budget.settled(db, row.id, start)
+        larger = max(booked, reported)
+        # Only once a drop was attributed: before it (the period's first reading) there is nothing to compare
+        if (reported > 0 and larger >= DIVERGENCE_MIN_USD and abs(booked - reported) > DIVERGENCE_RATIO * larger
+                and tracked.get("divergence_alerted") != start.isoformat()):
+            tracked["divergence_alerted"] = start.isoformat()
+            alert = {"slug": row.slug, "ledger_usd": str(booked), "reported_usd": str(reported),
+                     "consumed_cu": str(consumed), "period": start.isoformat()}
+        # One assignment of a new dict, after every read: an in-place change of the loaded
+        # JSON would not be seen as a change once the session autoflushed it
+        row.config = {**config, "colab_usage": dict(tracked)}
+        return tracked, alert
+    tracked, alert = ledger.run_txn(session_factory, work)
+    if alert is not None:
+        alerts.alert(alerts.COST_DIVERGENCE, alert["slug"],
+                     f"colab: the ledger booked US$ {alert['ledger_usd']} this period, the Colab balance dropped "
+                     f"US$ {alert['reported_usd']} ({alert['consumed_cu']} CU) while its sessions ran",
+                     {k: v for k, v in alert.items() if k != "slug"}, now=now)
+    return tracked
 
 
 class _Beat(threading.Thread):

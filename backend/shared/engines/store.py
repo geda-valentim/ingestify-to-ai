@@ -191,7 +191,16 @@ def engine_view(db: Session, engine: Engine, *, alive_by_feature: dict, vision_m
             view["scale_hint"] = FEATURES[feature].scale_hint.format(workers=binding.workers)
         features[feature] = view
 
+    extra = {}
+    if engine.adapter_type == "colab":
+        # The live session and the period's metrics (spec 0026); never fails the view
+        try:
+            from shared.engines import colab_stats
+            extra["colab"] = colab_stats.view(db, engine)
+        except Exception as e:  # noqa: BLE001
+            extra["colab"] = {"error": type(e).__name__}
     return {
+        **extra,
         "id": engine.id,
         "slug": engine.slug,
         "display_name": engine.display_name,
