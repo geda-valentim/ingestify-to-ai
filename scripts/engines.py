@@ -541,7 +541,8 @@ def _colab_set(db, engine, values: dict) -> None:
                          version=None, actor_user_id=None, auth_method="cli")
 
 
-def _parse_colab_values(pairs) -> dict:
+def _parse_colab_values(pairs, stored=None) -> dict:
+    """key=value pairs, converted by ColabConfig together with the engine's stored settings (cross-field rules)"""
     from shared.engines.colab import ColabConfig
 
     values = {}
@@ -551,7 +552,7 @@ def _parse_colab_values(pairs) -> dict:
             raise ValueError(f"unknown setting {pair!r}; one of: {', '.join(ColabConfig.model_fields)}")
         values[key] = value
     # Validated (and converted) by the model, stored as JSON-friendly text/numbers
-    clean = ColabConfig(**values).model_dump(mode="json")
+    clean = ColabConfig(**{**(stored or {}), **values}).model_dump(mode="json")
     return {k: clean[k] for k in values}
 
 
@@ -609,7 +610,8 @@ def _colab(args) -> int:
             store.set_credentials(db, engine, credentials, public_key=public, version=None, actor_user_id=None,
                                   auth_method="cli")
             values = {"monthly_cu": str(args.monthly_cu)} if args.monthly_cu is not None else {}
-            _colab_set(db, engine, _parse_colab_values([f"{k}={v}" for k, v in values.items()]))
+            _colab_set(db, engine, _parse_colab_values([f"{k}={v}" for k, v in values.items()],
+                                                       (engine.config or {}).get("colab")))
             print(f"✅ {engine.slug}: credentials sealed, limit US$ {engine.limit_usd} per period, status "
                   f"{engine.status}. Next: `engines.py test --engine {engine.slug}` (worker-remote), then activate.")
             return 0
@@ -620,7 +622,7 @@ def _colab(args) -> int:
             return 1
         if args.command == "colab-config":
             if args.values:
-                _colab_set(db, engine, _parse_colab_values(args.values))
+                _colab_set(db, engine, _parse_colab_values(args.values, (engine.config or {}).get("colab")))
                 print(f"✅ {engine.slug} updated; limit US$ {engine.limit_usd} per period")
             print(json.dumps(colab.settings(engine.config).model_dump(mode="json"), indent=1))
             return 0

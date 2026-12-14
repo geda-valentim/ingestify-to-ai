@@ -154,3 +154,10 @@ def test_colab_import_pauses_an_active_engine_before_new_credentials(cli, cw, tm
         engine = db.get(Engine, COLAB)
         assert engine.status == "paused" and "last_test" not in (engine.config or {})
     assert "paused" in capsys.readouterr().out
+
+
+def test_colab_config_validates_against_the_stored_settings(cli, cw):  # noqa: F811
+    """block_max_items=4 is stored: a 30-min session fits a block of 4, whatever the default block is"""
+    assert cli.main(["colab-config", "--engine", "colab_1", "max_session_seconds=1800"]) == 0
+    with cw.Session() as db:
+        assert db.get(Engine, COLAB).config["colab"]["max_session_seconds"] == 1800
