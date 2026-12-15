@@ -696,5 +696,93 @@ def test_the_backfill_starts_at_the_local_day_of_the_oldest_attempt(people, db, 
     _usage(db, a, modal, actual="0.05", created=utc("2026-06-01", hour=1))
     assert backfill.user_range(db, a.id, NOW) == (date(2026, 5, 31), date(2026, 6, 15))
     assert full_backfill(factory, a.id).completed
-    days = {r.day for r in db.query(UserStatsEngineDaily).filter(UserStatsEngineDaily.user_id == a.id)}
+    days = {r.day for r in fresh(db).query(UserStatsEngineDaily).filter(UserStatsEngineDaily.user_id == a.id)}
     assert date(2026, 5, 31) in days
+
+
+# -- Codex review of e56e49e ---------------------------------------------------------------------
+
+
+def test_a_surviving_old_ledger_row_keeps_the_history_incomplete(people, db, factory, fake):
+    """The old jobs were deleted, their attempts stayed: neither the round nor a refresh may
+    declare the history complete, so the backfill still writes the old spend."""
+    a, b = people.alice, people.bob
+    modal = _engine(db, "modal_1", "modal")
+    _job(db, a, created=utc("2026-06-15", 13))
+    _usage(db, a, modal, actual="0.05", created=utc("2026-05-01"))
+    _usage(db, b, modal, actual="0.07", created=utc("2026-05-02"))  # bob: no recent activity at all
+    assert run_round(factory, fake).ran
+    assert state_of(db, a.id).backfill_completed_at is None
+    assert state_of(db, b.id) is None or state_of(db, b.id).backfill_completed_at is None
+    # The forced refresh of a user never computed takes the same decision
+    db.query(UserStatsState).delete()
+    db.commit()
+    rollup.refresh_user(factory, fake, a.id, now_fn=clock(), statement_seconds=None)
+    assert state_of(db, a.id).backfill_completed_at is None
+    for user, day, usd in ((a, date(2026, 5, 1), 0.05), (b, date(2026, 5, 2), 0.07)):
+        result = full_backfill(factory, user.id)
+        assert result.completed and result.skipped == ""
+        assert rolled(db, user.id, day)["remote"]["settled_usd"] == usd
+
+
+def test_a_long_outage_is_caught_up_in_slices_without_losing_days(people, db, factory, fake):
+    """Back after more than MAX_RUN_DAYS days: each round covers at most MAX_RUN_DAYS days from
+    where the user stopped, and computed_at only moves through the days actually covered."""
+    a = people.alice
+    _job(db, a, created=utc("2026-03-30"), size=1)
+    assert full_backfill(factory, a.id, now=utc("2026-04-01")).completed
+    gap = [utc("2026-04-05"), utc("2026-04-25"), utc("2026-05-10"), utc("2026-06-14")]
+    for created in gap:
+        _job(db, a, created=created, size=10)
+    now = NOW
+    for _ in range(6):
+        result = run_round(factory, fake, now=now)
+        assert result.user_days <= rollup.MAX_RUN_DAYS
+        if state_of(db, a.id).computed_at >= now:
+            break
+        assert result.user_days > 0
+        now += timedelta(minutes=30)
+    else:
+        pytest.fail("the catch-up never reached today")
+    for created in gap:
+        assert rolled(db, a.id, rollup.local_day(created))["totals"]["bytes"] == 10, created
+
+
+def test_the_first_catch_up_round_does_not_claim_today(people, db, factory, fake):
+    a = people.alice
+    _job(db, a, created=utc("2026-03-30"))
+    full_backfill(factory, a.id, now=utc("2026-04-01"))
+    _job(db, a, created=utc("2026-04-20"), size=7)
+    _job(db, a, created=utc("2026-05-20"), size=8)
+    run_round(factory, fake)
+    computed = state_of(db, a.id).computed_at
+    assert computed < NOW and rollup.local_day(computed) <= date(2026, 5, 1)
+    assert rolled(db, a.id, date(2026, 4, 20))["totals"]["bytes"] == 7
+    # A forced refresh advances by the same slices
+    rollup.refresh_user(factory, fake, a.id, now_fn=clock(), statement_seconds=None)
+    later = state_of(db, a.id).computed_at
+    assert computed < later < NOW
+    assert rolled(db, a.id, date(2026, 5, 20))["totals"]["bytes"] == 8
+    # Nothing left after the slice: the next refresh is valid up to its first read
+    rollup.refresh_user(factory, fake, a.id, now_fn=clock(), statement_seconds=None)
+    assert state_of(db, a.id).computed_at >= NOW
+
+
+def test_users_deferred_by_the_budget_go_first_next_round(people, db, factory, fake):
+    """A budget smaller than the work: the next round starts with the users this one deferred,
+    the never completed ones included, so nobody waits forever."""
+    users = sorted([people.alice, people.bob, people.admin, people.op], key=lambda u: u.id)
+    for user in users:
+        _job(db, user, created=utc("2026-06-15", 13))
+    for user in users[:3]:
+        full_backfill(factory, user.id)
+    db.query(UserStatsState).filter(UserStatsState.user_id == users[3].id).delete()  # never complete
+    db.commit()
+    seen = set()
+    for i in range(len(users)):
+        ticks = iter(range(10 ** 6))
+        result = rollup.run_round(factory, fake, now_fn=clock(NOW + timedelta(minutes=30 * i)),
+                                  clock=lambda: next(ticks), budget_seconds=2, statement_seconds=None)
+        assert result.users == 1  # the budget lets one user through per round
+        seen |= {u.id for u in users} - set(result.skipped)
+    assert seen == {u.id for u in users}

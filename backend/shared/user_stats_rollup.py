@@ -17,7 +17,10 @@ Which days a round recomputes (`plan_round`), never using jobs.updated_at (not
 indexed, ORM-only, blind to deletes and to job_dispatches/live_sessions/engine_usage):
     window   today and yesterday (from the day before the user's last computed_at
              when the beat was down), for users with a MAIN job or a ledger row in it;
-             a probe per user on ix_jobs_user_type_created, O(log n)
+             a probe per user on ix_jobs_user_type_created, O(log n). After an outage
+             longer than MAX_RUN_DAYS a round covers MAX_RUN_DAYS days from where the
+             user stopped and computed_at moves only to the end of them (`Window`):
+             the next rounds go on from there, no day is skipped
     open     days of the last OPEN_DAYS_WINDOW days with a pending/processing job
              or an attempt in flight, until they close (older open days: reconcile)
     marked   days with dirty_at: a closed job retried (shared/page_retry.py, the
@@ -84,6 +87,9 @@ LOCK_KEY = "user:{user_id}:stats:lock"
 LOCK_MS = 600_000  # covers one run: three reads of at most STATEMENT_SECONDS each plus the write
 ROUND_LOCK_KEY = "stats:rollup:lock"
 ROUND_LOCK_MS = 1_200_000
+# First user the last round deferred for lack of budget: the next round starts there
+ROUND_CURSOR_KEY = "stats:rollup:cursor"
+ROUND_CURSOR_SECONDS = 86_400
 
 _UTC = timezone.utc
 
@@ -518,6 +524,25 @@ def has_main_before(db: Session, user_id: str, before: datetime) -> bool:
                                    Job.created_at < before).limit(1).first() is not None
 
 
+def _ledger(db: Session, user_id: str):
+    return db.query(EngineUsage.id).filter(EngineUsage.user_id == user_id, EngineUsage.kind == "job")
+
+
+def has_history_before(db: Session, user_id: str, before: datetime) -> bool:
+    """
+    A MAIN job or a job ledger row created before `before` (the rollup buckets both by
+    created_at): the user's jobs may be deleted while their attempts stay. Only asked
+    for users without a state row, so the ledger probe on ix_usage_user_period is rare.
+    """
+    return (has_main_before(db, user_id, before)
+            or _ledger(db, user_id).filter(EngineUsage.created_at < before).limit(1).first() is not None)
+
+
+def has_activity_since(db: Session, user_id: str, since: datetime) -> bool:
+    return (has_main_since(db, user_id, since)
+            or _ledger(db, user_id).filter(EngineUsage.created_at >= since).limit(1).first() is not None)
+
+
 def first_last(db: Session, user_id: str) -> Tuple[Optional[datetime], Optional[datetime]]:
     """MIN/MAX(created_at) of the user's MAIN jobs: two index dives on ix_jobs_user_type_created"""
     first, last = db.query(func.min(Job.created_at), func.max(Job.created_at)).filter(
@@ -535,7 +560,7 @@ def save_user_state(db: Session, user_id: str, *, now: datetime, window_start: O
     first, last = first_last(db, user_id)
     state = db.get(UserStatsState, user_id)
     if state is None:
-        complete = window_start is not None and not has_main_before(db, user_id, day_start_utc(window_start))
+        complete = window_start is not None and not has_history_before(db, user_id, day_start_utc(window_start))
         state = UserStatsState(user_id=user_id, backfill_completed_at=now if complete else None)
         db.add(state)
     state.first_job_at, state.last_job_at = first, last
@@ -547,64 +572,119 @@ def save_user_state(db: Session, user_id: str, *, now: datetime, window_start: O
 # --- which days changed ----------------------------------------------------------------
 
 
-def window_start_for(state_computed_at: Optional[datetime], today: date) -> date:
-    """Yesterday, or the day before the last computed instant when the beat was down (at most 31 days)"""
+@dataclass(frozen=True)
+class Window:
+    """
+    The days of one user a round or a refresh covers: yesterday, or from the day before
+    the last computed instant when the beat was down, up to today, at most MAX_RUN_DAYS
+    days. A window cut short of today (a long outage) is a slice of the backlog: then
+    computed_at moves only to `watermark`, the local midnight after its last day (every
+    job created before it was read later than it), and the next window starts there.
+    """
+    start: date
+    end: date
+    today: date
+
+    @property
+    def cut(self) -> bool:
+        return self.end < self.today
+
+    @property
+    def watermark(self) -> datetime:
+        return day_start_utc(self.end + timedelta(days=1))
+
+    def days(self) -> Set[date]:
+        return {self.start + timedelta(days=i) for i in range((self.end - self.start).days + 1)}
+
+
+def window_for(state_computed_at: Optional[datetime], today: date) -> Window:
     start = today - timedelta(days=1)
     if state_computed_at is not None:
         start = min(start, local_day(state_computed_at) - timedelta(days=1))
-    return max(start, today - timedelta(days=MAX_RUN_DAYS))
+    return Window(start, min(today, start + timedelta(days=MAX_RUN_DAYS - 1)), today)
 
 
-def user_days(db: Session, user_id: str, *, now: datetime, include_old_open: bool = False) -> Tuple[Set[date], date]:
-    """The days of one user that may have changed (the forced refresh) and the user's window start"""
+def user_days(db: Session, user_id: str, *, now: datetime,
+              include_old_open: bool = False) -> Tuple[Set[date], date, Optional[datetime]]:
+    """
+    The days of one user that may have changed (the forced refresh), the user's window
+    start and, when the window is a slice of a longer backlog, the computed_at it earns
+    (None: valid up to the first read)
+    """
     today = local_today(now)
     state = db.get(UserStatsState, user_id)
-    start = window_start_for(state.computed_at if state else None, today)
-    days = {start + timedelta(days=i) for i in range((today - start).days + 1)}
+    window = window_for(state.computed_at if state else None, today)
+    start, watermark = window.start, None
+    if window.cut and has_activity_since(db, user_id, day_start_utc(window.start)):
+        days, watermark = window.days(), window.watermark
+    elif window.cut:  # nothing created since the user stopped: the backlog is empty
+        days = {today - timedelta(days=1), today}
+    else:
+        days = window.days()
     q = db.query(UserStatsDay.day).filter(UserStatsDay.user_id == user_id, or_(
         UserStatsDay.dirty_at.isnot(None),
         and_(or_(UserStatsDay.open_jobs > 0, UserStatsDay.open_attempts > 0),
              true() if include_old_open else UserStatsDay.day >= today - timedelta(days=OPEN_DAYS_WINDOW))))
     days |= {_as_date(d) for (d,) in q.all()}
-    return days, start
+    return days, start, watermark
 
 
-def plan_round(db: Session, now: datetime) -> Tuple[List[Tuple[str, List[date]]], Dict[str, date]]:
+@dataclass
+class Plan:
+    """What a round recomputes: [(user_id, days)] in order, each user's window start and
+    the computed_at of the users whose window is a slice of a longer backlog"""
+    users: List[Tuple[str, List[date]]]
+    starts: Dict[str, date]
+    watermarks: Dict[str, datetime]
+
+
+def plan_round(db: Session, now: datetime, cursor: Optional[str] = None) -> Plan:
     """
-    [(user_id, days)] to recompute this round, marked days first, and each planned
-    user's window start. Users are the rows of `users` (a deleted user's rows stay
-    as they are: the endpoint answers 404 for it).
+    The users to recompute this round: marked days first, then from `cursor` (the first
+    user the last round deferred) on, wrapping around, so a budget smaller than the work
+    never leaves the same users behind round after round. Users are the rows of `users`
+    (a deleted user's rows stay as they are: the endpoint answers 404 for it).
     """
     today = local_today(now)
     states = {uid: computed for uid, computed in db.query(UserStatsState.user_id, UserStatsState.computed_at)}
     users = [uid for (uid,) in db.query(User.id).order_by(User.id)]
     plan: Dict[str, Set[date]] = {}
-    starts: Dict[str, date] = {}
+    windows: Dict[str, Window] = {}
+    active: Set[str] = set()
     marked: Set[str] = set()
 
     for uid in users:
-        start = window_start_for(states.get(uid), today)
-        starts[uid] = start
-        if has_main_since(db, uid, day_start_utc(start)):
-            plan.setdefault(uid, set()).update(start + timedelta(days=i) for i in range((today - start).days + 1))
-    earliest = min(starts.values(), default=today - timedelta(days=1))
+        window = windows[uid] = window_for(states.get(uid), today)
+        if has_main_since(db, uid, day_start_utc(window.start)):
+            active.add(uid)
+    # One ledger scan over at most the last MAX_RUN_DAYS days; a user stopped longer ago (an
+    # outage, a user that fails every round) gets its own probe instead of dragging it back
+    scan_from = max(min((w.start for w in windows.values()), default=today), today - timedelta(days=MAX_RUN_DAYS))
     for (uid,) in db.query(EngineUsage.user_id).filter(
-            EngineUsage.created_at >= day_start_utc(earliest), EngineUsage.kind == "job",
+            EngineUsage.created_at >= day_start_utc(scan_from), EngineUsage.kind == "job",
             EngineUsage.user_id.isnot(None)).distinct():
-        if uid in starts:
-            start = starts[uid]
-            plan.setdefault(uid, set()).update(start + timedelta(days=i) for i in range((today - start).days + 1))
+        if uid in windows and windows[uid].start >= scan_from:
+            active.add(uid)
+    for uid, window in windows.items():
+        if uid not in active and window.start < scan_from and has_activity_since(db, uid, day_start_utc(window.start)):
+            active.add(uid)
+    watermarks: Dict[str, datetime] = {}
+    for uid in active:
+        plan.setdefault(uid, set()).update(windows[uid].days())
+        if windows[uid].cut:
+            watermarks[uid] = windows[uid].watermark
+    starts = {uid: w.start for uid, w in windows.items()}
     for uid, day in db.query(UserStatsDay.user_id, UserStatsDay.day).filter(
             or_(UserStatsDay.open_jobs > 0, UserStatsDay.open_attempts > 0),
             UserStatsDay.day >= today - timedelta(days=OPEN_DAYS_WINDOW)):
-        if uid in starts:
+        if uid in windows:
             plan.setdefault(uid, set()).add(_as_date(day))
     for uid, day in db.query(UserStatsDay.user_id, UserStatsDay.day).filter(UserStatsDay.dirty_at.isnot(None)):
-        if uid in starts:
+        if uid in windows:
             plan.setdefault(uid, set()).add(_as_date(day))
             marked.add(uid)
-    ordered = sorted(plan, key=lambda u: (u not in marked, u))
-    return [(uid, sorted(plan[uid])) for uid in ordered], starts
+    ordered = sorted(plan, key=lambda u: (u not in marked, cursor is not None and u < cursor, u))
+    return Plan([(uid, sorted(plan[uid])) for uid in ordered], starts, watermarks)
 
 
 # --- the beat round --------------------------------------------------------------------
@@ -639,14 +719,18 @@ def run_round(session_factory, redis, *, budget_seconds: float = 600, now_fn: Ca
     started = clock()
     run_started = now_fn()
     try:
+        cursor = _read_cursor(redis)
         with session_factory() as db:
-            plan, starts = plan_round(db, run_started)
+            planned = plan_round(db, run_started, cursor)
             db.commit()
+        plan, starts = planned.users, planned.starts
         out.ran = True
+        next_cursor = None
         for index, (user_id, days) in enumerate(plan):
             if clock() - started >= budget_seconds:
                 out.deferred = len(plan) - index
                 out.skipped.extend(uid for uid, _ in plan[index:])
+                next_cursor = user_id
                 break
             round_lock.renew()
             lock = user_lock(redis, user_id)
@@ -657,7 +741,9 @@ def run_round(session_factory, redis, *, budget_seconds: float = 600, now_fn: Ca
                 result = recompute_days(session_factory, user_id, days, lock=lock,
                                         statement_seconds=statement_seconds, now_fn=now_fn)
                 with session_factory() as db:
-                    save_user_state(db, user_id, now=now_fn(), window_start=starts.get(user_id))
+                    # A slice of a longer backlog: valid only up to the end of its days
+                    save_user_state(db, user_id, now=now_fn(), window_start=starts.get(user_id),
+                                    computed_at=planned.watermarks.get(user_id))
                     db.commit()
                 out.users += 1
                 out.user_days += result.days
@@ -673,8 +759,9 @@ def run_round(session_factory, redis, *, budget_seconds: float = 600, now_fn: Ca
         # Everyone not skipped or failed is complete up to the start of the round: a
         # user without a changed day did not change
         with session_factory() as db:
-            _close_round(db, run_started, set(out.skipped) | set(out.failed), starts)
+            _close_round(db, run_started, set(out.skipped) | set(out.failed) | set(planned.watermarks), starts)
             db.commit()
+        _write_cursor(redis, next_cursor)
     finally:
         out.seconds = round(clock() - started, 3)
         try:
@@ -684,13 +771,31 @@ def run_round(session_factory, redis, *, budget_seconds: float = 600, now_fn: Ca
     return out
 
 
+def _read_cursor(redis) -> Optional[str]:
+    try:
+        value = redis.get(ROUND_CURSOR_KEY)
+    except Exception:
+        return None  # lost: the round starts from the first user again
+    return value.decode() if isinstance(value, bytes) else value
+
+
+def _write_cursor(redis, user_id: Optional[str]) -> None:
+    try:
+        if user_id is None:
+            redis.delete(ROUND_CURSOR_KEY)
+        else:
+            redis.set(ROUND_CURSOR_KEY, user_id, ex=ROUND_CURSOR_SECONDS)
+    except Exception as e:
+        logger.warning(f"[USER_STATS] could not save the round cursor: {type(e).__name__}")
+
+
 def _close_round(db: Session, run_started: datetime, excluded: Set[str], starts: Dict[str, date]) -> None:
     known = {uid for (uid,) in db.query(UserStatsState.user_id)}
     for uid, start in starts.items():
         if uid not in known and uid not in excluded:
             # A user never computed: complete at once when nothing predates the window
             # (a user created after the backfill), otherwise left to the backfill
-            if not has_main_before(db, uid, day_start_utc(start)):
+            if not has_history_before(db, uid, day_start_utc(start)):
                 first, last = first_last(db, uid)
                 db.add(UserStatsState(user_id=uid, first_job_at=first, last_job_at=last, computed_at=run_started,
                                       backfill_completed_at=run_started))
@@ -716,14 +821,15 @@ def refresh_user(session_factory, redis, user_id: str, *, now_fn: Callable[[], d
         with session_factory() as db:
             # Open days older than OPEN_DAYS_WINDOW wait for the daily reconcile, as in the round:
             # stuck jobs spread over a long history would turn a click into a full rebuild
-            days, start = user_days(db, user_id, now=started)
+            days, start, watermark = user_days(db, user_id, now=started)
             db.commit()
         result = recompute_days(session_factory, user_id, days, lock=lock, statement_seconds=statement_seconds,
                                 now_fn=now_fn)
         with session_factory() as db:
             # Days not recomputed did not change: everything is valid as of the first read
+            # (only up to the end of the slice when the backlog is longer than one window)
             save_user_state(db, user_id, now=now_fn(), window_start=start,
-                            computed_at=result.first_read_started or started)
+                            computed_at=watermark or result.first_read_started or started)
             db.commit()
         return result
     finally:

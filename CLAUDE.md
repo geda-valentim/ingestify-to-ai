@@ -328,6 +328,7 @@ engines:colab:{engine_id}:backoff (+ :level) # No new session until it expires: 
 user:{user_id}:stats:refresh  # JSON {state, requested_at, started_at, task_id, error_code} of a forced refresh of the user's statistics rollup ("Forçar atualização"); SET NX = one queued refresh per user, written once (task id made before publishing) (900s TTL queued/running, 300s failed; absent = idle; queued past the message expiry + 60s or running past the time limit + 60s reads as failed STATS_REFRESH_TIMEOUT)
 user:{user_id}:stats:lock     # Token of whoever rewrites that user's rollup rows now: beat round, forced refresh or backfill chunk (600s TTL, renewed per run of days)
 stats:rollup:lock             # One user-stats beat round at a time (token; 20 min TTL, renewed per user)
+stats:rollup:cursor           # First user the last round deferred for lack of budget: the next round starts there, wrapping around; deleted when a round defers no one (24h TTL; lost = start from the first user)
 ```
 
 The rollup's durable state (`computed_at`, `dirty_at`, the backfill cursor) lives in the
