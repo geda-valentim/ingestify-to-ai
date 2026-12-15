@@ -985,7 +985,7 @@
           "Admin - Users"
         ],
         "summary": "Estatísticas do usuário no período",
-        "description": "Agregados dos jobs de nível superior do usuário criados no período: por tipo de trabalho (conversão de\ndocumento, transcrição, imagem) e operação, status, origem, nível de serviço e projeto; volume (bytes,\npáginas, duração de mídia); tempos de processamento dos concluídos (média, p50, p90); a série por dia ou\nmês; o gasto em engines no período (por funcionalidade, engine e nível) e quantas chaves foram usadas.\nO período tem no máximo 366 dias; os limites e os baldes usam o deslocamento do fuso no dia `to`.\nSomente leitura; nenhum nome de arquivo, URL ou texto de erro sai daqui. 422 `INVALID_STATS_RANGE`\npara `from` depois de `to`, período longo demais ou fuso desconhecido.",
+        "description": "Agregados dos jobs de nível superior do usuário criados no período: por tipo de trabalho (conversão de\ndocumento, transcrição, imagem) e operação, status, origem, nível de serviço e projeto; volume (bytes,\npáginas, duração de mídia); tempos de processamento dos concluídos (média exata, p50 e p90 aproximados);\na série por dia ou mês; o gasto em engines no período (por funcionalidade, engine e nível) e quantas chaves\nforam usadas. Os dias são do fuso America/Sao_Paulo e o período tem no máximo 366 dias.\n\nOs números vêm de agregados diários recalculados a cada 30 minutos, nunca dos jobs: `computed_at` diz até\nquando eles estão completos e `refresh` traz o estado de um recálculo forçado\n(`POST /admin/users/{user_id}/stats/refresh`). Somente leitura; nenhum nome de arquivo, URL ou texto de\nerro sai daqui. 422 `INVALID_STATS_RANGE` para `from` depois de `to` ou período longo demais.",
         "operationId": "get_user_stats_admin_users__user_id__stats_get",
         "security": [
           {
@@ -1038,10 +1038,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Último dia local, inclusive. Padrão: hoje em `tz`.",
+              "description": "Último dia local, inclusive. Padrão: hoje em America/Sao_Paulo.",
               "title": "To"
             },
-            "description": "Último dia local, inclusive. Padrão: hoje em `tz`."
+            "description": "Último dia local, inclusive. Padrão: hoje em America/Sao_Paulo."
           },
           {
             "name": "granularity",
@@ -1056,19 +1056,6 @@
               "default": "day",
               "title": "Granularity"
             }
-          },
-          {
-            "name": "tz",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 64,
-              "description": "Fuso IANA dos dias e dos baldes.",
-              "default": "America/Sao_Paulo",
-              "title": "Tz"
-            },
-            "description": "Fuso IANA dos dias e dos baldes."
           }
         ],
         "responses": {
@@ -1078,6 +1065,108 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminUserStats"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-access": "admin"
+      }
+    },
+    "/admin/users/{user_id}/stats/refresh": {
+      "post": {
+        "tags": [
+          "Admin - Users"
+        ],
+        "summary": "Forçar o recálculo das estatísticas do usuário",
+        "description": "Enfileira o recálculo dos agregados do usuário agora (os dias de hoje e ontem, os que têm jobs ou tentativas\nem andamento e os marcados por um retry ou uma exclusão), sem esperar a rodada de 30 minutos. Responde 202\ncom o estado; acompanhe por `GET /admin/users/{user_id}/stats/refresh`. Um segundo pedido enquanto há um\nna fila ou em andamento não enfileira nada (`already_queued: true`). Não recalcula o histórico inteiro.\n503 `QUEUE_UNAVAILABLE` quando a fila não pode ser usada agora.",
+        "operationId": "refresh_user_stats_admin_users__user_id__stats_refresh_post",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatsRefreshRequested"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-access": "admin"
+      },
+      "get": {
+        "tags": [
+          "Admin - Users"
+        ],
+        "summary": "Estado do recálculo forçado das estatísticas do usuário",
+        "description": "Estado do último recálculo forçado: `idle` (nenhum em andamento: terminou ou nunca foi pedido), `queued`,\n`running` ou `failed` (com `error_code`; some em 5 minutos). `computed_at` é o instante até o qual os\nagregados estão completos: quando muda, recarregue as estatísticas.",
+        "operationId": "get_user_stats_refresh_admin_users__user_id__stats_refresh_get",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatsRefreshState"
                 }
               }
             }
@@ -9022,16 +9111,34 @@
           },
           "tz": {
             "type": "string",
-            "title": "Tz"
+            "const": "America/Sao_Paulo",
+            "title": "Tz",
+            "description": "Fuso dos dias: sempre America/Sao_Paulo."
           },
-          "utc_offset_minutes": {
+          "computed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed At",
+            "description": "Instante (UTC) até o qual os agregados incluem todos os jobs. null: ainda não calculado para este usuário (os números vêm zerados)."
+          },
+          "history_complete": {
+            "type": "boolean",
+            "title": "History Complete",
+            "description": "false: o histórico antigo do usuário ainda está sendo calculado; dias antigos podem faltar."
+          },
+          "interval_minutes": {
             "type": "integer",
-            "title": "Utc Offset Minutes",
-            "description": "Deslocamento fixo aplicado aos limites e aos baldes."
+            "title": "Interval Minutes",
+            "description": "Intervalo do recálculo automático, em minutos."
           },
-          "generated_at": {
-            "type": "string",
-            "title": "Generated At"
+          "refresh": {
+            "$ref": "#/components/schemas/StatsRefreshState"
           },
           "lifetime": {
             "$ref": "#/components/schemas/StatsLifetime"
@@ -9095,8 +9202,9 @@
           "to",
           "granularity",
           "tz",
-          "utc_offset_minutes",
-          "generated_at",
+          "history_complete",
+          "interval_minutes",
+          "refresh",
           "lifetime",
           "totals",
           "by_kind",
@@ -9109,7 +9217,7 @@
           "api_keys"
         ],
         "title": "AdminUserStats",
-        "description": "Agregados de um usuário no período: só jobs de nível superior (MAIN), nunca uma linha por job.\nGasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre o trabalho roteado."
+        "description": "Agregados de um usuário no período: só jobs de nível superior (MAIN), nunca uma linha por job.\nLidos de agregados diários calculados a cada 30 minutos (e por \"Forçar atualização\"), nunca dos jobs.\nGasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre o trabalho roteado."
       },
       "AdminUserSummary": {
         "properties": {
@@ -18179,7 +18287,8 @@
                 "type": "null"
               }
             ],
-            "title": "Avg Seconds"
+            "title": "Avg Seconds",
+            "description": "Média exata."
           },
           "p50_seconds": {
             "anyOf": [
@@ -18191,7 +18300,7 @@
               }
             ],
             "title": "P50 Seconds",
-            "description": "Mediana (nearest rank)."
+            "description": "Mediana aproximada (nearest rank sobre um histograma de baldes fixos; exata até 10 s, erro abaixo da largura do balde acima disso: ≤ 25% entre 10 e 100 s, ≤ 20% acima)."
           },
           "p90_seconds": {
             "anyOf": [
@@ -18203,7 +18312,7 @@
               }
             ],
             "title": "P90 Seconds",
-            "description": "Percentil 90 (nearest rank)."
+            "description": "Percentil 90 aproximado (mesma precisão da mediana)."
           }
         },
         "type": "object",
@@ -18286,7 +18395,7 @@
           "jobs_total": {
             "type": "integer",
             "title": "Jobs Total",
-            "description": "Mesmo número que `jobs_total` de GET /admin/users/{user_id}."
+            "description": "Agregado, atualizado a cada 30 min: o mesmo número que `jobs_total` de GET /admin/users/{user_id} quando o histórico está completo."
           },
           "first_job_at": {
             "anyOf": [
@@ -18381,6 +18490,151 @@
         ],
         "title": "StatsProject"
       },
+      "StatsRefreshRequested": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "queued",
+              "running",
+              "failed"
+            ],
+            "title": "State",
+            "description": "idle: nenhum pedido em andamento; queued: na fila (ou esperando outra rodada do mesmo usuário terminar); running: recalculando; failed: o último pedido falhou (some em 5 min)."
+          },
+          "requested_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "STATS_REFRESH_FAILED",
+                  "STATS_REFRESH_TIMEOUT"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "computed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed At",
+            "description": "Instante até o qual os agregados estão completos."
+          },
+          "already_queued": {
+            "type": "boolean",
+            "title": "Already Queued",
+            "description": "true: já havia um recálculo na fila ou em andamento; nada foi enfileirado de novo."
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "already_queued"
+        ],
+        "title": "StatsRefreshRequested"
+      },
+      "StatsRefreshState": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "queued",
+              "running",
+              "failed"
+            ],
+            "title": "State",
+            "description": "idle: nenhum pedido em andamento; queued: na fila (ou esperando outra rodada do mesmo usuário terminar); running: recalculando; failed: o último pedido falhou (some em 5 min)."
+          },
+          "requested_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "STATS_REFRESH_FAILED",
+                  "STATS_REFRESH_TIMEOUT"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "computed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed At",
+            "description": "Instante até o qual os agregados estão completos."
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "StatsRefreshState",
+        "description": "Recálculo forçado dos agregados de um usuário (POST /admin/users/{user_id}/stats/refresh)."
+      },
       "StatsRemote": {
         "properties": {
           "settled_usd": {
@@ -18390,7 +18644,7 @@
           "in_flight_usd": {
             "type": "number",
             "title": "In Flight Usd",
-            "description": "Reservado das tentativas ainda em andamento."
+            "description": "Reservado das tentativas em andamento no momento do cálculo."
           },
           "attempts": {
             "type": "integer",
@@ -18400,7 +18654,7 @@
           "in_flight": {
             "type": "integer",
             "title": "In Flight",
-            "description": "Tentativas reservadas ou em execução."
+            "description": "Tentativas reservadas ou em execução no momento do cálculo."
           },
           "succeeded": {
             "type": "integer",

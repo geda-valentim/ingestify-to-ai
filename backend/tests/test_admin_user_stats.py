@@ -1,6 +1,11 @@
 """
-GET /admin/users/{user_id}/stats: the aggregated usage of one user over a period
-(shared/admin_user_stats.py).
+GET /admin/users/{user_id}/stats: the aggregated usage of one user over a period.
+
+The endpoint reads the rollup (shared/user_stats_read.py) that
+shared/user_stats_rollup.py computes; the live aggregation (shared/admin_user_stats.py)
+is the reference. Every `stats()` call below computes the rollup of the user, reads
+it, and checks it against the live aggregation of the same period (every field;
+p50/p90 within one histogram bucket): each scenario of this file is a parity test.
 
 The real router is mounted on a small app, authentication replaced as in
 test_admin_users.py. The database is SQLite unless ADMIN_STATS_TEST_DB_URL points
@@ -26,7 +31,7 @@ from sqlalchemy.pool import StaticPool
 
 import workers.celery_app  # noqa: F401  (import order used by the worker; avoids a circular import)
 from api import admin_users_routes
-from shared import admin_user_stats, admin_users
+from shared import admin_user_stats, admin_users, user_stats_read, user_stats_rollup
 from shared.auth import get_current_active_user
 from shared.config import get_settings
 from shared.database import Base, get_db
@@ -157,7 +162,16 @@ def people(db, settings):
 
 
 @pytest.fixture
-def client(db):
+def redis(monkeypatch):
+    import fakeredis
+
+    client = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(admin_users_routes, "get_redis_client", lambda: SimpleNamespace(client=client))
+    return client
+
+
+@pytest.fixture
+def client(db, redis):
     app = FastAPI()
     app.add_middleware(LanguageMiddleware)
 
@@ -178,9 +192,66 @@ def call(client, user, viewer, params=None, headers=JWT):
                       headers={"x-test-user": viewer.id, **headers})
 
 
+def roll(db, user_id):
+    """Every local day of the user's MAIN jobs and ledger rows into the rollup; history complete"""
+    db.commit()
+    days = {user_stats_rollup.local_day(c) for (c,) in
+            db.query(Job.created_at).filter(Job.user_id == user_id, Job.job_type == "MAIN")}
+    days |= {user_stats_rollup.local_day(c) for (c,) in
+             db.query(EngineUsage.created_at).filter(EngineUsage.user_id == user_id)}
+    db.rollback()
+    factory = sessionmaker(bind=db.get_bind())
+    user_stats_rollup.recompute_days(factory, user_id, days, statement_seconds=None)
+    with factory() as session:
+        user_stats_rollup.save_user_state(session, user_id, now=datetime.utcnow(), window_start=date(2000, 1, 1),
+                                          computed_at=datetime.utcnow())
+        session.commit()
+
+
+def _bucket_width(seconds):
+    b = user_stats_rollup.duration_bucket(seconds)
+    bounds = user_stats_rollup.DURATION_BOUNDS
+    return (bounds[b + 1] - bounds[b]) if b + 1 < len(bounds) else seconds
+
+
+def _strip_percentiles(value):
+    if isinstance(value, dict):
+        return {k: _strip_percentiles(v) for k, v in value.items() if k not in ("p50_seconds", "p90_seconds")}
+    if isinstance(value, list):
+        return [_strip_percentiles(v) for v in value]
+    return value
+
+
+def _percentiles(value, path=""):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in ("p50_seconds", "p90_seconds"):
+                yield f"{path}.{k}", v
+            else:
+                yield from _percentiles(v, f"{path}.{k}")
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            yield from _percentiles(v, f"{path}[{i}]")
+
+
+def assert_parity(rolled, live):
+    """The rollup answers what the live aggregation answers (p50/p90: within one bucket)"""
+    skip = {"tz", "utc_offset_minutes", "generated_at", "computed_at", "history_complete"}
+    a = {k: v for k, v in rolled.items() if k not in skip}
+    b = {k: v for k, v in live.items() if k not in skip}
+    assert _strip_percentiles(a) == _strip_percentiles(b)
+    for (path, x), (_, y) in zip(_percentiles(a), _percentiles(b)):
+        assert (x is None) == (y is None), path
+        if y is not None:
+            assert abs(x - y) <= _bucket_width(y), (path, x, y)
+
+
 def stats(db, user, **kw):
-    params = {"start": date(2026, 6, 1), "end": date(2026, 6, 30), "tz": SP, **kw}
-    return admin_user_stats.stats(db, user.id, **params)
+    params = {"start": date(2026, 6, 1), "end": date(2026, 6, 30), **kw}
+    roll(db, user.id)
+    rolled = user_stats_read.read_stats(db, user.id, **params)
+    assert_parity(rolled, admin_user_stats.stats(db, user.id, tz=SP, **params))
+    return rolled
 
 
 # -- authorization and errors ------------------------------------------------------------
@@ -203,8 +274,6 @@ def test_unknown_user_is_404(people, client):
 @pytest.mark.parametrize("params", [
     {"from": "2026-06-30", "to": "2026-06-01"},
     {"from": "2025-05-31", "to": "2026-06-01"},  # 366 days apart: 367 local days
-    {"from": "2026-06-01", "to": "2026-06-30", "tz": "Mars/Olympus"},
-    {"from": "2026-06-01", "to": "2026-06-30", "tz": "../etc/passwd"},
     {"from": "9999-12-30", "to": "9999-12-31"},
     {"to": "0001-01-10"},
     {"from": "0001-01-01", "to": "0001-01-02", "tz": "Asia/Tokyo"},
@@ -278,18 +347,37 @@ def test_days_are_local_and_the_upper_limit_is_exclusive(people, db):
     _job(db, people.alice, created=utc("2026-07-01", 2, 59))   # 2026-06-30 23:59 local: last day
     _job(db, people.alice, created=utc("2026-07-01", 3, 0))    # 2026-07-01 00:00 local: after
     s = stats(db, people.alice)
-    assert s["utc_offset_minutes"] == -180
+    assert s["tz"] == SP
     assert s["totals"]["jobs"] == 3
     days = {p["bucket"]: p["jobs"] for p in s["series"]}
     assert days["2026-06-01"] == 2 and days["2026-06-30"] == 1
     assert sum(days.values()) == 3
 
 
-def test_utc_buckets(people, db):
-    _job(db, people.alice, created=utc("2026-06-02", 2, 0))
-    s = stats(db, people.alice, tz="UTC")
-    assert s["utc_offset_minutes"] == 0
-    assert {p["bucket"]: p["jobs"] for p in s["series"]}["2026-06-02"] == 1
+def test_the_zone_is_always_sao_paulo(people, client, db):
+    _job(db, people.alice, created=utc("2026-06-02", 2, 0))  # 2026-06-01 23:00 local
+    roll(db, people.alice.id)
+    body = call(client, people.alice, people.root, {**JUNE, "tz": "UTC"}).json()
+    assert body["tz"] == SP
+    assert {p["bucket"]: p["jobs"] for p in body["series"]}["2026-06-01"] == 1
+
+
+def test_sao_paulo_days_with_daylight_saving_2018(people, db):
+    # DST began at 00:00 on 2018-11-04 (that day starts at 01:00 -02, 03:00 UTC) and
+    # ended at 00:00 on 2019-02-17 (2019-02-16 lasts 25 h: 23:00-23:59 twice)
+    a = people.alice
+    _job(db, a, created=utc("2018-11-04", 2, 59))  # 2018-11-03 23:59 -03
+    _job(db, a, created=utc("2018-11-04", 3, 0))   # 2018-11-04 01:00 -02
+    _job(db, a, created=utc("2018-11-05", 1, 59))  # 2018-11-04 23:59 -02
+    _job(db, a, created=utc("2018-11-05", 2, 0))   # 2018-11-05 00:00 -02
+    _job(db, a, created=utc("2019-02-17", 1, 30))  # 2019-02-16 23:30 -02
+    _job(db, a, created=utc("2019-02-17", 2, 30))  # 2019-02-16 23:30 -03 (the repeated hour)
+    _job(db, a, created=utc("2019-02-17", 3, 0))   # 2019-02-17 00:00 -03
+    roll(db, a.id)
+    s = user_stats_read.read_stats(db, a.id, start=date(2018, 11, 3), end=date(2018, 11, 5))
+    assert {p["bucket"]: p["jobs"] for p in s["series"]} == {"2018-11-03": 1, "2018-11-04": 2, "2018-11-05": 1}
+    s = user_stats_read.read_stats(db, a.id, start=date(2019, 2, 16), end=date(2019, 2, 17))
+    assert {p["bucket"]: p["jobs"] for p in s["series"]} == {"2019-02-16": 2, "2019-02-17": 1}
 
 
 # -- kind of work ------------------------------------------------------------------------
@@ -519,19 +607,30 @@ def test_keys_used_in_the_period(people, db):
 # -- fixed query count, privacy and no writes ---------------------------------------------
 
 
-def _statements(engine):
+def _statements(engine, full=False):
     seen = []
-    event.listen(engine, "before_cursor_execute", lambda *a: seen.append(a[2].lstrip().split()[0].upper()))
+
+    def listen(conn, cursor, statement, *args):
+        seen.append(statement if full else statement.lstrip().split()[0].upper())
+
+    event.listen(engine, "before_cursor_execute", listen)
     return seen
 
 
-def test_a_fixed_number_of_queries(engine, people, db):
+def _reads_jobs(statement):
+    sql = " ".join(statement.lower().split())
+    return any(f"{word} jobs" in sql for word in ("from", "join"))
+
+
+def test_reading_is_a_fixed_number_of_rollup_queries(engine, people, db):
     modal = _engine(db, "modal_1", "modal")
     _job(db, people.alice, created=utc("2026-06-10"))
     alice = SimpleNamespace(id=people.alice.id)  # no reload of the expired ORM object in the count
-    seen = _statements(engine)
-    stats(db, alice, start=date(2025, 7, 1), end=date(2026, 6, 30))
+    roll(db, alice.id)
+    seen = _statements(engine, full=True)
+    user_stats_read.read_stats(db, alice.id, start=date(2025, 7, 1), end=date(2026, 6, 30))
     few = len(seen)
+    assert not [q for q in seen if _reads_jobs(q)]
     start = utc("2025-07-01")
     rows = [Job(id=str(uuid.uuid4()), user_id=people.alice.id, job_type="MAIN", status=JobStatus.COMPLETED,
                 source_type=("file", "audio", "image")[i % 3], created_at=start + timedelta(hours=17 * i),
@@ -541,10 +640,13 @@ def test_a_fixed_number_of_queries(engine, people, db):
     db.commit()
     for i in range(20):
         _usage(db, people.alice, modal, actual="0.01", created=start + timedelta(days=15 * i))
+    roll(db, alice.id)
     seen.clear()
-    s = stats(db, alice, start=date(2025, 7, 1), end=date(2026, 6, 30))
-    assert len(seen) == few == 11  # 11 aggregate queries, whatever the jobs or days
+    s = user_stats_read.read_stats(db, alice.id, start=date(2025, 7, 1), end=date(2026, 6, 30))
+    assert len(seen) == few == 9  # 9 queries on the rollup, whatever the jobs or days; never on jobs
+    assert not [q for q in seen if _reads_jobs(q)]
     assert s["totals"]["jobs"] == 501 and len(s["series"]) == 365
+    assert_parity(s, admin_user_stats.stats(db, alice.id, start=date(2025, 7, 1), end=date(2026, 6, 30), tz=SP))
 
 
 SENTINEL = "SENTINEL-c0ffee"
@@ -557,17 +659,22 @@ def test_no_free_text_leaves(people, db, client):
     from shared.models import JobTag
     db.add(JobTag(job_id=job.id, tag=SENTINEL.lower()))
     db.commit()
+    roll(db, people.alice.id)
     r = call(client, people.alice, people.root)
+    assert r.json()["totals"]["jobs"] == 1
     assert r.status_code == 200
     assert SENTINEL.lower() not in r.text.lower()
 
 
-def test_reading_writes_nothing(engine, people, db, client):
+def test_reading_writes_nothing_and_never_reads_jobs(engine, people, db, client):
     _job(db, people.alice)
+    roll(db, people.alice.id)
     before = db.query(AdminAudit).count()
-    seen = _statements(engine)
-    assert call(client, people.alice, people.root).status_code == 200
-    assert not [s for s in seen if s in ("INSERT", "UPDATE", "DELETE")]
+    seen = _statements(engine, full=True)
+    r = call(client, people.alice, people.root)
+    assert r.status_code == 200 and r.json()["totals"]["jobs"] == 1
+    assert not [s for s in seen if s.lstrip().split()[0].upper() in ("INSERT", "UPDATE", "DELETE")]
+    assert not [s for s in seen if _reads_jobs(s)]
     assert db.query(AdminAudit).count() == before
 
 
@@ -576,9 +683,14 @@ def test_the_response_shape(people, db, client):
     body = call(client, people.alice, people.root, {**JUNE, "granularity": "month"}).json()
     assert body["from"] == "2026-06-01" and body["to"] == "2026-06-30" and "from_" not in body
     assert [p["bucket"] for p in body["series"]] == ["2026-06"]
-    assert set(body) == {"user_id", "from", "to", "granularity", "tz", "utc_offset_minutes", "generated_at",
-                         "lifetime", "totals", "by_kind", "by_operation", "by_source_type", "by_service_tier",
-                         "by_project", "series", "remote", "api_keys"}
+    assert set(body) == {"user_id", "from", "to", "granularity", "tz", "computed_at", "history_complete",
+                         "interval_minutes", "refresh", "lifetime", "totals", "by_kind", "by_operation",
+                         "by_source_type", "by_service_tier", "by_project", "series", "remote", "api_keys"}
+    # Not computed yet for this user: zeros, no date, the refresh idle
+    assert body["computed_at"] is None and body["history_complete"] is False and body["totals"]["jobs"] == 0
+    assert body["refresh"] == {"state": "idle", "requested_at": None, "started_at": None, "error_code": None,
+                               "computed_at": None}
+    assert body["interval_minutes"] == 30
 
 
 # -- dialect -----------------------------------------------------------------------------

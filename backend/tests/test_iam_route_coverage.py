@@ -105,6 +105,9 @@ PLATFORM_ROUTES = {
     "GET /admin/users": ("platform.users.read", False),
     "GET /admin/users/{user_id}": ("platform.users.read", False),
     "GET /admin/users/{user_id}/stats": ("platform.users.read", False),
+    # Recomputes derived aggregates only (deduplicated per user): the read permission
+    "POST /admin/users/{user_id}/stats/refresh": ("platform.users.read", False),
+    "GET /admin/users/{user_id}/stats/refresh": ("platform.users.read", False),
     "GET /admin/users/{user_id}/remote-spend": ("platform.users.read", False),
     "PUT /admin/users/{user_id}/remote-spend": ("platform.users.update", True),
 }

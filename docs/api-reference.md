@@ -2,7 +2,7 @@
 
 Gerado do OpenAPI da aplicação por `scripts/generate_api_docs.py`. Não edite este arquivo à mão.
 
-API `1.23.1`: **151 operações HTTP** e **1 WebSocket(s)**.
+API `1.23.1`: **153 operações HTTP** e **1 WebSocket(s)**.
 
 Base pública de desenvolvimento: `https://dev.ingestify.ai/api`. Os caminhos abaixo são relativos à base.
 
@@ -45,6 +45,8 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | GET | `/admin/users` | Administrador (JWT ou API key) | Listar usuários com uso |
 | GET | `/admin/users/{user_id}` | Administrador (JWT ou API key) | Detalhar usuário |
 | GET | `/admin/users/{user_id}/stats` | Administrador (JWT ou API key) | Estatísticas do usuário no período |
+| POST | `/admin/users/{user_id}/stats/refresh` | Administrador (JWT ou API key) | Forçar o recálculo das estatísticas do usuário |
+| GET | `/admin/users/{user_id}/stats/refresh` | Administrador (JWT ou API key) | Estado do recálculo forçado das estatísticas do usuário |
 | GET | `/admin/users/{user_id}/remote-spend` | Administrador (JWT ou API key) | Gasto remoto do usuário no período |
 | PUT | `/admin/users/{user_id}/remote-spend` | Administrador (somente JWT) | Definir teto mensal de gasto remoto do usuário |
 | GET | `/images/faces/capabilities` | JWT ou API key | Modelos, parâmetros e prontidão da análise facial |
@@ -2975,11 +2977,14 @@ Autorização: **Administrador (JWT ou API key)**. Operation ID: `get_user_stats
 
 Agregados dos jobs de nível superior do usuário criados no período: por tipo de trabalho (conversão de
 documento, transcrição, imagem) e operação, status, origem, nível de serviço e projeto; volume (bytes,
-páginas, duração de mídia); tempos de processamento dos concluídos (média, p50, p90); a série por dia ou
-mês; o gasto em engines no período (por funcionalidade, engine e nível) e quantas chaves foram usadas.
-O período tem no máximo 366 dias; os limites e os baldes usam o deslocamento do fuso no dia `to`.
-Somente leitura; nenhum nome de arquivo, URL ou texto de erro sai daqui. 422 `INVALID_STATS_RANGE`
-para `from` depois de `to`, período longo demais ou fuso desconhecido.
+páginas, duração de mídia); tempos de processamento dos concluídos (média exata, p50 e p90 aproximados);
+a série por dia ou mês; o gasto em engines no período (por funcionalidade, engine e nível) e quantas chaves
+foram usadas. Os dias são do fuso America/Sao_Paulo e o período tem no máximo 366 dias.
+
+Os números vêm de agregados diários recalculados a cada 30 minutos, nunca dos jobs: `computed_at` diz até
+quando eles estão completos e `refresh` traz o estado de um recálculo forçado
+(`POST /admin/users/{user_id}/stats/refresh`). Somente leitura; nenhum nome de arquivo, URL ou texto de
+erro sai daqui. 422 `INVALID_STATS_RANGE` para `from` depois de `to` ou período longo demais.
 
 Parâmetros:
 
@@ -2987,15 +2992,62 @@ Parâmetros:
 | --- | --- | --- | --- | --- | --- |
 | `user_id` | path | sim | string |  |  |
 | `from` | query | não | string (date) / null |  | Primeiro dia local (YYYY-MM-DD). Padrão: `to` − 29 dias. |
-| `to` | query | não | string (date) / null |  | Último dia local, inclusive. Padrão: hoje em `tz`. |
+| `to` | query | não | string (date) / null |  | Último dia local, inclusive. Padrão: hoje em America/Sao_Paulo. |
 | `granularity` | query | não | string | default="day"; enum=["day", "month"] |  |
-| `tz` | query | não | string | default="America/Sao_Paulo"; maxLength=64 | Fuso IANA dos dias e dos baldes. |
 
 Respostas declaradas:
 
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 200 | application/json | [AdminUserStats](#model-adminuserstats) | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+
+### POST /admin/users/{user_id}/stats/refresh
+
+Forçar o recálculo das estatísticas do usuário
+
+Autorização: **Administrador (JWT ou API key)**. Operation ID: `refresh_user_stats_admin_users__user_id__stats_refresh_post`.
+
+Enfileira o recálculo dos agregados do usuário agora (os dias de hoje e ontem, os que têm jobs ou tentativas
+em andamento e os marcados por um retry ou uma exclusão), sem esperar a rodada de 30 minutos. Responde 202
+com o estado; acompanhe por `GET /admin/users/{user_id}/stats/refresh`. Um segundo pedido enquanto há um
+na fila ou em andamento não enfileira nada (`already_queued: true`). Não recalcula o histórico inteiro.
+503 `QUEUE_UNAVAILABLE` quando a fila não pode ser usada agora.
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `user_id` | path | sim | string |  |  |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 202 | application/json | [StatsRefreshRequested](#model-statsrefreshrequested) | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+
+### GET /admin/users/{user_id}/stats/refresh
+
+Estado do recálculo forçado das estatísticas do usuário
+
+Autorização: **Administrador (JWT ou API key)**. Operation ID: `get_user_stats_refresh_admin_users__user_id__stats_refresh_get`.
+
+Estado do último recálculo forçado: `idle` (nenhum em andamento: terminou ou nunca foi pedido), `queued`,
+`running` ou `failed` (com `error_code`; some em 5 minutos). `computed_at` é o instante até o qual os
+agregados estão completos: quando muda, recarregue as estatísticas.
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `user_id` | path | sim | string |  |  |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | [StatsRefreshState](#model-statsrefreshstate) | Successful Response |
 | 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
 
 ### GET /admin/users/{user_id}/remote-spend
@@ -5412,6 +5464,7 @@ Esquema JSON completo:
 ### AdminUserStats
 
 Agregados de um usuário no período: só jobs de nível superior (MAIN), nunca uma linha por job.
+Lidos de agregados diários calculados a cada 30 minutos (e por "Forçar atualização"), nunca dos jobs.
 Gasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre o trabalho roteado.
 
 | Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
@@ -5420,9 +5473,11 @@ Gasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre
 | `from` | sim | string |  | Primeiro dia local do período (YYYY-MM-DD). |
 | `to` | sim | string |  | Último dia local do período, inclusive. |
 | `granularity` | sim | string | enum=["day", "month"] |  |
-| `tz` | sim | string |  |  |
-| `utc_offset_minutes` | sim | integer |  | Deslocamento fixo aplicado aos limites e aos baldes. |
-| `generated_at` | sim | string |  |  |
+| `tz` | sim | string | const="America/Sao_Paulo" | Fuso dos dias: sempre America/Sao_Paulo. |
+| `computed_at` | não | string / null |  | Instante (UTC) até o qual os agregados incluem todos os jobs. null: ainda não calculado para este usuário (os números vêm zerados). |
+| `history_complete` | sim | boolean |  | false: o histórico antigo do usuário ainda está sendo calculado; dias antigos podem faltar. |
+| `interval_minutes` | sim | integer |  | Intervalo do recálculo automático, em minutos. |
+| `refresh` | sim | [StatsRefreshState](#model-statsrefreshstate) |  |  |
 | `lifetime` | sim | [StatsLifetime](#model-statslifetime) |  |  |
 | `totals` | sim | [StatsTotals](#model-statstotals) |  |  |
 | `by_kind` | sim | array de [StatsKind](#model-statskind) |  |  |
@@ -5463,16 +5518,34 @@ Esquema JSON completo:
     },
     "tz": {
       "type": "string",
-      "title": "Tz"
+      "const": "America/Sao_Paulo",
+      "title": "Tz",
+      "description": "Fuso dos dias: sempre America/Sao_Paulo."
     },
-    "utc_offset_minutes": {
+    "computed_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Computed At",
+      "description": "Instante (UTC) até o qual os agregados incluem todos os jobs. null: ainda não calculado para este usuário (os números vêm zerados)."
+    },
+    "history_complete": {
+      "type": "boolean",
+      "title": "History Complete",
+      "description": "false: o histórico antigo do usuário ainda está sendo calculado; dias antigos podem faltar."
+    },
+    "interval_minutes": {
       "type": "integer",
-      "title": "Utc Offset Minutes",
-      "description": "Deslocamento fixo aplicado aos limites e aos baldes."
+      "title": "Interval Minutes",
+      "description": "Intervalo do recálculo automático, em minutos."
     },
-    "generated_at": {
-      "type": "string",
-      "title": "Generated At"
+    "refresh": {
+      "$ref": "#/components/schemas/StatsRefreshState"
     },
     "lifetime": {
       "$ref": "#/components/schemas/StatsLifetime"
@@ -5536,8 +5609,9 @@ Esquema JSON completo:
     "to",
     "granularity",
     "tz",
-    "utc_offset_minutes",
-    "generated_at",
+    "history_complete",
+    "interval_minutes",
+    "refresh",
     "lifetime",
     "totals",
     "by_kind",
@@ -5550,7 +5624,7 @@ Esquema JSON completo:
     "api_keys"
   ],
   "title": "AdminUserStats",
-  "description": "Agregados de um usuário no período: só jobs de nível superior (MAIN), nunca uma linha por job.\nGasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre o trabalho roteado."
+  "description": "Agregados de um usuário no período: só jobs de nível superior (MAIN), nunca uma linha por job.\nLidos de agregados diários calculados a cada 30 minutos (e por \"Forçar atualização\"), nunca dos jobs.\nGasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre o trabalho roteado."
 }
 ```
 
@@ -17061,9 +17135,9 @@ Esquema JSON completo:
 | Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- |
 | `n` | sim | integer |  | Jobs concluídos com as duas datas, base da média e dos percentis. |
-| `avg_seconds` | não | number / null |  |  |
-| `p50_seconds` | não | number / null |  | Mediana (nearest rank). |
-| `p90_seconds` | não | number / null |  | Percentil 90 (nearest rank). |
+| `avg_seconds` | não | number / null |  | Média exata. |
+| `p50_seconds` | não | number / null |  | Mediana aproximada (nearest rank sobre um histograma de baldes fixos; exata até 10 s, erro abaixo da largura do balde acima disso: ≤ 25% entre 10 e 100 s, ≤ 20% acima). |
+| `p90_seconds` | não | number / null |  | Percentil 90 aproximado (mesma precisão da mediana). |
 
 Esquema JSON completo:
 
@@ -17084,7 +17158,8 @@ Esquema JSON completo:
           "type": "null"
         }
       ],
-      "title": "Avg Seconds"
+      "title": "Avg Seconds",
+      "description": "Média exata."
     },
     "p50_seconds": {
       "anyOf": [
@@ -17096,7 +17171,7 @@ Esquema JSON completo:
         }
       ],
       "title": "P50 Seconds",
-      "description": "Mediana (nearest rank)."
+      "description": "Mediana aproximada (nearest rank sobre um histograma de baldes fixos; exata até 10 s, erro abaixo da largura do balde acima disso: ≤ 25% entre 10 e 100 s, ≤ 20% acima)."
     },
     "p90_seconds": {
       "anyOf": [
@@ -17108,7 +17183,7 @@ Esquema JSON completo:
         }
       ],
       "title": "P90 Seconds",
-      "description": "Percentil 90 (nearest rank)."
+      "description": "Percentil 90 aproximado (mesma precisão da mediana)."
     }
   },
   "type": "object",
@@ -17227,7 +17302,7 @@ Esquema JSON completo:
 
 | Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- |
-| `jobs_total` | sim | integer |  | Mesmo número que `jobs_total` de GET /admin/users/{user_id}. |
+| `jobs_total` | sim | integer |  | Agregado, atualizado a cada 30 min: o mesmo número que `jobs_total` de GET /admin/users/{user_id} quando o histórico está completo. |
 | `first_job_at` | não | string / null |  |  |
 | `last_job_at` | não | string / null |  |  |
 
@@ -17239,7 +17314,7 @@ Esquema JSON completo:
     "jobs_total": {
       "type": "integer",
       "title": "Jobs Total",
-      "description": "Mesmo número que `jobs_total` de GET /admin/users/{user_id}."
+      "description": "Agregado, atualizado a cada 30 min: o mesmo número que `jobs_total` de GET /admin/users/{user_id} quando o histórico está completo."
     },
     "first_job_at": {
       "anyOf": [
@@ -17367,6 +17442,188 @@ Esquema JSON completo:
 }
 ```
 
+<a id="model-statsrefreshrequested"></a>
+
+### StatsRefreshRequested
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `state` | sim | string | enum=["idle", "queued", "running", "failed"] | idle: nenhum pedido em andamento; queued: na fila (ou esperando outra rodada do mesmo usuário terminar); running: recalculando; failed: o último pedido falhou (some em 5 min). |
+| `requested_at` | não | string / null |  |  |
+| `started_at` | não | string / null |  |  |
+| `error_code` | não | string / null |  |  |
+| `computed_at` | não | string / null |  | Instante até o qual os agregados estão completos. |
+| `already_queued` | sim | boolean |  | true: já havia um recálculo na fila ou em andamento; nada foi enfileirado de novo. |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "state": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "queued",
+        "running",
+        "failed"
+      ],
+      "title": "State",
+      "description": "idle: nenhum pedido em andamento; queued: na fila (ou esperando outra rodada do mesmo usuário terminar); running: recalculando; failed: o último pedido falhou (some em 5 min)."
+    },
+    "requested_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Requested At"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Started At"
+    },
+    "error_code": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "STATS_REFRESH_FAILED",
+            "STATS_REFRESH_TIMEOUT"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Error Code"
+    },
+    "computed_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Computed At",
+      "description": "Instante até o qual os agregados estão completos."
+    },
+    "already_queued": {
+      "type": "boolean",
+      "title": "Already Queued",
+      "description": "true: já havia um recálculo na fila ou em andamento; nada foi enfileirado de novo."
+    }
+  },
+  "type": "object",
+  "required": [
+    "state",
+    "already_queued"
+  ],
+  "title": "StatsRefreshRequested"
+}
+```
+
+<a id="model-statsrefreshstate"></a>
+
+### StatsRefreshState
+
+Recálculo forçado dos agregados de um usuário (POST /admin/users/{user_id}/stats/refresh).
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `state` | sim | string | enum=["idle", "queued", "running", "failed"] | idle: nenhum pedido em andamento; queued: na fila (ou esperando outra rodada do mesmo usuário terminar); running: recalculando; failed: o último pedido falhou (some em 5 min). |
+| `requested_at` | não | string / null |  |  |
+| `started_at` | não | string / null |  |  |
+| `error_code` | não | string / null |  |  |
+| `computed_at` | não | string / null |  | Instante até o qual os agregados estão completos. |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "state": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "queued",
+        "running",
+        "failed"
+      ],
+      "title": "State",
+      "description": "idle: nenhum pedido em andamento; queued: na fila (ou esperando outra rodada do mesmo usuário terminar); running: recalculando; failed: o último pedido falhou (some em 5 min)."
+    },
+    "requested_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Requested At"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Started At"
+    },
+    "error_code": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "STATS_REFRESH_FAILED",
+            "STATS_REFRESH_TIMEOUT"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Error Code"
+    },
+    "computed_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Computed At",
+      "description": "Instante até o qual os agregados estão completos."
+    }
+  },
+  "type": "object",
+  "required": [
+    "state"
+  ],
+  "title": "StatsRefreshState",
+  "description": "Recálculo forçado dos agregados de um usuário (POST /admin/users/{user_id}/stats/refresh)."
+}
+```
+
 <a id="model-statsremote"></a>
 
 ### StatsRemote
@@ -17374,9 +17631,9 @@ Esquema JSON completo:
 | Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- |
 | `settled_usd` | sim | number |  |  |
-| `in_flight_usd` | sim | number |  | Reservado das tentativas ainda em andamento. |
+| `in_flight_usd` | sim | number |  | Reservado das tentativas em andamento no momento do cálculo. |
 | `attempts` | sim | integer |  | Tentativas encerradas (liquidadas), como na página Execuções; reservas liberadas, que nunca rodaram, ficam de fora. |
-| `in_flight` | sim | integer |  | Tentativas reservadas ou em execução. |
+| `in_flight` | sim | integer |  | Tentativas reservadas ou em execução no momento do cálculo. |
 | `succeeded` | sim | integer |  |  |
 | `failed` | sim | integer |  |  |
 | `failed_by_code` | sim | object | additionalProperties={"type": "integer"} | Falhas por `error_code` do ledger. |
@@ -17396,7 +17653,7 @@ Esquema JSON completo:
     "in_flight_usd": {
       "type": "number",
       "title": "In Flight Usd",
-      "description": "Reservado das tentativas ainda em andamento."
+      "description": "Reservado das tentativas em andamento no momento do cálculo."
     },
     "attempts": {
       "type": "integer",
@@ -17406,7 +17663,7 @@ Esquema JSON completo:
     "in_flight": {
       "type": "integer",
       "title": "In Flight",
-      "description": "Tentativas reservadas ou em execução."
+      "description": "Tentativas reservadas ou em execução no momento do cálculo."
     },
     "succeeded": {
       "type": "integer",

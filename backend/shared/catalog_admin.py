@@ -62,9 +62,9 @@ ADMIN_CATALOG = {
     "INVALID_STATS_RANGE": (
         {
             "en": "Invalid period: from must be on or before to, the period spans at most {max_days} days and "
-                  "tz must be an IANA time zone.",
+                  "the dates fall between 2000-01-01 and 9998-12-31.",
             "pt": "Período inválido: from deve ser igual ou anterior a to, o período tem no máximo {max_days} dias "
-                  "e tz deve ser um fuso IANA.",
+                  "e as datas ficam entre 2000-01-01 e 9998-12-31.",
         },
         ["fix_input"],
     ),

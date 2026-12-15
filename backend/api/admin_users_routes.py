@@ -5,9 +5,13 @@ its remote engine spend and which API keys each one holds.
 The reads declare `platform.users.read`, held by `platform_admin` (and so by the
 bootstrap admin and the root user) and by no other managed role. The only write,
 PUT /admin/users/{user_id}/remote-spend (the user's monthly remote spend limit),
-declares `platform.users.update` and a login session, and is audited. The queries
-live in `shared.admin_users`, `shared.admin_user_stats` (the per-user statistics
-of GET /admin/users/{user_id}/stats) and `shared.engines.user_limits`.
+declares `platform.users.update` and a login session, and is audited.
+POST /admin/users/{user_id}/stats/refresh declares `platform.users.read` too: it
+changes no user data, only recomputes derived aggregates, and a second request
+while one is queued enqueues nothing. The queries live in `shared.admin_users`,
+`shared.user_stats_read` (GET /admin/users/{user_id}/stats, from the rollup that
+`shared.user_stats_rollup` keeps), `shared.user_stats_refresh` and
+`shared.engines.user_limits`.
 """
 
 import logging
@@ -21,11 +25,13 @@ from sqlalchemy.orm import Session
 
 from api.admin_errors import refusal
 from api.iam_deps import is_login_session, request_principal, require
-from shared import admin_user_stats, admin_users
+from shared import admin_user_stats, admin_users, user_stats_read, user_stats_refresh
+from shared.config import get_settings
 from shared.database import get_db
 from shared.engines import user_limits
 from shared.iam import bindings as iam_bindings
 from shared.models import User
+from shared.redis_client import get_redis_client
 
 logger = logging.getLogger(__name__)
 
@@ -145,9 +151,12 @@ class AdminUserDetail(AdminUserSummary):
 
 class StatsDuration(BaseModel):
     n: int = Field(description="Jobs concluídos com as duas datas, base da média e dos percentis.")
-    avg_seconds: Optional[float] = None
-    p50_seconds: Optional[float] = Field(None, description="Mediana (nearest rank).")
-    p90_seconds: Optional[float] = Field(None, description="Percentil 90 (nearest rank).")
+    avg_seconds: Optional[float] = Field(None, description="Média exata.")
+    p50_seconds: Optional[float] = Field(None, description="Mediana aproximada (nearest rank sobre um histograma "
+                                                         "de baldes fixos; exata até 10 s, erro abaixo da "
+                                                         "largura do balde acima disso: ≤ 25% entre 10 e 100 s, "
+                                                         "≤ 20% acima).")
+    p90_seconds: Optional[float] = Field(None, description="Percentil 90 aproximado (mesma precisão da mediana).")
 
 
 class StatsDurations(BaseModel):
@@ -221,10 +230,10 @@ class StatsRemoteEngine(BaseModel):
 
 class StatsRemote(BaseModel):
     settled_usd: float
-    in_flight_usd: float = Field(description="Reservado das tentativas ainda em andamento.")
+    in_flight_usd: float = Field(description="Reservado das tentativas em andamento no momento do cálculo.")
     attempts: int = Field(description="Tentativas encerradas (liquidadas), como na página Execuções; "
                                       "reservas liberadas, que nunca rodaram, ficam de fora.")
-    in_flight: int = Field(description="Tentativas reservadas ou em execução.")
+    in_flight: int = Field(description="Tentativas reservadas ou em execução no momento do cálculo.")
     succeeded: int
     failed: int
     failed_by_code: Dict[str, int] = Field(description="Falhas por `error_code` do ledger.")
@@ -234,7 +243,8 @@ class StatsRemote(BaseModel):
 
 
 class StatsLifetime(BaseModel):
-    jobs_total: int = Field(description="Mesmo número que `jobs_total` de GET /admin/users/{user_id}.")
+    jobs_total: int = Field(description="Agregado, atualizado a cada 30 min: o mesmo número que `jobs_total` de "
+                                        "GET /admin/users/{user_id} quando o histórico está completo.")
     first_job_at: Optional[str] = None
     last_job_at: Optional[str] = None
 
@@ -243,9 +253,26 @@ class StatsApiKeys(BaseModel):
     used_in_period: int = Field(description="Chaves cujo último uso cai no período: o job não registra a chave.")
 
 
+class StatsRefreshState(BaseModel):
+    """Recálculo forçado dos agregados de um usuário (POST /admin/users/{user_id}/stats/refresh)."""
+    state: Literal["idle", "queued", "running", "failed"] = Field(
+        description="idle: nenhum pedido em andamento; queued: na fila (ou esperando outra rodada do mesmo usuário "
+                    "terminar); running: recalculando; failed: o último pedido falhou (some em 5 min).")
+    requested_at: Optional[str] = None
+    started_at: Optional[str] = None
+    error_code: Optional[Literal["STATS_REFRESH_FAILED", "STATS_REFRESH_TIMEOUT"]] = None
+    computed_at: Optional[str] = Field(None, description="Instante até o qual os agregados estão completos.")
+
+
+class StatsRefreshRequested(StatsRefreshState):
+    already_queued: bool = Field(description="true: já havia um recálculo na fila ou em andamento; nada foi "
+                                             "enfileirado de novo.")
+
+
 class AdminUserStats(BaseModel):
     """
     Agregados de um usuário no período: só jobs de nível superior (MAIN), nunca uma linha por job.
+    Lidos de agregados diários calculados a cada 30 minutos (e por "Forçar atualização"), nunca dos jobs.
     Gasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre o trabalho roteado.
     """
     model_config = ConfigDict(populate_by_name=True)
@@ -254,9 +281,14 @@ class AdminUserStats(BaseModel):
     from_: str = Field(alias="from", description="Primeiro dia local do período (YYYY-MM-DD).")
     to: str = Field(description="Último dia local do período, inclusive.")
     granularity: Literal["day", "month"]
-    tz: str
-    utc_offset_minutes: int = Field(description="Deslocamento fixo aplicado aos limites e aos baldes.")
-    generated_at: str
+    tz: Literal["America/Sao_Paulo"] = Field(description="Fuso dos dias: sempre America/Sao_Paulo.")
+    computed_at: Optional[str] = Field(
+        None, description="Instante (UTC) até o qual os agregados incluem todos os jobs. null: ainda não calculado "
+                          "para este usuário (os números vêm zerados).")
+    history_complete: bool = Field(description="false: o histórico antigo do usuário ainda está sendo calculado; "
+                                               "dias antigos podem faltar.")
+    interval_minutes: int = Field(description="Intervalo do recálculo automático, em minutos.")
+    refresh: StatsRefreshState
     lifetime: StatsLifetime
     totals: StatsTotals
     by_kind: List[StatsKind]
@@ -310,32 +342,102 @@ def get_user(
     return detail
 
 
+def _refresh_view(user_id: str, computed_at: Optional[str]) -> Dict[str, Any]:
+    """The refresh state from Redis; idle when Redis cannot be read (the page still renders)"""
+    try:
+        value = user_stats_refresh.read(get_redis_client().client, user_id)
+    except Exception as e:
+        logger.warning(f"[ADMIN] user stats refresh state unreadable: {type(e).__name__}")
+        value = None
+    return user_stats_refresh.view(value, computed_at)
+
+
 @router.get("/users/{user_id}/stats", summary="Estatísticas do usuário no período", response_model=AdminUserStats)
 def get_user_stats(
     user_id: str,
     start: Optional[date] = Query(None, alias="from", description="Primeiro dia local (YYYY-MM-DD). "
                                                                    "Padrão: `to` − 29 dias."),
-    end: Optional[date] = Query(None, alias="to", description="Último dia local, inclusive. Padrão: hoje em `tz`."),
+    end: Optional[date] = Query(None, alias="to", description="Último dia local, inclusive. Padrão: hoje em "
+                                                              "America/Sao_Paulo."),
     granularity: Literal["day", "month"] = Query("day"),
-    tz: str = Query(admin_user_stats.DEFAULT_TZ, max_length=64, description="Fuso IANA dos dias e dos baldes."),
     admin_user=Depends(require("platform.users.read")),
     db: Session = Depends(get_db),
 ):
     """
     Agregados dos jobs de nível superior do usuário criados no período: por tipo de trabalho (conversão de
     documento, transcrição, imagem) e operação, status, origem, nível de serviço e projeto; volume (bytes,
-    páginas, duração de mídia); tempos de processamento dos concluídos (média, p50, p90); a série por dia ou
-    mês; o gasto em engines no período (por funcionalidade, engine e nível) e quantas chaves foram usadas.
-    O período tem no máximo 366 dias; os limites e os baldes usam o deslocamento do fuso no dia `to`.
-    Somente leitura; nenhum nome de arquivo, URL ou texto de erro sai daqui. 422 `INVALID_STATS_RANGE`
-    para `from` depois de `to`, período longo demais ou fuso desconhecido.
+    páginas, duração de mídia); tempos de processamento dos concluídos (média exata, p50 e p90 aproximados);
+    a série por dia ou mês; o gasto em engines no período (por funcionalidade, engine e nível) e quantas chaves
+    foram usadas. Os dias são do fuso America/Sao_Paulo e o período tem no máximo 366 dias.
+
+    Os números vêm de agregados diários recalculados a cada 30 minutos, nunca dos jobs: `computed_at` diz até
+    quando eles estão completos e `refresh` traz o estado de um recálculo forçado
+    (`POST /admin/users/{user_id}/stats/refresh`). Somente leitura; nenhum nome de arquivo, URL ou texto de
+    erro sai daqui. 422 `INVALID_STATS_RANGE` para `from` depois de `to` ou período longo demais.
     """
     if db.get(User, user_id) is None:
         raise refusal(404, "USER_NOT_FOUND", params={"user_id": user_id})
     try:
-        return admin_user_stats.stats(db, user_id, start=start, end=end, granularity=granularity, tz=tz)
+        stats = user_stats_read.read_stats(db, user_id, start=start, end=end, granularity=granularity)
     except admin_user_stats.InvalidStatsRange as e:
         raise refusal(422, "INVALID_STATS_RANGE", e, params={"max_days": admin_user_stats.MAX_DAYS})
+    stats["interval_minutes"] = get_settings().user_stats_interval_minutes
+    stats["refresh"] = _refresh_view(user_id, stats["computed_at"])
+    return stats
+
+
+@router.post("/users/{user_id}/stats/refresh", status_code=202, response_model=StatsRefreshRequested,
+             summary="Forçar o recálculo das estatísticas do usuário")
+def refresh_user_stats(
+    user_id: str,
+    admin_user=Depends(require("platform.users.read")),
+    db: Session = Depends(get_db),
+):
+    """
+    Enfileira o recálculo dos agregados do usuário agora (os dias de hoje e ontem, os que têm jobs ou tentativas
+    em andamento e os marcados por um retry ou uma exclusão), sem esperar a rodada de 30 minutos. Responde 202
+    com o estado; acompanhe por `GET /admin/users/{user_id}/stats/refresh`. Um segundo pedido enquanto há um
+    na fila ou em andamento não enfileira nada (`already_queued: true`). Não recalcula o histórico inteiro.
+    503 `QUEUE_UNAVAILABLE` quando a fila não pode ser usada agora.
+    """
+    if db.get(User, user_id) is None:
+        raise refusal(404, "USER_NOT_FOUND", params={"user_id": user_id})
+    computed_at = user_stats_read.state_view(db, user_id)["computed_at"]
+    db.rollback()  # no transaction stays open while the broker is called
+    settings = get_settings()
+
+    def send():
+        from workers.celery_app import celery_app
+
+        return celery_app.send_task(user_stats_refresh.TASK, args=[user_id],
+                                    queue=settings.user_stats_queue or settings.celery_task_default_queue,
+                                    expires=user_stats_refresh.TASK_EXPIRES)
+
+    try:
+        value, already = user_stats_refresh.request(get_redis_client().client, user_id, send)
+    except Exception as e:
+        logger.warning(f"[ADMIN] user stats refresh of {user_id} not queued: {type(e).__name__}")
+        raise refusal(503, "QUEUE_UNAVAILABLE")
+    if not already:
+        logger.info(f"[ADMIN] {admin_user.id} queued a stats refresh of user {user_id}")
+    return {**user_stats_refresh.view(value, computed_at), "already_queued": already}
+
+
+@router.get("/users/{user_id}/stats/refresh", response_model=StatsRefreshState,
+            summary="Estado do recálculo forçado das estatísticas do usuário")
+def get_user_stats_refresh(
+    user_id: str,
+    admin_user=Depends(require("platform.users.read")),
+    db: Session = Depends(get_db),
+):
+    """
+    Estado do último recálculo forçado: `idle` (nenhum em andamento: terminou ou nunca foi pedido), `queued`,
+    `running` ou `failed` (com `error_code`; some em 5 minutos). `computed_at` é o instante até o qual os
+    agregados estão completos: quando muda, recarregue as estatísticas.
+    """
+    if db.get(User, user_id) is None:
+        raise refusal(404, "USER_NOT_FOUND", params={"user_id": user_id})
+    return _refresh_view(user_id, user_stats_read.state_view(db, user_id)["computed_at"])
 
 
 @router.get("/users/{user_id}/remote-spend", summary="Gasto remoto do usuário no período", response_model=RemoteSpend)

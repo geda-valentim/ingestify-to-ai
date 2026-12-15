@@ -175,6 +175,9 @@ _ADDED_UNIQUE_INDEXES = {
 
 # Plain indexes added to existing tables after they were first created (create_all
 # only builds them with a new table). Production never runs alembic: boot adds them.
+# Never an index on `jobs` here: a plain CREATE INDEX at API boot on a table of a
+# million rows has no WAIT/LOCK=NONE bound. ix_jobs_user_type_created (user stats
+# rollup) goes through scripts/migrate_user_stats.py instead (INPLACE, LOCK=NONE).
 _ADDED_INDEXES = {
     # admin execution stats by period and feature (alembic a8e20028c9f5)
     "ix_usage_created_feature": ("engine_usage", "created_at, feature"),

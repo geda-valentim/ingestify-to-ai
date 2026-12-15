@@ -35,6 +35,13 @@ _UTF8MB4_TABLE = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_c
 JOBS_PROJECT_INDEX = "ix_jobs_user_type_project_folder"
 JOBS_PROJECT_INDEX_COLUMNS = ("user_id", "job_type", "project_id", "folder_id", "status", "created_at")
 
+# Per-user statistics rollup (shared/user_stats_rollup.py): one user's MAIN jobs of a
+# range of days, and MIN/MAX(created_at) per user, in O(log n). Never created at API
+# boot (_ADDED_INDEXES): on the production jobs table it goes through
+# scripts/migrate_user_stats.py (ALGORITHM=INPLACE, LOCK=NONE).
+JOBS_USER_STATS_INDEX = "ix_jobs_user_type_created"
+JOBS_USER_STATS_INDEX_COLUMNS = ("user_id", "job_type", "created_at")
+
 
 class JobStatus(str, enum.Enum):
     """Job status enum"""
@@ -127,6 +134,8 @@ class Job(Base):
         # and GET /jobs filtered by project/folder ordered by date. The migration
         # script creates the same index under the same name.
         Index(JOBS_PROJECT_INDEX, *JOBS_PROJECT_INDEX_COLUMNS),
+        # The user statistics rollup reads one user's MAIN jobs of a range of days
+        Index(JOBS_USER_STATS_INDEX, *JOBS_USER_STATS_INDEX_COLUMNS),
     )
 
     id = Column(String(36), primary_key=True, default=generate_uuid)  # job_id
@@ -840,3 +849,108 @@ from shared.iam.models import IamBinding  # noqa: E402,F401
 
 # The completion-webhook listener on every Session (imports Job from this module)
 import shared.webhooks  # noqa: E402,F401
+
+
+# ============================================================================
+# Per-user statistics rollup (GET /admin/users/{user_id}/stats)
+# ============================================================================
+#
+# Derived data only: everything here can be rebuilt from jobs, job_configurations,
+# job_dispatches, live_sessions and engine_usage (scripts/backfill_user_stats.py).
+# `day` is a local day of America/Sao_Paulo. No foreign key to users (as
+# engine_usage): a deleted user leaves harmless rows behind. Written by
+# shared/user_stats_rollup.py (beat every 30 min, forced refresh, backfill) and read by
+# shared/user_stats_read.py. Empty text ('') stands for "none" in key columns, which
+# cannot be NULL.
+
+
+class UserStatsDaily(Base):
+    """Jobs of one user and local day per kind, operation, status, origin, tier and project"""
+    __tablename__ = "user_stats_daily"
+    __table_args__ = (_UTF8MB4_TABLE,)
+
+    user_id = Column(String(36), primary_key=True)
+    day = Column(Date, primary_key=True)
+    kind = Column(String(16), primary_key=True)  # document | transcription | image
+    operation = Column(String(24), primary_key=True)  # admin_user_stats.classify_operation
+    status = Column(String(16), primary_key=True)  # API name: queued | processing | partial | completed | ...
+    source_type = Column(String(50), primary_key=True)  # NULL -> 'unknown'
+    service_tier = Column(String(16), primary_key=True)  # NULL -> 'standard'
+    project_id = Column(String(36), primary_key=True)  # '' = no project
+    jobs = Column(Integer, nullable=False, default=0)
+    bytes = Column(BigInteger, nullable=False, default=0)
+    bytes_known_jobs = Column(Integer, nullable=False, default=0)
+    pages = Column(BigInteger, nullable=False, default=0)
+    media_seconds = Column(Numeric(16, 3), nullable=False, default=0)
+    media_known_jobs = Column(Integer, nullable=False, default=0)
+    live_seconds = Column(Numeric(16, 3), nullable=False, default=0)
+
+
+class UserStatsDurationDaily(Base):
+    """Histogram of the durations of one user's COMPLETED jobs per local day and kind (fixed buckets)"""
+    __tablename__ = "user_stats_duration_daily"
+    __table_args__ = (_UTF8MB4_TABLE,)
+
+    user_id = Column(String(36), primary_key=True)
+    day = Column(Date, primary_key=True)
+    kind = Column(String(16), primary_key=True)
+    measure = Column(String(9), primary_key=True)  # total (created -> completed) | execution (started -> completed)
+    bucket = Column(SmallInteger, primary_key=True)  # index into user_stats_rollup.DURATION_BOUNDS
+    jobs = Column(Integer, nullable=False, default=0)
+    seconds_sum = Column(BigInteger, nullable=False, default=0)
+    seconds_min = Column(BigInteger, nullable=False, default=0)
+    seconds_max = Column(BigInteger, nullable=False, default=0)
+
+
+class UserStatsEngineDaily(Base):
+    """One user's engine ledger rows (kind=job) per local day of created_at"""
+    __tablename__ = "user_stats_engine_daily"
+    __table_args__ = (_UTF8MB4_TABLE,)
+
+    user_id = Column(String(36), primary_key=True)
+    day = Column(Date, primary_key=True)
+    feature = Column(String(40), primary_key=True)
+    service_tier = Column(String(16), primary_key=True)
+    engine_id = Column(String(36), primary_key=True)  # slug and adapter come from engines at read time
+    status = Column(String(10), primary_key=True)
+    outcome = Column(String(10), primary_key=True)  # '' without outcome
+    error_code = Column(String(32), primary_key=True)  # settled + failed/lost only (NULL -> 'UNKNOWN'); '' otherwise
+    attempts = Column(Integer, nullable=False, default=0)
+    settled_usd = Column(Numeric(18, 6), nullable=False, default=0)
+    in_flight_usd = Column(Numeric(18, 6), nullable=False, default=0)
+
+
+class UserStatsDay(Base):
+    """
+    State of one user's local day in the rollup: what is still open (recomputed every
+    run until it closes) and an explicit mark (dirty_at) left by a change the
+    windows cannot see (a closed job retried or deleted).
+    """
+    __tablename__ = "user_stats_days"
+    __table_args__ = (Index("ix_user_stats_days_dirty", "dirty_at"), _UTF8MB4_TABLE)
+
+    user_id = Column(String(36), primary_key=True)
+    day = Column(Date, primary_key=True)
+    jobs = Column(Integer, nullable=False, default=0, server_default="0")
+    open_jobs = Column(Integer, nullable=False, default=0, server_default="0")  # pending + processing
+    open_attempts = Column(Integer, nullable=False, default=0, server_default="0")  # ledger in flight
+    dirty_at = Column(Micros, nullable=True)
+    computed_at = Column(Micros, nullable=True)  # NULL: marked, never computed
+
+
+class UserStatsState(Base):
+    """Per user: first/last activity, when the rollup was last known complete, backfill progress"""
+    __tablename__ = "user_stats_state"
+    __table_args__ = (_UTF8MB4_TABLE,)
+
+    user_id = Column(String(36), primary_key=True)
+    first_job_at = Column(DateTime, nullable=True)
+    last_job_at = Column(DateTime, nullable=True)
+    # Every job created before this instant is in the rollup ("atualizado em" on the page)
+    computed_at = Column(Micros, nullable=True)
+    backfill_cursor = Column(Date, nullable=True)  # last local day the backfill wrote
+    backfill_completed_at = Column(Micros, nullable=True)  # NULL: history still being computed
+
+
+USER_STATS_TABLES = (UserStatsDaily.__table__, UserStatsDurationDaily.__table__, UserStatsEngineDaily.__table__,
+                     UserStatsDay.__table__, UserStatsState.__table__)

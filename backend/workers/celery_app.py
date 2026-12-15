@@ -112,6 +112,23 @@ if settings.monitoring_enabled:
             'options': {'expires': 60}
         },
     }
+    if settings.user_stats_enabled:
+        # Per-user statistics rollup (workers/user_stats_tasks.py): off the :00/:05 marks
+        # the monitoring tasks use; a round left waiting longer than 25 min is dropped
+        _stats_minutes = sorted({(7 + m) % 60 for m in range(0, 60, max(1, min(60, settings.user_stats_interval_minutes)))})
+        _stats_queue = {'queue': settings.user_stats_queue} if settings.user_stats_queue else {}
+        celery_app.conf.beat_schedule.update({
+            'user-stats-rollup': {
+                'task': 'workers.user_stats_tasks.rollup_dirty',
+                'schedule': crontab(minute=','.join(str(m) for m in _stats_minutes)),
+                'options': {'expires': max(60, settings.user_stats_interval_minutes * 60 - 300), **_stats_queue},
+            },
+            'user-stats-reconcile': {
+                'task': 'workers.user_stats_tasks.reconcile',
+                'schedule': crontab(hour='7', minute='17'),  # 04:17 in São Paulo
+                'options': {'expires': 3600, **_stats_queue},
+            },
+        })
 
 # Auto-discover tasks
 celery_app.autodiscover_tasks(["workers"])
@@ -127,6 +144,8 @@ import workers.vision_tasks  # noqa: F401,E402
 import workers.figure_tasks  # noqa: F401,E402
 # Delivery of the completion webhook of a job (callback_url)
 import workers.webhook_tasks  # noqa: F401,E402
+# Per-user statistics rollup (beat round, daily reconcile, forced refresh)
+import workers.user_stats_tasks  # noqa: F401,E402
 
 # Local workers announce which feature lane they serve and the GPU they see
 # (spec 0003); signal handlers only, nothing runs at import
@@ -148,6 +167,8 @@ celery_app.conf.task_routes = {
     "workers.engines.remote_tasks.execute_remote": {"queue": settings.remote_queue},
     "workers.engines.remote_tasks.*": {"queue": settings.remote_ctl_queue},
 }
+if settings.user_stats_queue:
+    celery_app.conf.task_routes["workers.user_stats_tasks.*"] = {"queue": settings.user_stats_queue}
 
 # Dispatcher tasks (probe, tick, sweeper); importing them loads no media library
 import workers.engines.tasks  # noqa: F401,E402

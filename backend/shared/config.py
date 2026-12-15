@@ -280,6 +280,18 @@ class Settings(BaseSettings):
     monitoring_pending_job_timeout_minutes: int = 120
     temp_files_retention_hours: int = 72  # Delete leftover local files (failed jobs, aborted uploads) after X hours
 
+    # Per-user statistics rollup (shared/user_stats_rollup.py, GET /admin/users/{id}/stats).
+    # The shared beat (MONITORING_ENABLED) recomputes the days that may have changed every
+    # `user_stats_interval_minutes` (crontab minutes 7 and 37 at the default 30); a round
+    # stops starting users after `user_stats_run_budget_seconds`, the rest wait for the
+    # next one. The daily reconcile marks the last `user_stats_reconcile_days` days.
+    # Empty queue: the default queue (as workers.monitoring.*).
+    user_stats_enabled: bool = True
+    user_stats_interval_minutes: int = 30
+    user_stats_run_budget_seconds: int = 600
+    user_stats_reconcile_days: int = 7
+    user_stats_queue: str = ""
+
     # Admission (document_conversion only; spec 0022). None = unlimited. Parse-only: nothing
     # reads these yet. admission_global_slots: unlimited disables the global limit, its floor
     # of 1 and the capacity reading; what a finite value means is decided by the change that

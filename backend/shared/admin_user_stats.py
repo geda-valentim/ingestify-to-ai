@@ -243,8 +243,14 @@ def _bucket_key(day: str, granularity: str) -> str:
 # --- queries ------------------------------------------------------------------------
 
 
-def _jobs_subquery(db: Session, dialect: str, user_id: str, period: Dict[str, Any]):
-    """One row per MAIN job of the user in the period, with plain columns for every aggregate"""
+def _jobs_subquery(db: Session, dialect: str, user_id: str, period: Dict[str, Any], bucket=None):
+    """
+    One row per MAIN job of the user in the period, with plain columns for every
+    aggregate. `bucket` replaces the local-day expression (the rollup passes a literal
+    day for a day whose UTC offset changes; shared/user_stats_rollup.py).
+    """
+    if bucket is None:
+        bucket = bucket_expr(dialect, Job.created_at, period["utc_offset_minutes"])
     options = JobConfiguration.options
     mode = options["mode"].as_string()
     return (db.query(
@@ -264,7 +270,7 @@ def _jobs_subquery(db: Session, dialect: str, user_id: str, period: Dict[str, An
                 case((LiveSession.job_id.isnot(None), 1), else_=0).label("live"),
                 JobDispatch.media_seconds.label("media"),
                 (LiveSession.audio_samples * 1.0 / func.nullif(LiveSession.sample_rate, 0)).label("live_seconds"),
-                bucket_expr(dialect, Job.created_at, period["utc_offset_minutes"]).label("bucket"),
+                bucket.label("bucket"),
             )
             .select_from(Job)
             # job_configurations and live_sessions are keyed by job_id, and
