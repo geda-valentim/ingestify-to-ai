@@ -13,19 +13,46 @@ import type {
 export const MAX_RANGE_DAYS = 366;
 
 /**
- * The zone of every day and bucket on the page: the platform's (the API default).
- * Never the browser's: the API applies ONE fixed UTC offset to the whole period, so
- * a zone with daylight saving time would shift part of a period by one hour.
+ * The zone of every day and bucket on the page: the only zone the API's aggregates
+ * keep (computed per local day of America/Sao_Paulo every 30 minutes).
  */
 export const STATS_TIME_ZONE = "America/Sao_Paulo";
 
-/** A UTC offset in minutes as "UTC−03:00" / "UTC+05:30". */
-export function formatUtcOffset(minutes: number): string {
-  const sign = minutes < 0 ? "\u2212" : "+";
-  const abs = Math.abs(Math.trunc(minutes));
-  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
-  const mm = String(abs % 60).padStart(2, "0");
-  return `UTC${sign}${hh}:${mm}`;
+/** A naive UTC timestamp of the API ("2026-12-14T13:37:00.123") as a Date. */
+function apiInstant(iso: string): Date | null {
+  const withZone = /([zZ]|[+-]\d\d:?\d\d)$/.test(iso) ? iso : `${iso}Z`;
+  const date = new Date(withZone);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** When the aggregates were computed, as "14/12/2026 10:37" in the platform zone. */
+export function formatComputedAt(iso: string | null | undefined, timeZone: string = STATS_TIME_ZONE): string {
+  if (!iso) return "—";
+  const date = apiInstant(iso);
+  if (!date) return iso;
+  const parts = new Intl.DateTimeFormat("pt-BR", {
+    timeZone,
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("day")}/${get("month")}/${get("year")} ${get("hour")}:${get("minute")}`;
+}
+
+/** A forced refresh still on its way: the button waits and the state is polled. */
+export function isRefreshActive(state: string | null | undefined): boolean {
+  return state === "queued" || state === "running";
+}
+
+/** Label of the refresh button for a refresh state. */
+export function refreshLabel(state: string | null | undefined): string {
+  if (state === "queued") return "Na fila…";
+  if (state === "running") return "Recalculando…";
+  return "Forçar atualização";
 }
 
 export type PeriodPreset = "7d" | "30d" | "90d" | "12m" | "custom";

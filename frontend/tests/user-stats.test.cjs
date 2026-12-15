@@ -114,10 +114,24 @@ assert.equal(s.operationLabel("document", "novidade"), "novidade");
 assert.equal(s.formatMedia(5400), "1,5 h");
 assert.equal(s.formatDuration(42), "42 s");
 
-// The page reads one fixed zone (the API applies one offset to the whole period)
+// The page reads one fixed zone, the only one the aggregates keep
 assert.equal(s.STATS_TIME_ZONE, "America/Sao_Paulo");
-assert.equal(s.formatUtcOffset(-180), "UTC\u221203:00");
-assert.equal(s.formatUtcOffset(330), "UTC+05:30");
-assert.equal(s.formatUtcOffset(0), "UTC+00:00");
+
+// "Atualizado em": the API's naive UTC instant shown in the platform zone
+assert.equal(s.formatComputedAt("2026-12-14T13:37:00.123456"), "14/12/2026 10:37");
+assert.equal(s.formatComputedAt("2026-12-15T02:59:00Z"), "14/12/2026 23:59");
+assert.equal(s.formatComputedAt(null), "—");
+assert.equal(s.formatComputedAt("not a date"), "not a date");
+
+// Forced refresh: the button waits while queued or running
+assert.equal(s.isRefreshActive("queued"), true);
+assert.equal(s.isRefreshActive("running"), true);
+assert.equal(s.isRefreshActive("failed"), false);
+assert.equal(s.isRefreshActive("idle"), false);
+assert.equal(s.isRefreshActive(undefined), false);
+assert.equal(s.refreshLabel("queued"), "Na fila…");
+assert.equal(s.refreshLabel("running"), "Recalculando…");
+assert.equal(s.refreshLabel("idle"), "Forçar atualização");
+assert.equal(s.refreshLabel("failed"), "Forçar atualização");
 
 console.log("user-stats: ok");

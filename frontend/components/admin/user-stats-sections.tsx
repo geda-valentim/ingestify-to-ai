@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { BarChart3, Cloud } from "lucide-react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { BarChart3, Cloud, RefreshCw } from "lucide-react";
 import { adminUsersApi } from "@/lib/admin-users-api";
 import { useAuthStore } from "@/lib/store/auth";
 import { cn, formatBytes } from "@/lib/utils";
@@ -17,16 +17,18 @@ import {
   TIER_LABELS,
   bucketLongLabel,
   chartBars,
+  formatComputedAt,
   formatDuration,
   formatMedia,
   formatPercent,
-  formatUtcOffset,
   isEmptyStats,
+  isRefreshActive,
   operationLabel,
   periodFromQuery,
   periodToQuery,
   presetPeriod,
   rangeError,
+  refreshLabel,
   shares,
   todayIn,
   type ChartMetric,
@@ -40,7 +42,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { LoadingCards, adminRetry, featureTitle, formatUsd } from "@/components/admin/compute-ui";
 import { STATUS_LABELS, UsersError, formatCount, formatDate, formatWhen } from "@/components/admin/users-ui";
 import { SERIES_SWATCH, UsageChart } from "@/components/admin/usage-chart";
-import type { AdminUserDetail, AdminUserStats, StatsDuration, StatsGranularity } from "@/types/admin-users";
+import type {
+  AdminUserDetail,
+  AdminUserStats,
+  StatsDuration,
+  StatsGranularity,
+  StatsRefreshState,
+} from "@/types/admin-users";
 
 /** Segmented control: one choice among a few, as buttons (same as Admin → Execuções). */
 function Segmented<T extends string>({
@@ -103,9 +111,8 @@ export function UserStatsSection({ user }: { user: AdminUserDetail }) {
   const customError = custom ? rangeError(custom.from, custom.to) : null;
 
   const query = useQuery({
-    queryKey: ["admin", "user-stats", token, user.id, period.from, period.to, period.granularity, tz],
-    queryFn: () =>
-      adminUsersApi.stats(user.id, { from: period.from, to: period.to, granularity: period.granularity, tz }),
+    queryKey: ["admin", "user-stats", token, user.id, period.from, period.to, period.granularity],
+    queryFn: () => adminUsersApi.stats(user.id, { from: period.from, to: period.to, granularity: period.granularity }),
     enabled: !!token,
     retry: adminRetry,
     placeholderData: keepPreviousData,
@@ -116,23 +123,36 @@ export function UserStatsSection({ user }: { user: AdminUserDetail }) {
     <div className="space-y-4">
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2">
-            <BarChart3 className="h-4 w-4" aria-hidden /> Estatísticas
-          </CardTitle>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <CardTitle className="text-base flex items-center gap-2">
+              <BarChart3 className="h-4 w-4" aria-hidden /> Estatísticas
+            </CardTitle>
+            <StatsFreshness userId={user.id} stats={stats} />
+          </div>
           <CardDescription>
-            Pedidos do usuário (jobs de nível superior) criados no período, em dias do fuso {tz}
-            {stats ? ` (${formatUtcOffset(stats.utc_offset_minutes)})` : ""}.
-            {stats && (
+            Pedidos do usuário (jobs de nível superior) criados no período, em dias no fuso {tz}.
+            {stats && stats.computed_at && (
               <>
                 {" "}
                 Primeira atividade: {formatDate(stats.lifetime.first_job_at)} · última:{" "}
                 {formatWhen(stats.lifetime.last_job_at)} · {formatCount(stats.lifetime.jobs_total)} pedidos no
-                total.
+                total (agregado).
               </>
             )}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
+          {stats && !stats.computed_at && (
+            <p className="text-sm text-muted-foreground">
+              Ainda não há agregados para este usuário. Use “Forçar atualização” ou aguarde o próximo cálculo
+              automático.
+            </p>
+          )}
+          {stats && stats.computed_at && !stats.history_complete && (
+            <p className="text-xs text-amber-700 dark:text-amber-400">
+              Histórico ainda em cálculo: dias antigos podem faltar nos números.
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Segmented
               label="Período"
@@ -223,9 +243,77 @@ export function UserStatsSection({ user }: { user: AdminUserDetail }) {
   );
 }
 
-function Kpi({ label, value, hint }: { label: string; value: string; hint?: string }) {
+/**
+ * "Atualizado em …" and the "Forçar atualização" button: POST queues one refresh (a
+ * second click while one is queued queues nothing); while it is queued or running the
+ * state is polled every 3 s, and once it settles with a newer computed_at the
+ * statistics are read again.
+ */
+function StatsFreshness({ userId, stats }: { userId: string; stats: AdminUserStats | undefined }) {
+  const token = useAuthStore((s) => s.token);
+  const queryClient = useQueryClient();
+  const refreshKey = ["admin", "user-stats-refresh", token, userId];
+  const [watching, setWatching] = useState(false);
+  const refresh = useQuery({
+    queryKey: refreshKey,
+    queryFn: () => adminUsersApi.refreshState(userId),
+    enabled: !!token && (watching || isRefreshActive(stats?.refresh.state)),
+    refetchInterval: (q) => (isRefreshActive(q.state.data?.state) ? 3000 : false),
+    retry: adminRetry,
+  });
+  const mutation = useMutation({
+    mutationFn: () => adminUsersApi.refreshStats(userId),
+    onSuccess: (data) => {
+      queryClient.setQueryData<StatsRefreshState>(refreshKey, data);
+      setWatching(true);
+    },
+  });
+  const current: StatsRefreshState | undefined = refresh.data ?? stats?.refresh;
+  const computedAt = current?.computed_at ?? stats?.computed_at ?? null;
+  const settledAt = refresh.data && !isRefreshActive(refresh.data.state) ? refresh.data.computed_at : undefined;
+  useEffect(() => {
+    if (settledAt === undefined) return;
+    setWatching(false);
+    if (settledAt && settledAt !== stats?.computed_at) {
+      queryClient.invalidateQueries({ queryKey: ["admin", "user-stats", token, userId] });
+    }
+  }, [settledAt, stats?.computed_at, queryClient, token, userId]);
+
+  const active = mutation.isPending || isRefreshActive(current?.state);
+  const failed = current?.state === "failed" || mutation.isError;
   return (
-    <div className="rounded-lg border p-3">
+    <div className="flex flex-col items-end gap-1 text-right">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {stats && (
+          <span className="text-xs text-muted-foreground">
+            {computedAt ? `Atualizado em ${formatComputedAt(computedAt)}` : "Ainda não calculado"} · recalculado a
+            cada {stats.interval_minutes} min
+          </span>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8"
+          disabled={!stats || active}
+          onClick={() => mutation.mutate()}
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5 mr-1.5", active && "animate-spin")} aria-hidden />
+          {mutation.isPending ? "Enviando…" : refreshLabel(current?.state)}
+        </Button>
+      </div>
+      {failed && !active && (
+        <p role="alert" className="text-xs text-destructive">
+          Não foi possível atualizar agora. Tente de novo em instantes.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Kpi({ label, value, hint, title }: { label: string; value: string; hint?: string; title?: string }) {
+  return (
+    <div className="rounded-lg border p-3" title={title}>
       <p className="text-xs text-muted-foreground">{label}</p>
       <p className="text-xl font-semibold tabular-nums">{value}</p>
       {hint && <p className="text-xs text-muted-foreground mt-0.5">{hint}</p>}
@@ -259,7 +347,8 @@ function KpiGrid({ stats }: { stats: AdminUserStats }) {
         }
       />
       <Kpi
-        label="Tempo mediano"
+        label="Tempo mediano (aprox.)"
+        title="Mediana e p90 aproximados por histograma: exatos até 10 s; acima, erro menor que a largura do balde (até 25% entre 10 e 100 s, até 20% acima). A média é exata."
         value={formatDuration(t.duration.total.p50_seconds)}
         hint={`p90 ${formatDuration(t.duration.total.p90_seconds)} · ${formatCount(t.duration.total.n)} concluídos`}
       />

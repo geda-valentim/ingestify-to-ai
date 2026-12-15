@@ -105,6 +105,23 @@ export interface AdminUserDetail extends AdminUserSummary {
 
 // --- GET /admin/users/{id}/stats ------------------------------------------------------
 
+export type StatsRefreshStatus = "idle" | "queued" | "running" | "failed";
+
+/** A forced recomputation of one user's aggregates (POST/GET /admin/users/{id}/stats/refresh). */
+export interface StatsRefreshState {
+  state: StatsRefreshStatus;
+  requested_at: string | null;
+  started_at: string | null;
+  error_code: "STATS_REFRESH_FAILED" | "STATS_REFRESH_TIMEOUT" | null;
+  /** Every job created before this instant is in the aggregates. */
+  computed_at: string | null;
+}
+
+export interface StatsRefreshRequested extends StatsRefreshState {
+  /** true: one was already queued or running; nothing new was queued. */
+  already_queued: boolean;
+}
+
 export type StatsGranularity = "day" | "month";
 export type StatsKind = "document" | "transcription" | "image";
 
@@ -114,11 +131,9 @@ export interface AdminUserStatsParams {
   /** Last local day, inclusive. */
   to?: string;
   granularity?: StatsGranularity;
-  /** IANA time zone of the days and buckets. */
-  tz?: string;
 }
 
-/** Completed jobs only; percentiles by nearest rank. */
+/** Completed jobs only; exact mean, p50/p90 from a histogram (exact up to 10 s, within one bucket above). */
 export interface StatsDuration {
   n: number;
   avg_seconds: number | null;
@@ -161,9 +176,15 @@ export interface AdminUserStats {
   from: string;
   to: string;
   granularity: StatsGranularity;
+  /** Always America/Sao_Paulo. */
   tz: string;
-  utc_offset_minutes: number;
-  generated_at: string;
+  /** Every job created before this instant (UTC) is in the aggregates; null: not computed yet. */
+  computed_at: string | null;
+  /** false: the user's older history is still being computed. */
+  history_complete: boolean;
+  /** Minutes between automatic recomputations. */
+  interval_minutes: number;
+  refresh: StatsRefreshState;
   lifetime: { jobs_total: number; first_job_at: string | null; last_job_at: string | null };
   totals: {
     jobs: number;
