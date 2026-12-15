@@ -2,6 +2,28 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: estatísticas por usuário no perfil admin (API 1.24.0)
+
+**Por que é minor:** endpoints novos e um código de erro novo; nada existente muda de forma.
+
+**Novo (#180)**
+- `GET /admin/users/{id}/stats?from&to&granularity=day|month` (permissão `platform.users.read`):
+  pedidos (jobs MAIN) por tipo e operação, status, origem, nível de serviço e projeto; volume
+  (bytes, páginas, mídia, tempo ao vivo); tempos dos concluídos (média, p50/p90 aproximados por
+  histograma); série por dia ou mês; gasto em engines por funcionalidade, engine e nível, com
+  falhas por código; chaves com último uso no período; primeira e última atividade. Período de até
+  366 dias, dias locais de America/Sao_Paulo. Erro novo `INVALID_STATS_RANGE` (422).
+- A resposta vem de agregados diários (`user_stats_*`) que o beat recalcula a cada 30 min (:07 e
+  :37) e traz `computed_at`. `POST /admin/users/{id}/stats/refresh` (202) força o recálculo de um
+  usuário, com dedup por usuário; `GET .../stats/refresh` dá o estado. A página `/admin/users/[id]`
+  mostra "atualizado em" e o botão "Forçar atualização".
+- `GET /admin/users/{id}` passa a ler os mesmos agregados quando o histórico do usuário está completo.
+
+**Implantação:** índice `ix_jobs_user_type_created` e as cinco tabelas criados antes do deploy com
+`scripts/migrate_user_stats.py` (online, `ALGORITHM=INPLACE, LOCK=NONE`); histórico preenchido com
+`scripts/backfill_user_stats.py` (verificado contra o cálculo ao vivo). Restart dos workers, do beat
+e da API; rebuild do frontend.
+
 ## 2026-12: motor Colab para o nível `flex` da visão (API 1.23.1)
 
 **Por que é patch:** mudança interna de motores e rotas; o contrato dos clientes não muda.
