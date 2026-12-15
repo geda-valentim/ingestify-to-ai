@@ -48,6 +48,27 @@ export function isRefreshActive(state: string | null | undefined): boolean {
   return state === "queued" || state === "running";
 }
 
+/**
+ * The refresh state to show: the one read last, from the polling (GET .../refresh,
+ * or the POST answer) or from the statistics themselves (`stats.refresh`). A stale
+ * polled value must never hide a newer statistics load, nor the opposite.
+ */
+export function pickRefresh<T>(polled: T | undefined, polledAt: number, fromStats: T | undefined,
+                               statsAt: number): T | undefined {
+  if (polled === undefined) return fromStats;
+  if (fromStats === undefined) return polled;
+  return polledAt > statsAt ? polled : fromStats;
+}
+
+/** The later of two API instants (either may be missing). */
+export function newestInstant(a: string | null | undefined, b: string | null | undefined): string | null {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  const ta = apiInstant(a)?.getTime() ?? 0;
+  const tb = apiInstant(b)?.getTime() ?? 0;
+  return ta >= tb ? a : b;
+}
+
 /** Label of the refresh button for a refresh state. */
 export function refreshLabel(state: string | null | undefined): string {
   if (state === "queued") return "Na fila…";

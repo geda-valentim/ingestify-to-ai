@@ -134,4 +134,16 @@ assert.equal(s.refreshLabel("running"), "Recalculando…");
 assert.equal(s.refreshLabel("idle"), "Forçar atualização");
 assert.equal(s.refreshLabel("failed"), "Forçar atualização");
 
+// The refresh state read last wins; the newest "atualizado em" wins
+const queued = { state: "queued" };
+const idle = { state: "idle" };
+assert.equal(s.pickRefresh(queued, 200, idle, 100), queued); // the POST answer, after the page loaded
+assert.equal(s.pickRefresh(idle, 100, queued, 200), queued); // a newer statistics load
+assert.equal(s.pickRefresh(undefined, 0, idle, 100), idle);
+assert.equal(s.pickRefresh(queued, 50, undefined, 0), queued);
+assert.equal(s.newestInstant("2026-12-14T13:37:00", "2026-12-14T14:07:00.5"), "2026-12-14T14:07:00.5");
+assert.equal(s.newestInstant("2026-12-14T14:07:00", "2026-12-14T13:37:00"), "2026-12-14T14:07:00");
+assert.equal(s.newestInstant(null, "2026-12-14T13:37:00"), "2026-12-14T13:37:00");
+assert.equal(s.newestInstant(undefined, null), null);
+
 console.log("user-stats: ok");

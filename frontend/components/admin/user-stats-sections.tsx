@@ -23,7 +23,9 @@ import {
   formatPercent,
   isEmptyStats,
   isRefreshActive,
+  newestInstant,
   operationLabel,
+  pickRefresh,
   periodFromQuery,
   periodToQuery,
   presetPeriod,
@@ -127,7 +129,7 @@ export function UserStatsSection({ user }: { user: AdminUserDetail }) {
             <CardTitle className="text-base flex items-center gap-2">
               <BarChart3 className="h-4 w-4" aria-hidden /> Estatísticas
             </CardTitle>
-            <StatsFreshness userId={user.id} stats={stats} />
+            <StatsFreshness userId={user.id} stats={stats} statsUpdatedAt={query.dataUpdatedAt} />
           </div>
           <CardDescription>
             Pedidos do usuário (jobs de nível superior) criados no período, em dias no fuso {tz}.
@@ -249,7 +251,15 @@ export function UserStatsSection({ user }: { user: AdminUserDetail }) {
  * state is polled every 3 s, and once it settles with a newer computed_at the
  * statistics are read again.
  */
-function StatsFreshness({ userId, stats }: { userId: string; stats: AdminUserStats | undefined }) {
+function StatsFreshness({
+  userId,
+  stats,
+  statsUpdatedAt,
+}: {
+  userId: string;
+  stats: AdminUserStats | undefined;
+  statsUpdatedAt: number;
+}) {
   const token = useAuthStore((s) => s.token);
   const queryClient = useQueryClient();
   const refreshKey = ["admin", "user-stats-refresh", token, userId];
@@ -268,16 +278,17 @@ function StatsFreshness({ userId, stats }: { userId: string; stats: AdminUserSta
       setWatching(true);
     },
   });
-  const current: StatsRefreshState | undefined = refresh.data ?? stats?.refresh;
-  const computedAt = current?.computed_at ?? stats?.computed_at ?? null;
-  const settledAt = refresh.data && !isRefreshActive(refresh.data.state) ? refresh.data.computed_at : undefined;
+  // Whichever was read last: the polling (or the POST answer) or the statistics load
+  const current = pickRefresh<StatsRefreshState>(refresh.data, refresh.dataUpdatedAt, stats?.refresh, statsUpdatedAt);
+  const computedAt = newestInstant(refresh.data?.computed_at, stats?.computed_at);
+  const settled = !!refresh.data && !isRefreshActive(refresh.data.state);
+  const following = watching || isRefreshActive(stats?.refresh.state);
   useEffect(() => {
-    if (settledAt === undefined) return;
+    // The refresh settled (idle or failed): read the statistics again, they carry the new state
+    if (!settled || !following) return;
     setWatching(false);
-    if (settledAt && settledAt !== stats?.computed_at) {
-      queryClient.invalidateQueries({ queryKey: ["admin", "user-stats", token, userId] });
-    }
-  }, [settledAt, stats?.computed_at, queryClient, token, userId]);
+    queryClient.invalidateQueries({ queryKey: ["admin", "user-stats", token, userId] });
+  }, [settled, following, queryClient, token, userId]);
 
   const active = mutation.isPending || isRefreshActive(current?.state);
   const failed = current?.state === "failed" || mutation.isError;
