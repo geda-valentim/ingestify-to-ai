@@ -3,24 +3,32 @@ import type {
   AdminUserDetail,
   AdminUserList,
   AdminUserListParams,
+  AdminUserStats,
+  AdminUserStatsParams,
   RemoteSpend,
 } from "@/types/admin-users";
+
+function queryString(params: object): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") query.set(key, String(value));
+  }
+  const qs = query.toString();
+  return qs ? `?${qs}` : "";
+}
 
 /**
  * User directory (spec 0024): reads need `platform.users.read`; the monthly remote
  * spend limit is the only write (`platform.users.update`, login session, audited).
  */
 export const adminUsersApi = {
-  list: (params: AdminUserListParams = {}) => {
-    const query = new URLSearchParams();
-    for (const [key, value] of Object.entries(params)) {
-      if (value !== undefined && value !== "") query.set(key, String(value));
-    }
-    const qs = query.toString();
-    return request<AdminUserList>(`/admin/users${qs ? `?${qs}` : ""}`);
-  },
+  list: (params: AdminUserListParams = {}) =>
+    request<AdminUserList>(`/admin/users${queryString(params)}`),
   get: (id: string) =>
     request<AdminUserDetail>(`/admin/users/${encodeURIComponent(id)}`),
+  /** Aggregates of the user's jobs in a period (at most 366 local days). */
+  stats: (id: string, params: AdminUserStatsParams = {}) =>
+    request<AdminUserStats>(`/admin/users/${encodeURIComponent(id)}/stats${queryString(params)}`),
   /** null: back to each route's limit; 0: the user never runs remote. */
   setRemoteSpendLimit: (id: string, limitUsd: number | null) =>
     request<RemoteSpend>(`/admin/users/${encodeURIComponent(id)}/remote-spend`, "PUT", {

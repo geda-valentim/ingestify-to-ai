@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -22,9 +22,13 @@ import {
   formatWhen,
   limitLabel,
 } from "@/components/admin/users-ui";
+import { UserStatsSection } from "@/components/admin/user-stats-sections";
 import type { AdminUserApiKey, AdminUserDetail } from "@/types/admin-users";
 
-/** Admin → Usuários → one user (spec 0024): keys, projects, usage and IAM bindings. */
+/**
+ * Admin → Usuários → one user's profile (spec 0024): summary, statistics of a period
+ * (GET /admin/users/{id}/stats), remote spend, keys, projects and IAM bindings.
+ */
 export default function UserDetailPage() {
   const { id } = useParams<{ id: string }>();
   const token = useAuthStore((s) => s.token);
@@ -56,6 +60,10 @@ export default function UserDetailPage() {
     <div className="space-y-4">
       {back}
       <SummaryCard user={user} />
+      {/* useSearchParams (the period lives in the URL) needs a Suspense boundary in the App Router. */}
+      <Suspense fallback={<LoadingCards count={1} label="Carregando estatísticas" />}>
+        <UserStatsSection user={user} />
+      </Suspense>
       <RemoteSpendCard user={user} />
       <KeysCard keys={user.api_keys} />
       <ProjectsCard user={user} />
@@ -80,7 +88,7 @@ function SummaryCard({ user }: { user: AdminUserDetail }) {
       </CardHeader>
       <CardContent className="grid gap-4 md:grid-cols-3 text-sm">
         <dl className="grid grid-cols-2 gap-y-1">
-          <dt className="text-muted-foreground">Jobs</dt>
+          <dt className="text-muted-foreground">Jobs (total)</dt>
           <dd className="tabular-nums">{formatCount(user.jobs_total)}</dd>
           <dt className="text-muted-foreground">Enviado</dt>
           <dd className="tabular-nums">{formatBytes(user.bytes_uploaded)}</dd>
@@ -289,7 +297,10 @@ function KeysCard({ keys }: { keys: AdminUserApiKey[] }) {
         <CardTitle className="text-base flex items-center gap-2">
           <KeyRound className="h-4 w-4" aria-hidden /> API keys
         </CardTitle>
-        <CardDescription>Metadados apenas; o segredo nunca sai da API.</CardDescription>
+        <CardDescription>
+          Metadados apenas; o segredo nunca sai da API. O pedido não registra a chave que o criou, então não há uso
+          por chave: só o último uso.
+        </CardDescription>
       </CardHeader>
       <CardContent className="overflow-x-auto">
         {keys.length === 0 ? (
