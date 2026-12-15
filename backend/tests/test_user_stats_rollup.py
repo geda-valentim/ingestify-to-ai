@@ -61,7 +61,18 @@ def run_round(factory, fake, now=NOW, **kw):
     return rollup.run_round(factory, fake, now_fn=clock(now), statement_seconds=None, **kw)
 
 
+def fresh(db):
+    """End the test session's transaction: on MariaDB (REPEATABLE READ) its snapshot hides later writes"""
+    db.rollback()
+    return db
+
+
+def state_of(db, user_id):
+    return fresh(db).get(UserStatsState, user_id)
+
+
 def rows(db, user_id=None):
+    fresh(db)
     out = []
     for model in (UserStatsDaily, UserStatsDurationDaily, UserStatsEngineDaily):
         q = db.query(model)
@@ -74,12 +85,13 @@ def rows(db, user_id=None):
 
 
 def day_row(db, user_id, day):
-    db.expire_all()
+    fresh(db)
     row = db.get(UserStatsDay, (user_id, day))
     return row
 
 
 def rolled(db, user_id, day):
+    fresh(db)
     s = user_stats_read.read_stats(db, user_id, start=day, end=day)
     db.rollback()
     return s
@@ -156,10 +168,10 @@ def test_the_round_recomputes_the_window_and_never_closed_history(people, db, fa
     assert result.ran and result.users == 1 and result.user_days == 2  # yesterday and today only
     assert rolled(db, a.id, date(2026, 5, 1))["totals"]["bytes"] == 10
     assert rolled(db, a.id, date(2026, 6, 15))["totals"]["jobs"] == 1
-    state = db.get(UserStatsState, a.id)
+    state = state_of(db, a.id)
     assert state.computed_at is not None and state.computed_at >= NOW and state.last_job_at == utc("2026-06-15", 14)
     # bob, root and the others have no job: their state is complete at once (nothing to backfill)
-    assert db.get(UserStatsState, people.bob.id).backfill_completed_at is not None
+    assert state_of(db, people.bob.id).backfill_completed_at is not None
 
 
 def test_an_open_day_is_revisited_until_it_closes(people, db, factory, fake):
@@ -182,6 +194,7 @@ def test_a_retried_or_deleted_closed_job_marks_its_day(people, db, factory, fake
     deleted = _job(db, a, created=utc("2026-04-20"), size=5)
     full_backfill(factory, a.id)
     # Retry through the ledger requeue (a closed job back to pending): marked in its transaction
+    fresh(db)  # a new request: its snapshot starts after the backfill wrote the rollup
     dispatch = JobDispatch(feature="transcription", subject_type="job", subject_id=retried.id, job_id=retried.id)
     db.add(dispatch)
     db.flush()
@@ -278,13 +291,12 @@ def test_a_locked_user_is_skipped_and_keeps_its_date(people, db, factory, fake):
     _job(db, a, created=utc("2026-06-15", 13))
     _job(db, b, created=utc("2026-06-15", 13))
     run_round(factory, fake, now=NOW - timedelta(hours=1))
-    before = db.get(UserStatsState, a.id).computed_at
+    before = state_of(db, a.id).computed_at
     fake.set(rollup.LOCK_KEY.format(user_id=a.id), "refresh", px=60_000)
     result = run_round(factory, fake)
     assert a.id in result.skipped and result.users == 1
-    db.expire_all()
-    assert db.get(UserStatsState, a.id).computed_at == before
-    assert db.get(UserStatsState, b.id).computed_at > before
+    assert state_of(db, a.id).computed_at == before
+    assert state_of(db, b.id).computed_at > before
 
 
 def test_the_lock_is_released_only_by_its_holder(fake):
@@ -377,6 +389,7 @@ def test_the_refresh_task_goes_queued_running_idle(people, db, client, broker, r
     assert _post(client, a, people.root).json()["computed_at"] is None
     result = user_stats_tasks.refresh_user.run(a.id)
     assert result["ok"] is True and seen == ["running"]
+    fresh(db)
     state = _get(client, a, people.root).json()
     assert state["state"] == "idle" and state["computed_at"] is not None
     body = client.get(f"/admin/users/{a.id}/stats", headers={"x-test-user": people.root.id, **JWT}).json()
@@ -433,14 +446,14 @@ def test_an_interrupted_backfill_resumes_to_the_same_rows(people, db, factory):
     first = backfill.backfill_user(factory, a.id, now_fn=clock(), pause=0, chunk_days=5, target_jobs=8,
                                    max_chunks=3, out=lambda _m: None)
     assert first.chunks == 3 and not first.completed
-    cursor = db.get(UserStatsState, a.id).backfill_cursor
-    assert cursor is not None and db.get(UserStatsState, a.id).backfill_completed_at is None
+    cursor = state_of(db, a.id).backfill_cursor
+    assert cursor is not None and state_of(db, a.id).backfill_completed_at is None
     db.rollback()
     second = backfill.backfill_user(factory, a.id, now_fn=clock(), pause=0, chunk_days=5, target_jobs=8,
                                     out=lambda _m: None)
     assert second.completed and second.chunks > 0
     resumed = rows(db)
-    state = db.get(UserStatsState, a.id)
+    state = state_of(db, a.id)
     assert state.backfill_completed_at is not None and state.computed_at is not None
     db.rollback()
     # A full run from scratch writes exactly the same rows

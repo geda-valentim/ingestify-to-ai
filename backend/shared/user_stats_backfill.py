@@ -176,6 +176,7 @@ def compare_day(db, user_id: str, day: date) -> List[str]:
     """Differences between the rollup and the live aggregation of one local day (empty: equal)"""
     from shared import admin_user_stats, user_stats_read
 
+    db.rollback()  # one fresh snapshot for both reads
     rolled = user_stats_read.read_stats(db, user_id, start=day, end=day)
     live = admin_user_stats.stats(db, user_id, start=day, end=day, tz=rollup.TZ_NAME)
     diffs = []

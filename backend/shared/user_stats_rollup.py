@@ -686,7 +686,9 @@ def refresh_user(session_factory, redis, user_id: str, *, now_fn: Callable[[], d
     try:
         started = now_fn()
         with session_factory() as db:
-            days, start = user_days(db, user_id, now=started, include_old_open=True)
+            # Open days older than OPEN_DAYS_WINDOW wait for the daily reconcile, as in the round:
+            # stuck jobs spread over a long history would turn a click into a full rebuild
+            days, start = user_days(db, user_id, now=started)
             db.commit()
         result = recompute_days(session_factory, user_id, days, lock=lock, statement_seconds=statement_seconds,
                                 now_fn=now_fn)
@@ -714,15 +716,17 @@ def mark_reconcile(db: Session, *, now: datetime, days: int) -> int:
 def mark_job_day(db: Session, user_id: Optional[str], created_at: Optional[datetime],
                  now: Optional[datetime] = None) -> None:
     """
-    Mark the local day of a job's created_at (and today) for the next round, in the
-    caller's transaction: a closed job that reopens or is deleted changes a day that
-    no window covers. Inside a savepoint: a failure (table missing before the
-    migration) never breaks the caller's change.
+    Mark the local day of a job's created_at for the next round, in the caller's
+    transaction: a closed job that reopens or is deleted changes a day that no window
+    covers (today and yesterday need no mark). Inside a savepoint: a failure never
+    breaks the caller's change (table missing before the migration; on MariaDB 11.6+
+    with innodb_snapshot_isolation, error 1020 when a round rewrote that very row
+    since the caller's snapshot began: the daily reconcile then covers the last days).
     """
     if not user_id or created_at is None:
         return
     now = now or utcnow()
-    days = sorted({local_day(created_at), local_today(now)})
+    days = [local_day(created_at)]
     try:
         with db.begin_nested():
             _upsert(db, UserStatsDay.__table__,

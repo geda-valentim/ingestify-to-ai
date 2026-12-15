@@ -95,9 +95,14 @@ def main(argv=None):
         bad = 0
         with SessionLocal() as db:
             for uid in users:
-                days = [rollup._as_date(d) for (d,) in db.query(UserStatsDay.day).filter(
-                    UserStatsDay.user_id == uid, UserStatsDay.jobs > 0, UserStatsDay.open_jobs == 0)]
-                for day in rnd.sample(days, min(args.verify, len(days))):
+                # Closed days first: an open day may change between the two reads
+                rows = db.query(UserStatsDay.day, UserStatsDay.open_jobs).filter(
+                    UserStatsDay.user_id == uid, UserStatsDay.jobs > 0).all()
+                closed = [rollup._as_date(d) for d, n in rows if not n]
+                opened = [rollup._as_date(d) for d, n in rows if n]
+                sample = rnd.sample(closed, min(args.verify, len(closed)))
+                sample += rnd.sample(opened, min(args.verify - len(sample), len(opened)))
+                for day in sample:
                     diffs = backfill.compare_day(db, uid, day)
                     print(f"{'OK  ' if not diffs else 'DIFF'} {uid} {day}" + "".join(f"\n     {d}" for d in diffs))
                     bad += bool(diffs)
