@@ -77,6 +77,7 @@ from shared.engines import usage_stats
 from shared.iam.decide import Decider
 from shared import page_retry
 from shared import service_tiers
+from shared import user_stats_rollup
 from shared.transcription import is_media_filename
 from api.transcription_options import admission as transcription_admission, media_input_kind
 from api.openapi_docs import API_VERSION, job_creation_responses
@@ -1993,6 +1994,8 @@ async def delete_job(
             # Delete live facts together with the job (schema FK also cascades).
             if available(db):
                 db.query(LiveSession).filter(LiveSession.job_id == job_id).delete()
+            # The statistics rollup recomputes the job's day on its next round
+            user_stats_rollup.mark_job_day(db, db_job.user_id, db_job.created_at)
             # Delete main job
             db.delete(db_job)
             db.commit()

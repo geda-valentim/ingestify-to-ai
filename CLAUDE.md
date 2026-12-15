@@ -325,7 +325,14 @@ engines:colab:{engine_id}:session # Live Colab session of a colab engine {name, 
 engines:colab:{engine_id}:owned   # HASH session name -> {nbh, endpoint, started_at, block_seconds, attributed_usd, ...}: the only sessions the engine may stop, and what its idle_tail bills (36h TTL; a Colab assignment lives 24h at most)
 engines:colab:{engine_id}:lease   # Holder of the engine's session manager (one worker-remote process at a time; 60s TTL, renewed)
 engines:colab:{engine_id}:backoff (+ :level) # No new session until it expires: a failed opening or a session that served nothing (15 min doubling to 2h)
+user:{user_id}:stats:refresh  # JSON {state, requested_at, started_at, task_id, error_code} of a forced refresh of the user's statistics rollup ("Forçar atualização"); SET NX = one queued refresh per user, written once (task id made before publishing) (900s TTL queued/running, 300s failed; absent = idle; queued past the message expiry + 60s or running past the time limit + 60s reads as failed STATS_REFRESH_TIMEOUT)
+user:{user_id}:stats:lock     # Token of whoever rewrites that user's rollup rows now: beat round, forced refresh or backfill chunk (600s TTL, renewed per run of days)
+stats:rollup:lock             # One user-stats beat round at a time (token; 20 min TTL, renewed per user)
+stats:rollup:cursor           # First user the last round deferred for lack of budget: the next round starts there, wrapping around; deleted when a round defers no one (24h TTL; lost = start from the first user)
 ```
+
+The rollup's durable state (`computed_at`, `dirty_at`, the backfill cursor) lives in the
+`user_stats_*` tables, never in Redis (shared/user_stats_rollup.py).
 
 **There is no per-page key namespace.** Each page is modelled as a *job* in its own
 right: workers call `set_job_status(job_id=<page_job_id>, job_type="page",

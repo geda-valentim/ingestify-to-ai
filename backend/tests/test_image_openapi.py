@@ -39,8 +39,10 @@ def test_facial_migrations_have_one_head_on_current_main_chain():
     # users.remote_spend_limit_usd (per-user remote spend cap) follows them as the single head.
     # the stuck-job prevention columns (job_dispatches deadlines) follow them as the single head.
     # engine_feature_state per-feature health (vision-remote) follows it.
-    # the service-tier columns and indexes (spec 0025) follow it as the single head.
-    assert scripts.get_heads() == ['c3f30030a1b2']
+    # the service-tier columns and indexes (spec 0025) follow it.
+    # the per-user statistics rollup (index on jobs + user_stats_* tables) follows it as the single head.
+    assert scripts.get_heads() == ['d4a30031b2c3']
+    assert scripts.get_revision('d4a30031b2c3').down_revision == 'c3f30030a1b2'
     assert scripts.get_revision('c3f30030a1b2').down_revision == 'b2e20029d0a6'
     assert scripts.get_revision('b2e20029d0a6').down_revision == 'a1e20028c9f5'
     assert scripts.get_revision('a1e20028c9f5').down_revision == 'a8e20028c9f5'

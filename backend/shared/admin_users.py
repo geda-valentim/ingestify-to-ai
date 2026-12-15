@@ -9,6 +9,7 @@ job statuses use the API's names (GET /jobs: `pending` is `queued`). Key hashes 
 never read into a response.
 """
 
+import logging
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
@@ -21,6 +22,8 @@ from shared.iam import bindings as iam_bindings
 from shared.iam import catalog
 from shared.iam.models import IamBinding
 from shared.models import APIKey, Folder, Job, JobStatus, Project, User
+
+logger = logging.getLogger(__name__)
 
 SORT_FIELDS = ("created_at", "last_job_at", "jobs_total", "bytes_uploaded")
 DEFAULT_SORT = "last_job_at"
@@ -219,7 +222,7 @@ def _api_keys(db: Session, user_id: str, now: datetime) -> List[dict]:
     ]
 
 
-def _projects(db: Session, user_id: str) -> List[dict]:
+def _projects(db: Session, user_id: str, job_counts: Optional[Dict[Optional[str], int]] = None) -> List[dict]:
     projects = (
         db.query(Project.id, Project.name, Project.archived_at, Project.created_at)
         .filter(Project.user_id == user_id)
@@ -232,7 +235,7 @@ def _projects(db: Session, user_id: str) -> List[dict]:
         .group_by(Folder.project_id)
         .all()
     )
-    jobs = dict(
+    jobs = job_counts if job_counts is not None else dict(
         _top_level_jobs(db)
         .filter(Job.user_id == user_id)
         .with_entities(Job.project_id, func.count(Job.id))
@@ -291,16 +294,38 @@ def get_user(
     if user is None:
         return None
     now = now or datetime.utcnow()
-    jobs = _job_totals(db, [user.id]).get(user.id)
+    rolled = _rollup_usage(db, user.id, now)
+    if rolled is not None:
+        jobs, usage, job_counts = rolled["jobs"], rolled["usage"], rolled["projects"]
+    else:
+        jobs, usage, job_counts = _job_totals(db, [user.id]).get(user.id), _usage(db, user.id, now), None
     keys = _key_totals(db, now, [user.id]).get(user.id, (0, None))
-    projects = _projects(db, user.id)
+    projects = _projects(db, user.id, job_counts)
     remote = user_limits.view(db, user, now)
     detail = _summary(user, jobs, keys, len(projects), remote["committed_usd"])
     detail.update(
         remote_spend=remote,
         api_keys=_api_keys(db, user.id, now),
         projects=projects,
-        usage=_usage(db, user.id, now),
+        usage=usage,
         iam_bindings=_bindings(db, user.id, now, engines_viewer),
     )
     return detail
+
+
+def _rollup_usage(db: Session, user_id: str, now: datetime) -> Optional[dict]:
+    """
+    The job totals, usage and project counts from the statistics rollup once the
+    user's history is complete there (shared/user_stats_read.py): opening the page of
+    a user with a million jobs reads a few hundred rollup rows instead of every job.
+    None (computed live, as before) without a complete rollup or before the
+    migration created its tables.
+    """
+    from shared import user_stats_read  # imports this module
+
+    try:
+        with db.begin_nested():
+            return user_stats_read.detail_usage(db, user_id, now)
+    except Exception as e:
+        logger.warning(f"[ADMIN] user stats rollup unreadable, computing live: {type(e).__name__}")
+        return None

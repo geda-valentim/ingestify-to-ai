@@ -275,6 +275,11 @@ def _job_pending(db: Session, d: JobDispatch) -> Optional[JobChange]:
     job = db.get(Job, d.job_id) if d.job_id else None
     if job is None:
         return None
+    if job.status in (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.PARTIAL):
+        # A closed job reopens: the statistics rollup no longer revisits its day on its own
+        from shared import user_stats_rollup
+
+        user_stats_rollup.mark_job_day(db, job.user_id, job.created_at)
     job.status = JobStatus.PENDING
     job.started_at = None
     job.completed_at = None

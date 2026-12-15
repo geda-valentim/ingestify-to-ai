@@ -102,3 +102,127 @@ export interface AdminUserDetail extends AdminUserSummary {
   };
   iam_bindings: IamBinding[];
 }
+
+// --- GET /admin/users/{id}/stats ------------------------------------------------------
+
+export type StatsRefreshStatus = "idle" | "queued" | "running" | "failed";
+
+/** A forced recomputation of one user's aggregates (POST/GET /admin/users/{id}/stats/refresh). */
+export interface StatsRefreshState {
+  state: StatsRefreshStatus;
+  requested_at: string | null;
+  started_at: string | null;
+  error_code: "STATS_REFRESH_FAILED" | "STATS_REFRESH_TIMEOUT" | null;
+  /** Every job created before this instant is in the aggregates. */
+  computed_at: string | null;
+}
+
+export interface StatsRefreshRequested extends StatsRefreshState {
+  /** true: one was already queued or running; nothing new was queued. */
+  already_queued: boolean;
+}
+
+export type StatsGranularity = "day" | "month";
+export type StatsKind = "document" | "transcription" | "image";
+
+export interface AdminUserStatsParams {
+  /** First local day, YYYY-MM-DD. */
+  from?: string;
+  /** Last local day, inclusive. */
+  to?: string;
+  granularity?: StatsGranularity;
+}
+
+/** Completed jobs only; exact mean, p50/p90 from a histogram (exact up to 10 s, within one bucket above). */
+export interface StatsDuration {
+  n: number;
+  avg_seconds: number | null;
+  p50_seconds: number | null;
+  p90_seconds: number | null;
+}
+
+export interface StatsDurations {
+  /** Created → completed (queue included). */
+  total: StatsDuration;
+  /** Started → completed (the last attempt). */
+  execution: StatsDuration;
+}
+
+export interface AdminUserStatsKind {
+  kind: StatsKind;
+  jobs: number;
+  by_status: Record<string, number>;
+  bytes: number;
+  pages: number;
+  media_seconds: number;
+  duration: StatsDurations;
+}
+
+export interface AdminUserStatsSeriesPoint {
+  /** Local day (YYYY-MM-DD) or month (YYYY-MM). */
+  bucket: string;
+  jobs: number;
+  completed: number;
+  failed: number;
+  by_kind: Record<StatsKind, number>;
+  bytes: number;
+  pages: number;
+  remote_usd: number;
+}
+
+/** Aggregates of one user's top-level jobs in a period (never one row per job). */
+export interface AdminUserStats {
+  user_id: string;
+  from: string;
+  to: string;
+  granularity: StatsGranularity;
+  /** Always America/Sao_Paulo. */
+  tz: string;
+  /** Every job created before this instant (UTC) is in the aggregates; null: not computed yet. */
+  computed_at: string | null;
+  /** false: the user's older history is still being computed. */
+  history_complete: boolean;
+  /** Minutes between automatic recomputations. */
+  interval_minutes: number;
+  refresh: StatsRefreshState;
+  lifetime: { jobs_total: number; first_job_at: string | null; last_job_at: string | null };
+  totals: {
+    jobs: number;
+    by_status: Record<string, number>;
+    success_rate: number | null;
+    bytes: number;
+    /** Jobs with a known size (URL and cloud sources have none). */
+    bytes_known_jobs: number;
+    pages: number;
+    /** Routed transcriptions only. */
+    media_seconds: number;
+    media_seconds_known_jobs: number;
+    transcription_jobs: number;
+    live_seconds: number;
+    duration: StatsDurations;
+  };
+  by_kind: AdminUserStatsKind[];
+  by_operation: { kind: StatsKind; operation: string; jobs: number; completed: number; failed: number }[];
+  by_source_type: Record<string, number>;
+  by_service_tier: Record<string, number>;
+  /** project_id null: jobs without a project. */
+  by_project: { project_id: string | null; jobs: number }[];
+  series: AdminUserStatsSeriesPoint[];
+  /** The engine ledger (routed work only). */
+  remote: {
+    settled_usd: number;
+    in_flight_usd: number;
+    /** Settled attempts (as on Admin → Execuções). */
+    attempts: number;
+    /** Reserved or running attempts. */
+    in_flight: number;
+    succeeded: number;
+    failed: number;
+    failed_by_code: Record<string, number>;
+    by_feature: { feature: string; settled_usd: number; attempts: number }[];
+    by_engine: { engine: string; adapter_type: string; settled_usd: number; attempts: number }[];
+    by_service_tier: Record<string, number>;
+  };
+  /** A job does not record its key: only keys whose last use falls in the period. */
+  api_keys: { used_in_period: number };
+}

@@ -110,6 +110,10 @@ def requeue_pages(db, job: Job, pages: List[Page], *, user_id: Optional[str], re
     job.status = JobStatus.PROCESSING
     job.completed_at = None
     job.error_message = None
+    # The job was closed: the statistics rollup no longer revisits its day on its own
+    from shared import user_stats_rollup
+
+    user_stats_rollup.mark_job_day(db, job.user_id, job.created_at)
     db.commit()
 
     queued, failed = [], []

@@ -59,6 +59,15 @@ ADMIN_CATALOG = {
         {"en": "User {user_id} not found.", "pt": "Usuário {user_id} não encontrado."},
         [],
     ),
+    "INVALID_STATS_RANGE": (
+        {
+            "en": "Invalid period: from must be on or before to, the period spans at most {max_days} days and "
+                  "the dates fall between 2000-01-01 and 9998-12-31.",
+            "pt": "Período inválido: from deve ser igual ou anterior a to, o período tem no máximo {max_days} dias "
+                  "e as datas ficam entre 2000-01-01 e 9998-12-31.",
+        },
+        ["fix_input"],
+    ),
     "INVALID_REMOTE_SPEND_LIMIT": (
         {
             "en": "The remote spend limit must be empty (use the route's limit) or a value of 0 or more.",
