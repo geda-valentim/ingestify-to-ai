@@ -508,17 +508,19 @@ function RemoteInPeriodCard({ stats }: { stats: AdminUserStats }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 text-sm">
-        {r.attempts === 0 ? (
+        {r.attempts === 0 && r.in_flight === 0 ? (
           <p className="text-muted-foreground">Nenhuma tentativa em engines no período.</p>
         ) : (
           <>
-            <dl className="grid grid-cols-2 md:grid-cols-5 gap-y-1">
+            <dl className="grid grid-cols-2 md:grid-cols-6 gap-y-1">
               <dt className="text-muted-foreground">Liquidado</dt>
               <dd className="tabular-nums font-medium">{formatUsd(r.settled_usd)}</dd>
               <dt className="text-muted-foreground">Reservado</dt>
               <dd className="tabular-nums">{formatUsd(r.in_flight_usd)}</dd>
-              <dt className="text-muted-foreground">Tentativas</dt>
+              <dt className="text-muted-foreground">Tentativas encerradas</dt>
               <dd className="tabular-nums">{formatCount(r.attempts)}</dd>
+              <dt className="text-muted-foreground">Em andamento</dt>
+              <dd className="tabular-nums">{formatCount(r.in_flight)}</dd>
               <dt className="text-muted-foreground">Com sucesso</dt>
               <dd className="tabular-nums">{formatCount(r.succeeded)}</dd>
               <dt className="text-muted-foreground">Com falha</dt>

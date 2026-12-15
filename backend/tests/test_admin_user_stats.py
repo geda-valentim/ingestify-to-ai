@@ -5,7 +5,8 @@ GET /admin/users/{user_id}/stats: the aggregated usage of one user over a period
 The real router is mounted on a small app, authentication replaced as in
 test_admin_users.py. The database is SQLite unless ADMIN_STATS_TEST_DB_URL points
 at a disposable MariaDB/MySQL (the dialect branch of the time helpers and the JSON
-reads only run there), e.g. mysql+pymysql://root:pw@host:3306/stats.
+reads only run there), e.g. mysql+pymysql://root:pw@host:3306/stats_test. Every
+table of that database is dropped, so its name must contain "test".
 """
 
 import json
@@ -18,6 +19,7 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.dialects import mysql, sqlite
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -48,6 +50,9 @@ def utc(day: str, hour: int = 12, minute: int = 0, second: int = 0) -> datetime:
 @pytest.fixture(scope="module")
 def engine():
     if DB_URL:
+        # The fixture drops every table: never point it at a database that is not a test one
+        if "test" not in (make_url(DB_URL).database or ""):
+            pytest.exit("ADMIN_STATS_TEST_DB_URL must name a test database (its name contains 'test')")
         engine = create_engine(DB_URL, pool_pre_ping=True)
         Base.metadata.drop_all(bind=engine)
     else:
@@ -200,6 +205,11 @@ def test_unknown_user_is_404(people, client):
     {"from": "2025-05-31", "to": "2026-06-01"},  # 366 days apart: 367 local days
     {"from": "2026-06-01", "to": "2026-06-30", "tz": "Mars/Olympus"},
     {"from": "2026-06-01", "to": "2026-06-30", "tz": "../etc/passwd"},
+    {"from": "9999-12-30", "to": "9999-12-31"},
+    {"to": "0001-01-10"},
+    {"from": "0001-01-01", "to": "0001-01-02", "tz": "Asia/Tokyo"},
+    {"from": "0001-01-20", "to": "0001-01-25", "tz": "UTC"},
+    {"from": "1999-12-31", "to": "2000-01-05"},
 ])
 def test_invalid_period_is_422(people, client, params):
     r = call(client, people.alice, people.root, params)
@@ -483,11 +493,11 @@ def test_remote_spend(people, db):
     _usage(db, a, modal, actual="7", created=utc("2026-05-31"))  # 09:00 local, May 31: outside
     r = stats(db, a)["remote"]
     assert r["settled_usd"] == 0.55 and r["in_flight_usd"] == 0.25
-    assert (r["attempts"], r["succeeded"], r["failed"]) == (6, 2, 2)
+    assert (r["attempts"], r["in_flight"], r["succeeded"], r["failed"]) == (4, 1, 2, 2)
     assert r["failed_by_code"] == {"OOM": 1, "UNKNOWN": 1}
     assert r["by_feature"] == [{"feature": "transcription", "settled_usd": 0.4, "attempts": 2},
-                               {"feature": "vision", "settled_usd": 0.15, "attempts": 4}]
-    assert r["by_engine"][0] == {"engine": "modal_1", "adapter_type": "modal", "settled_usd": 0.55, "attempts": 5}
+                               {"feature": "vision", "settled_usd": 0.15, "attempts": 2}]
+    assert r["by_engine"][0] == {"engine": "modal_1", "adapter_type": "modal", "settled_usd": 0.55, "attempts": 3}
     assert r["by_engine"][1]["engine"] == "local"
     assert r["by_service_tier"] == {"standard": 0.4, "priority": 0.1, "flex": 0.05}
     series = {p["bucket"]: p["remote_usd"] for p in stats(db, a)["series"]}
@@ -518,8 +528,9 @@ def _statements(engine):
 def test_a_fixed_number_of_queries(engine, people, db):
     modal = _engine(db, "modal_1", "modal")
     _job(db, people.alice, created=utc("2026-06-10"))
+    alice = SimpleNamespace(id=people.alice.id)  # no reload of the expired ORM object in the count
     seen = _statements(engine)
-    stats(db, people.alice, start=date(2025, 7, 1), end=date(2026, 6, 30))
+    stats(db, alice, start=date(2025, 7, 1), end=date(2026, 6, 30))
     few = len(seen)
     start = utc("2025-07-01")
     rows = [Job(id=str(uuid.uuid4()), user_id=people.alice.id, job_type="MAIN", status=JobStatus.COMPLETED,
@@ -531,8 +542,8 @@ def test_a_fixed_number_of_queries(engine, people, db):
     for i in range(20):
         _usage(db, people.alice, modal, actual="0.01", created=start + timedelta(days=15 * i))
     seen.clear()
-    s = stats(db, people.alice, start=date(2025, 7, 1), end=date(2026, 6, 30))
-    assert len(seen) == few <= 12  # 11 aggregate queries, whatever the jobs or days
+    s = stats(db, alice, start=date(2025, 7, 1), end=date(2026, 6, 30))
+    assert len(seen) == few == 11  # 11 aggregate queries, whatever the jobs or days
     assert s["totals"]["jobs"] == 501 and len(s["series"]) == 365
 
 

@@ -177,7 +177,7 @@ class StatsKind(BaseModel):
     by_status: Dict[str, int]
     bytes: int
     pages: int
-    media_seconds: float
+    media_seconds: float = Field(description="Mídia roteada mais o áudio ao vivo (em `totals` eles vêm separados).")
     duration: StatsDurations
 
 
@@ -209,20 +209,22 @@ class StatsSeriesPoint(BaseModel):
 class StatsRemoteFeature(BaseModel):
     feature: str
     settled_usd: float
-    attempts: int
+    attempts: int = Field(description="Tentativas liquidadas.")
 
 
 class StatsRemoteEngine(BaseModel):
     engine: str
     adapter_type: str
     settled_usd: float
-    attempts: int
+    attempts: int = Field(description="Tentativas liquidadas.")
 
 
 class StatsRemote(BaseModel):
     settled_usd: float
     in_flight_usd: float = Field(description="Reservado das tentativas ainda em andamento.")
-    attempts: int
+    attempts: int = Field(description="Tentativas encerradas (liquidadas), como na página Execuções; "
+                                      "reservas liberadas, que nunca rodaram, ficam de fora.")
+    in_flight: int = Field(description="Tentativas reservadas ou em execução.")
     succeeded: int
     failed: int
     failed_by_code: Dict[str, int] = Field(description="Falhas por `error_code` do ledger.")

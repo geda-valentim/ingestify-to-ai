@@ -17162,7 +17162,7 @@ Esquema JSON completo:
 | `by_status` | sim | object | additionalProperties={"type": "integer"} |  |
 | `bytes` | sim | integer |  |  |
 | `pages` | sim | integer |  |  |
-| `media_seconds` | sim | number |  |  |
+| `media_seconds` | sim | number |  | Mídia roteada mais o áudio ao vivo (em `totals` eles vêm separados). |
 | `duration` | sim | [StatsDurations](#model-statsdurations) |  |  |
 
 Esquema JSON completo:
@@ -17200,7 +17200,8 @@ Esquema JSON completo:
     },
     "media_seconds": {
       "type": "number",
-      "title": "Media Seconds"
+      "title": "Media Seconds",
+      "description": "Mídia roteada mais o áudio ao vivo (em `totals` eles vêm separados)."
     },
     "duration": {
       "$ref": "#/components/schemas/StatsDurations"
@@ -17374,7 +17375,8 @@ Esquema JSON completo:
 | --- | --- | --- | --- | --- |
 | `settled_usd` | sim | number |  |  |
 | `in_flight_usd` | sim | number |  | Reservado das tentativas ainda em andamento. |
-| `attempts` | sim | integer |  |  |
+| `attempts` | sim | integer |  | Tentativas encerradas (liquidadas), como na página Execuções; reservas liberadas, que nunca rodaram, ficam de fora. |
+| `in_flight` | sim | integer |  | Tentativas reservadas ou em execução. |
 | `succeeded` | sim | integer |  |  |
 | `failed` | sim | integer |  |  |
 | `failed_by_code` | sim | object | additionalProperties={"type": "integer"} | Falhas por `error_code` do ledger. |
@@ -17398,7 +17400,13 @@ Esquema JSON completo:
     },
     "attempts": {
       "type": "integer",
-      "title": "Attempts"
+      "title": "Attempts",
+      "description": "Tentativas encerradas (liquidadas), como na página Execuções; reservas liberadas, que nunca rodaram, ficam de fora."
+    },
+    "in_flight": {
+      "type": "integer",
+      "title": "In Flight",
+      "description": "Tentativas reservadas ou em execução."
     },
     "succeeded": {
       "type": "integer",
@@ -17443,6 +17451,7 @@ Esquema JSON completo:
     "settled_usd",
     "in_flight_usd",
     "attempts",
+    "in_flight",
     "succeeded",
     "failed",
     "failed_by_code",
@@ -17463,7 +17472,7 @@ Esquema JSON completo:
 | `engine` | sim | string |  |  |
 | `adapter_type` | sim | string |  |  |
 | `settled_usd` | sim | number |  |  |
-| `attempts` | sim | integer |  |  |
+| `attempts` | sim | integer |  | Tentativas liquidadas. |
 
 Esquema JSON completo:
 
@@ -17484,7 +17493,8 @@ Esquema JSON completo:
     },
     "attempts": {
       "type": "integer",
-      "title": "Attempts"
+      "title": "Attempts",
+      "description": "Tentativas liquidadas."
     }
   },
   "type": "object",
@@ -17506,7 +17516,7 @@ Esquema JSON completo:
 | --- | --- | --- | --- | --- |
 | `feature` | sim | string |  |  |
 | `settled_usd` | sim | number |  |  |
-| `attempts` | sim | integer |  |  |
+| `attempts` | sim | integer |  | Tentativas liquidadas. |
 
 Esquema JSON completo:
 
@@ -17523,7 +17533,8 @@ Esquema JSON completo:
     },
     "attempts": {
       "type": "integer",
-      "title": "Attempts"
+      "title": "Attempts",
+      "description": "Tentativas liquidadas."
     }
   },
   "type": "object",

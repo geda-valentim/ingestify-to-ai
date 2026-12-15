@@ -295,5 +295,5 @@ export function shares(counts: Record<string, number>): { key: string; value: nu
 
 /** True when the period has no request and no remote attempt. */
 export function isEmptyStats(stats: AdminUserStats): boolean {
-  return stats.totals.jobs === 0 && stats.remote.attempts === 0;
+  return stats.totals.jobs === 0 && stats.remote.attempts === 0 && stats.remote.in_flight === 0;
 }

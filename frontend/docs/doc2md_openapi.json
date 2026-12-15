@@ -18262,7 +18262,8 @@
           },
           "media_seconds": {
             "type": "number",
-            "title": "Media Seconds"
+            "title": "Media Seconds",
+            "description": "Mídia roteada mais o áudio ao vivo (em `totals` eles vêm separados)."
           },
           "duration": {
             "$ref": "#/components/schemas/StatsDurations"
@@ -18393,7 +18394,13 @@
           },
           "attempts": {
             "type": "integer",
-            "title": "Attempts"
+            "title": "Attempts",
+            "description": "Tentativas encerradas (liquidadas), como na página Execuções; reservas liberadas, que nunca rodaram, ficam de fora."
+          },
+          "in_flight": {
+            "type": "integer",
+            "title": "In Flight",
+            "description": "Tentativas reservadas ou em execução."
           },
           "succeeded": {
             "type": "integer",
@@ -18438,6 +18445,7 @@
           "settled_usd",
           "in_flight_usd",
           "attempts",
+          "in_flight",
           "succeeded",
           "failed",
           "failed_by_code",
@@ -18463,7 +18471,8 @@
           },
           "attempts": {
             "type": "integer",
-            "title": "Attempts"
+            "title": "Attempts",
+            "description": "Tentativas liquidadas."
           }
         },
         "type": "object",
@@ -18487,7 +18496,8 @@
           },
           "attempts": {
             "type": "integer",
-            "title": "Attempts"
+            "title": "Attempts",
+            "description": "Tentativas liquidadas."
           }
         },
         "type": "object",

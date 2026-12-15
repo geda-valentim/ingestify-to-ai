@@ -24,7 +24,9 @@ Kind of work (`kind_expr`, `classify_operation`):
                    describe_ocr_images (the figure options of the conversion)
 Known misses: a media URL/Drive source without a MIME type that ran on the direct
 path (no route) counts as a document, and so does an old /upload transcription with
-a generic MIME type (application/octet-stream).
+a generic MIME type (application/octet-stream). This is broader than
+api.routes.job_kind (the `kind=` filter of GET /jobs), which reads source_type only:
+an audio file sent through /upload is "transcription" here and "document" there.
 
 Partial data, by design:
     bytes    file_size_bytes is NULL for URL/cloud sources (`bytes_known_jobs`)
@@ -57,11 +59,8 @@ STATUSES = ("completed", "failed", "cancelled", "partial", "processing", "queued
 FINISHED = ("completed", "failed", "cancelled", "partial")
 SOURCE_TYPES = ("file", "url", "gdrive", "dropbox", "audio", "image")
 TIERS = ("standard", "priority", "flex")
-OPERATIONS = {
-    "document": ("plain", "describe_images", "ocr_images", "describe_ocr_images"),
-    "transcription": ("file", "live"),
-    "image": ("describe", "ocr", "analyze", "full", "faces"),
-}
+MIN_DAY = date(2000, 1, 1)
+MAX_DAY = date(9998, 12, 31)
 FAILED_OUTCOMES = ("failed", "lost")
 OCR_TASK = "<OCR_WITH_REGION>"
 # engine_usage.period_start is the first day of the engine's budget period (about a
@@ -89,20 +88,30 @@ def resolve_period(start: Optional[date], end: Optional[date], tz: Optional[str]
     except (ZoneInfoNotFoundError, ValueError, OSError) as e:
         raise InvalidStatsRange(f"unknown time zone {name!r}") from e
     now = now or datetime.utcnow()
-    if end is None:
-        end = now.replace(tzinfo=timezone.utc).astimezone(zone).date()
-    if start is None:
-        start = end - timedelta(days=DEFAULT_DAYS - 1)
-    if start > end:
-        raise InvalidStatsRange("from must be on or before to")
-    if (end - start).days >= MAX_DAYS:
-        raise InvalidStatsRange(f"the period spans at most {MAX_DAYS} days")
-    offset = zone.utcoffset(datetime(end.year, end.month, end.day, 12)) or timedelta(0)
-    minutes = int(offset.total_seconds() // 60)
+    try:
+        if end is None:
+            end = now.replace(tzinfo=timezone.utc).astimezone(zone).date()
+        if start is None:
+            start = end - timedelta(days=DEFAULT_DAYS - 1)
+        if start > end:
+            raise InvalidStatsRange("from must be on or before to")
+        if (end - start).days >= MAX_DAYS:
+            raise InvalidStatsRange(f"the period spans at most {MAX_DAYS} days")
+        # Far dates would overflow the arithmetic below and fall outside DATETIME on MariaDB
+        if start < MIN_DAY or end > MAX_DAY:
+            raise InvalidStatsRange(f"dates must fall between {MIN_DAY} and {MAX_DAY}")
+        offset = zone.utcoffset(datetime(end.year, end.month, end.day, 12)) or timedelta(0)
+        start_utc = datetime.combine(start, datetime.min.time()) - offset
+        end_utc = datetime.combine(end + timedelta(days=1), datetime.min.time()) - offset
+    except OverflowError as e:
+        raise InvalidStatsRange("dates out of range") from e
     return {
-        "from": start, "to": end, "tz": name, "utc_offset_minutes": minutes,
-        "start_utc": datetime.combine(start, datetime.min.time()) - offset,
-        "end_utc": datetime.combine(end + timedelta(days=1), datetime.min.time()) - offset,
+        "from": start, "to": end, "tz": name, "utc_offset_minutes": int(offset.total_seconds() // 60),
+        "start_utc": start_utc, "end_utc": end_utc,
+        # engine_usage.period_start is a local day of the engine's own zone: one day of
+        # slack at the top for an engine ahead of the viewer's zone
+        "period_start_min": start_utc.date() - PERIOD_START_SLACK,
+        "period_start_max": end_utc.date() + timedelta(days=1),
     }
 
 
@@ -314,8 +323,8 @@ def _remote(db: Session, dialect: str, user_id: str, period: Dict[str, Any]):
             .select_from(EngineUsage)
             .join(Engine, Engine.id == EngineUsage.engine_id)
             .filter(EngineUsage.user_id == user_id, EngineUsage.kind == "job",
-                    EngineUsage.period_start >= period["start_utc"].date() - PERIOD_START_SLACK,
-                    EngineUsage.period_start <= period["end_utc"].date(),
+                    EngineUsage.period_start >= period["period_start_min"],
+                    EngineUsage.period_start <= period["period_start_max"],
                     EngineUsage.created_at >= period["start_utc"], EngineUsage.created_at < period["end_utc"])
             .subquery("u"))
 
@@ -430,7 +439,9 @@ def stats(db: Session, user_id: str, *, start: Optional[date] = None, end: Optio
     settled = u.c.status == "settled"
     amount_settled = case((settled, func.coalesce(u.c.actual, 0)), else_=0)
     amount_in_flight = case((u.c.status.in_(IN_FLIGHT), func.coalesce(u.c.reserved, 0)), else_=0)
-    remote = {"settled_usd": 0.0, "in_flight_usd": 0.0, "attempts": 0, "succeeded": 0, "failed": 0,
+    # attempts = settled attempts, as on the Execuções page; in-flight ones are counted
+    # apart and released reservations (never ran) only add nothing
+    remote = {"settled_usd": 0.0, "in_flight_usd": 0.0, "attempts": 0, "in_flight": 0, "succeeded": 0, "failed": 0,
               "failed_by_code": {}, "by_feature": [], "by_engine": [], "by_service_tier": {t: 0.0 for t in TIERS}}
     features: Dict[str, Dict[str, Any]] = {}
     engines: Dict[str, Dict[str, Any]] = {}
@@ -439,9 +450,12 @@ def stats(db: Session, user_id: str, *, start: Optional[date] = None, end: Optio
             *rgroup, func.count(u.c.id), func.sum(amount_settled), func.sum(amount_in_flight)
     ).group_by(*rgroup).all():
         n, usd = _int(n), _float(usd)
-        remote["attempts"] += n
+        ran = n if status == "settled" else 0
+        remote["attempts"] += ran
         remote["settled_usd"] += usd
         remote["in_flight_usd"] += _float(in_flight)
+        if status in IN_FLIGHT:
+            remote["in_flight"] += n
         if status == "settled" and outcome == "succeeded":
             remote["succeeded"] += n
         elif status == "settled" and outcome in FAILED_OUTCOMES:
@@ -450,10 +464,10 @@ def stats(db: Session, user_id: str, *, start: Optional[date] = None, end: Optio
             remote["failed_by_code"][code] = remote["failed_by_code"].get(code, 0) + n
         f = features.setdefault(feature, {"feature": feature, "settled_usd": 0.0, "attempts": 0})
         f["settled_usd"] += usd
-        f["attempts"] += n
+        f["attempts"] += ran
         e = engines.setdefault(engine, {"engine": engine, "adapter_type": adapter, "settled_usd": 0.0, "attempts": 0})
         e["settled_usd"] += usd
-        e["attempts"] += n
+        e["attempts"] += ran
         tier = tier or "standard"
         remote["by_service_tier"][tier] = remote["by_service_tier"].get(tier, 0.0) + usd
     remote["settled_usd"] = _usd(remote["settled_usd"])

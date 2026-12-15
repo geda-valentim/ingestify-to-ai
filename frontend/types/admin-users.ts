@@ -191,7 +191,10 @@ export interface AdminUserStats {
   remote: {
     settled_usd: number;
     in_flight_usd: number;
+    /** Settled attempts (as on Admin → Execuções). */
     attempts: number;
+    /** Reserved or running attempts. */
+    in_flight: number;
     succeeded: number;
     failed: number;
     failed_by_code: Record<string, number>;
