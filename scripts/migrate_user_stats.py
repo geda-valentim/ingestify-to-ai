@@ -79,9 +79,10 @@ def preflight(engine, allow_long_transactions=False, skip_version_check=False):
         rows, data, index = conn.execute(text(
             "SELECT TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH FROM information_schema.TABLES "
             "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jobs'")).one()
-        # Secondary index entry: user_id (36) + job_type (20) + created_at (5) + PK id (36), utf8mb4
-        # variable length ~ 1 byte per char, plus record overhead; InnoDB pages ~ 70% full
-        estimate = int((rows or 0) * 110 / 0.7)
+        # Secondary index entry: user_id (UUID, 36) + job_type ("MAIN", 4) + created_at (5) + PK id (UUID,
+        # 36), ~1 byte per char, plus ~15 bytes of record overhead; a sorted build fills the pages (~94%).
+        # Measured on a test copy: 50 MiB for 1.2M rows whose ids had 8-10 characters.
+        estimate = int((rows or 0) * 96 / 0.94)
         print(f"     jobs: ~{rows} rows, data {int(data or 0) / 2**20:.0f} MiB, indexes {int(index or 0) / 2**20:.0f} MiB")
         print(f"     estimated size of the new index: ~{estimate / 2**20:.0f} MiB (check `df -h /` on the host "
               "and the tmpdir below: the sort spills there)")
