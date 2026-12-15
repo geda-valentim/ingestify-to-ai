@@ -114,4 +114,10 @@ assert.equal(s.operationLabel("document", "novidade"), "novidade");
 assert.equal(s.formatMedia(5400), "1,5 h");
 assert.equal(s.formatDuration(42), "42 s");
 
+// The page reads one fixed zone (the API applies one offset to the whole period)
+assert.equal(s.STATS_TIME_ZONE, "America/Sao_Paulo");
+assert.equal(s.formatUtcOffset(-180), "UTC\u221203:00");
+assert.equal(s.formatUtcOffset(330), "UTC+05:30");
+assert.equal(s.formatUtcOffset(0), "UTC+00:00");
+
 console.log("user-stats: ok");

@@ -10,10 +10,13 @@ requests. Only aggregates leave this module: no file name, job name, URL, error
 text, tag or callback is read.
 
 Period: `from`/`to` are local dates in `tz` (IANA). Both limits and every bucket use
-one fixed UTC offset, the zone's offset at noon of `to` (Brazil has had no DST
-since 2019), so the period filter reads the raw `created_at` (index friendly) and
-every job of the period falls in a bucket of the series. Months are summed in
-Python from the daily buckets (at most 366).
+one fixed UTC offset, the zone's offset at noon of `to`, so the period filter reads
+the raw `created_at` (index friendly) and every job of the period falls in a bucket
+of the series. Months are summed in Python from the daily buckets (at most 366).
+This is exact only while the zone keeps one offset over the period: the admin page
+always sends the platform zone (America/Sao_Paulo, no DST since 2019). Any other
+zone is accepted, but in a zone with DST the days on the other side of a change
+are shifted by the difference (one hour), and so are São Paulo periods before 2019.
 
 Kind of work (`kind_expr`, `classify_operation`):
     image          source_type "image" (/images/*); the operation mirrors

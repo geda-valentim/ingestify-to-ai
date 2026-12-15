@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { BarChart3, Cloud } from "lucide-react";
@@ -13,12 +13,14 @@ import {
   KIND_LABELS,
   PERIOD_PRESETS,
   SOURCE_LABELS,
+  STATS_TIME_ZONE,
   TIER_LABELS,
   bucketLongLabel,
   chartBars,
   formatDuration,
   formatMedia,
   formatPercent,
+  formatUtcOffset,
   isEmptyStats,
   operationLabel,
   periodFromQuery,
@@ -71,14 +73,6 @@ function Segmented<T extends string>({
   );
 }
 
-function browserTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "America/Sao_Paulo";
-  } catch {
-    return "America/Sao_Paulo";
-  }
-}
-
 /**
  * The user's profile statistics (GET /admin/users/{id}/stats): a period bar whose
  * state lives in the URL (?p=30d, or ?from=&to=, and &g=month), KPIs, the series
@@ -89,7 +83,7 @@ export function UserStatsSection({ user }: { user: AdminUserDetail }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const tz = useMemo(browserTimeZone, []);
+  const tz = STATS_TIME_ZONE;
   const today = todayIn(tz);
   const period = periodFromQuery((key) => searchParams.get(key), today);
   const [custom, setCustom] = useState<{ from: string; to: string } | null>(null);
@@ -126,7 +120,8 @@ export function UserStatsSection({ user }: { user: AdminUserDetail }) {
             <BarChart3 className="h-4 w-4" aria-hidden /> Estatísticas
           </CardTitle>
           <CardDescription>
-            Pedidos do usuário (jobs de nível superior) criados no período, em dias do fuso {tz}.
+            Pedidos do usuário (jobs de nível superior) criados no período, em dias do fuso {tz}
+            {stats ? ` (${formatUtcOffset(stats.utc_offset_minutes)})` : ""}.
             {stats && (
               <>
                 {" "}
@@ -274,7 +269,7 @@ function KpiGrid({ stats }: { stats: AdminUserStats }) {
         hint={
           stats.remote.in_flight_usd > 0
             ? `+ ${formatUsd(stats.remote.in_flight_usd)} reservado`
-            : `${formatCount(stats.remote.attempts)} tentativas · ${formatCount(stats.api_keys.used_in_period)} chaves usadas`
+            : `${formatCount(stats.remote.attempts)} tentativas · ${formatCount(stats.api_keys.used_in_period)} chaves com último uso no período`
         }
       />
     </div>

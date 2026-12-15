@@ -12,6 +12,22 @@ import type {
 
 export const MAX_RANGE_DAYS = 366;
 
+/**
+ * The zone of every day and bucket on the page: the platform's (the API default).
+ * Never the browser's: the API applies ONE fixed UTC offset to the whole period, so
+ * a zone with daylight saving time would shift part of a period by one hour.
+ */
+export const STATS_TIME_ZONE = "America/Sao_Paulo";
+
+/** A UTC offset in minutes as "UTC−03:00" / "UTC+05:30". */
+export function formatUtcOffset(minutes: number): string {
+  const sign = minutes < 0 ? "\u2212" : "+";
+  const abs = Math.abs(Math.trunc(minutes));
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  const mm = String(abs % 60).padStart(2, "0");
+  return `UTC${sign}${hh}:${mm}`;
+}
+
 export type PeriodPreset = "7d" | "30d" | "90d" | "12m" | "custom";
 
 export const PERIOD_PRESETS: { value: PeriodPreset; label: string }[] = [
