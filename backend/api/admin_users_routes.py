@@ -6,20 +6,22 @@ The reads declare `platform.users.read`, held by `platform_admin` (and so by the
 bootstrap admin and the root user) and by no other managed role. The only write,
 PUT /admin/users/{user_id}/remote-spend (the user's monthly remote spend limit),
 declares `platform.users.update` and a login session, and is audited. The queries
-live in `shared.admin_users` and `shared.engines.user_limits`.
+live in `shared.admin_users`, `shared.admin_user_stats` (the per-user statistics
+of GET /admin/users/{user_id}/stats) and `shared.engines.user_limits`.
 """
 
 import logging
+from datetime import date
 from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from api.admin_errors import refusal
 from api.iam_deps import is_login_session, request_principal, require
-from shared import admin_users
+from shared import admin_user_stats, admin_users
 from shared.database import get_db
 from shared.engines import user_limits
 from shared.iam import bindings as iam_bindings
@@ -138,6 +140,133 @@ class AdminUserDetail(AdminUserSummary):
     iam_bindings: List[Dict[str, Any]]
 
 
+# --- GET /admin/users/{user_id}/stats -------------------------------------------------
+
+
+class StatsDuration(BaseModel):
+    n: int = Field(description="Jobs concluídos com as duas datas, base da média e dos percentis.")
+    avg_seconds: Optional[float] = None
+    p50_seconds: Optional[float] = Field(None, description="Mediana (nearest rank).")
+    p90_seconds: Optional[float] = Field(None, description="Percentil 90 (nearest rank).")
+
+
+class StatsDurations(BaseModel):
+    total: StatsDuration = Field(description="Da criação à conclusão (fila incluída).")
+    execution: StatsDuration = Field(description="Do início à conclusão; um retry zera o início, então mede a "
+                                                 "última tentativa.")
+
+
+class StatsTotals(BaseModel):
+    jobs: int
+    by_status: Dict[str, int]
+    success_rate: Optional[float] = Field(
+        None, description="completed / (completed + failed + cancelled + partial); null sem job encerrado.")
+    bytes: int
+    bytes_known_jobs: int = Field(description="Jobs com tamanho conhecido (URL e nuvem não têm).")
+    pages: int = Field(description="Só PDFs têm páginas.")
+    media_seconds: float = Field(description="Duração da mídia das transcrições roteadas (fila de engines).")
+    media_seconds_known_jobs: int
+    transcription_jobs: int
+    live_seconds: float = Field(description="Áudio recebido pelas sessões ao vivo.")
+    duration: StatsDurations
+
+
+class StatsKind(BaseModel):
+    kind: Literal["document", "transcription", "image"]
+    jobs: int
+    by_status: Dict[str, int]
+    bytes: int
+    pages: int
+    media_seconds: float
+    duration: StatsDurations
+
+
+class StatsOperation(BaseModel):
+    kind: Literal["document", "transcription", "image"]
+    operation: str = Field(description="document: plain | describe_images | ocr_images | describe_ocr_images; "
+                                       "transcription: file | live; image: describe | ocr | analyze | full | faces.")
+    jobs: int
+    completed: int
+    failed: int
+
+
+class StatsProject(BaseModel):
+    project_id: Optional[str] = Field(None, description="null: jobs sem projeto.")
+    jobs: int
+
+
+class StatsSeriesPoint(BaseModel):
+    bucket: str = Field(description="Dia local (YYYY-MM-DD) ou mês (YYYY-MM).")
+    jobs: int
+    completed: int
+    failed: int
+    by_kind: Dict[str, int]
+    bytes: int
+    pages: int
+    remote_usd: float = Field(description="Gasto liquidado das tentativas criadas no balde.")
+
+
+class StatsRemoteFeature(BaseModel):
+    feature: str
+    settled_usd: float
+    attempts: int
+
+
+class StatsRemoteEngine(BaseModel):
+    engine: str
+    adapter_type: str
+    settled_usd: float
+    attempts: int
+
+
+class StatsRemote(BaseModel):
+    settled_usd: float
+    in_flight_usd: float = Field(description="Reservado das tentativas ainda em andamento.")
+    attempts: int
+    succeeded: int
+    failed: int
+    failed_by_code: Dict[str, int] = Field(description="Falhas por `error_code` do ledger.")
+    by_feature: List[StatsRemoteFeature]
+    by_engine: List[StatsRemoteEngine]
+    by_service_tier: Dict[str, float]
+
+
+class StatsLifetime(BaseModel):
+    jobs_total: int = Field(description="Mesmo número que `jobs_total` de GET /admin/users/{user_id}.")
+    first_job_at: Optional[str] = None
+    last_job_at: Optional[str] = None
+
+
+class StatsApiKeys(BaseModel):
+    used_in_period: int = Field(description="Chaves cujo último uso cai no período: o job não registra a chave.")
+
+
+class AdminUserStats(BaseModel):
+    """
+    Agregados de um usuário no período: só jobs de nível superior (MAIN), nunca uma linha por job.
+    Gasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre o trabalho roteado.
+    """
+    model_config = ConfigDict(populate_by_name=True)
+
+    user_id: str
+    from_: str = Field(alias="from", description="Primeiro dia local do período (YYYY-MM-DD).")
+    to: str = Field(description="Último dia local do período, inclusive.")
+    granularity: Literal["day", "month"]
+    tz: str
+    utc_offset_minutes: int = Field(description="Deslocamento fixo aplicado aos limites e aos baldes.")
+    generated_at: str
+    lifetime: StatsLifetime
+    totals: StatsTotals
+    by_kind: List[StatsKind]
+    by_operation: List[StatsOperation]
+    by_source_type: Dict[str, int]
+    by_service_tier: Dict[str, int]
+    by_project: List[StatsProject]
+    series: List[StatsSeriesPoint]
+    remote: StatsRemote
+    api_keys: StatsApiKeys
+
+
 @router.get("/users", summary="Listar usuários com uso", response_model=AdminUserList)
 def list_users(
     q: Optional[str] = Query(None, max_length=255, description="Filtra por e-mail ou username (contém, sem caixa)"),
@@ -177,6 +306,34 @@ def get_user(
     if detail is None:
         raise refusal(404, "USER_NOT_FOUND", params={"user_id": user_id})
     return detail
+
+
+@router.get("/users/{user_id}/stats", summary="Estatísticas do usuário no período", response_model=AdminUserStats)
+def get_user_stats(
+    user_id: str,
+    start: Optional[date] = Query(None, alias="from", description="Primeiro dia local (YYYY-MM-DD). "
+                                                                   "Padrão: `to` − 29 dias."),
+    end: Optional[date] = Query(None, alias="to", description="Último dia local, inclusive. Padrão: hoje em `tz`."),
+    granularity: Literal["day", "month"] = Query("day"),
+    tz: str = Query(admin_user_stats.DEFAULT_TZ, max_length=64, description="Fuso IANA dos dias e dos baldes."),
+    admin_user=Depends(require("platform.users.read")),
+    db: Session = Depends(get_db),
+):
+    """
+    Agregados dos jobs de nível superior do usuário criados no período: por tipo de trabalho (conversão de
+    documento, transcrição, imagem) e operação, status, origem, nível de serviço e projeto; volume (bytes,
+    páginas, duração de mídia); tempos de processamento dos concluídos (média, p50, p90); a série por dia ou
+    mês; o gasto em engines no período (por funcionalidade, engine e nível) e quantas chaves foram usadas.
+    O período tem no máximo 366 dias; os limites e os baldes usam o deslocamento do fuso no dia `to`.
+    Somente leitura; nenhum nome de arquivo, URL ou texto de erro sai daqui. 422 `INVALID_STATS_RANGE`
+    para `from` depois de `to`, período longo demais ou fuso desconhecido.
+    """
+    if db.get(User, user_id) is None:
+        raise refusal(404, "USER_NOT_FOUND", params={"user_id": user_id})
+    try:
+        return admin_user_stats.stats(db, user_id, start=start, end=end, granularity=granularity, tz=tz)
+    except admin_user_stats.InvalidStatsRange as e:
+        raise refusal(422, "INVALID_STATS_RANGE", e, params={"max_days": admin_user_stats.MAX_DAYS})
 
 
 @router.get("/users/{user_id}/remote-spend", summary="Gasto remoto do usuário no período", response_model=RemoteSpend)

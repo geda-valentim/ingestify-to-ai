@@ -979,6 +979,123 @@
         "x-access": "admin"
       }
     },
+    "/admin/users/{user_id}/stats": {
+      "get": {
+        "tags": [
+          "Admin - Users"
+        ],
+        "summary": "Estatísticas do usuário no período",
+        "description": "Agregados dos jobs de nível superior do usuário criados no período: por tipo de trabalho (conversão de\ndocumento, transcrição, imagem) e operação, status, origem, nível de serviço e projeto; volume (bytes,\npáginas, duração de mídia); tempos de processamento dos concluídos (média, p50, p90); a série por dia ou\nmês; o gasto em engines no período (por funcionalidade, engine e nível) e quantas chaves foram usadas.\nO período tem no máximo 366 dias; os limites e os baldes usam o deslocamento do fuso no dia `to`.\nSomente leitura; nenhum nome de arquivo, URL ou texto de erro sai daqui. 422 `INVALID_STATS_RANGE`\npara `from` depois de `to`, período longo demais ou fuso desconhecido.",
+        "operationId": "get_user_stats_admin_users__user_id__stats_get",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "User Id"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Primeiro dia local (YYYY-MM-DD). Padrão: `to` − 29 dias.",
+              "title": "From"
+            },
+            "description": "Primeiro dia local (YYYY-MM-DD). Padrão: `to` − 29 dias."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Último dia local, inclusive. Padrão: hoje em `tz`.",
+              "title": "To"
+            },
+            "description": "Último dia local, inclusive. Padrão: hoje em `tz`."
+          },
+          {
+            "name": "granularity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "day",
+                "month"
+              ],
+              "type": "string",
+              "default": "day",
+              "title": "Granularity"
+            }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "description": "Fuso IANA dos dias e dos baldes.",
+              "default": "America/Sao_Paulo",
+              "title": "Tz"
+            },
+            "description": "Fuso IANA dos dias e dos baldes."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserStats"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-access": "admin"
+      }
+    },
     "/admin/users/{user_id}/remote-spend": {
       "get": {
         "tags": [
@@ -8878,6 +8995,121 @@
           "pages"
         ],
         "title": "AdminUserRecentUsage"
+      },
+      "AdminUserStats": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "from": {
+            "type": "string",
+            "title": "From",
+            "description": "Primeiro dia local do período (YYYY-MM-DD)."
+          },
+          "to": {
+            "type": "string",
+            "title": "To",
+            "description": "Último dia local do período, inclusive."
+          },
+          "granularity": {
+            "type": "string",
+            "enum": [
+              "day",
+              "month"
+            ],
+            "title": "Granularity"
+          },
+          "tz": {
+            "type": "string",
+            "title": "Tz"
+          },
+          "utc_offset_minutes": {
+            "type": "integer",
+            "title": "Utc Offset Minutes",
+            "description": "Deslocamento fixo aplicado aos limites e aos baldes."
+          },
+          "generated_at": {
+            "type": "string",
+            "title": "Generated At"
+          },
+          "lifetime": {
+            "$ref": "#/components/schemas/StatsLifetime"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/StatsTotals"
+          },
+          "by_kind": {
+            "items": {
+              "$ref": "#/components/schemas/StatsKind"
+            },
+            "type": "array",
+            "title": "By Kind"
+          },
+          "by_operation": {
+            "items": {
+              "$ref": "#/components/schemas/StatsOperation"
+            },
+            "type": "array",
+            "title": "By Operation"
+          },
+          "by_source_type": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Source Type"
+          },
+          "by_service_tier": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Service Tier"
+          },
+          "by_project": {
+            "items": {
+              "$ref": "#/components/schemas/StatsProject"
+            },
+            "type": "array",
+            "title": "By Project"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/StatsSeriesPoint"
+            },
+            "type": "array",
+            "title": "Series"
+          },
+          "remote": {
+            "$ref": "#/components/schemas/StatsRemote"
+          },
+          "api_keys": {
+            "$ref": "#/components/schemas/StatsApiKeys"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "from",
+          "to",
+          "granularity",
+          "tz",
+          "utc_offset_minutes",
+          "generated_at",
+          "lifetime",
+          "totals",
+          "by_kind",
+          "by_operation",
+          "by_source_type",
+          "by_service_tier",
+          "by_project",
+          "series",
+          "remote",
+          "api_keys"
+        ],
+        "title": "AdminUserStats",
+        "description": "Agregados de um usuário no período: só jobs de nível superior (MAIN), nunca uma linha por job.\nGasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre o trabalho roteado."
       },
       "AdminUserSummary": {
         "properties": {
@@ -17916,6 +18148,484 @@
           "window"
         ],
         "title": "SpendCap"
+      },
+      "StatsApiKeys": {
+        "properties": {
+          "used_in_period": {
+            "type": "integer",
+            "title": "Used In Period",
+            "description": "Chaves cujo último uso cai no período: o job não registra a chave."
+          }
+        },
+        "type": "object",
+        "required": [
+          "used_in_period"
+        ],
+        "title": "StatsApiKeys"
+      },
+      "StatsDuration": {
+        "properties": {
+          "n": {
+            "type": "integer",
+            "title": "N",
+            "description": "Jobs concluídos com as duas datas, base da média e dos percentis."
+          },
+          "avg_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Seconds"
+          },
+          "p50_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P50 Seconds",
+            "description": "Mediana (nearest rank)."
+          },
+          "p90_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P90 Seconds",
+            "description": "Percentil 90 (nearest rank)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "n"
+        ],
+        "title": "StatsDuration"
+      },
+      "StatsDurations": {
+        "properties": {
+          "total": {
+            "$ref": "#/components/schemas/StatsDuration",
+            "description": "Da criação à conclusão (fila incluída)."
+          },
+          "execution": {
+            "$ref": "#/components/schemas/StatsDuration",
+            "description": "Do início à conclusão; um retry zera o início, então mede a última tentativa."
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "execution"
+        ],
+        "title": "StatsDurations"
+      },
+      "StatsKind": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "document",
+              "transcription",
+              "image"
+            ],
+            "title": "Kind"
+          },
+          "jobs": {
+            "type": "integer",
+            "title": "Jobs"
+          },
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Status"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          },
+          "pages": {
+            "type": "integer",
+            "title": "Pages"
+          },
+          "media_seconds": {
+            "type": "number",
+            "title": "Media Seconds"
+          },
+          "duration": {
+            "$ref": "#/components/schemas/StatsDurations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "jobs",
+          "by_status",
+          "bytes",
+          "pages",
+          "media_seconds",
+          "duration"
+        ],
+        "title": "StatsKind"
+      },
+      "StatsLifetime": {
+        "properties": {
+          "jobs_total": {
+            "type": "integer",
+            "title": "Jobs Total",
+            "description": "Mesmo número que `jobs_total` de GET /admin/users/{user_id}."
+          },
+          "first_job_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Job At"
+          },
+          "last_job_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Job At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "jobs_total"
+        ],
+        "title": "StatsLifetime"
+      },
+      "StatsOperation": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "document",
+              "transcription",
+              "image"
+            ],
+            "title": "Kind"
+          },
+          "operation": {
+            "type": "string",
+            "title": "Operation",
+            "description": "document: plain | describe_images | ocr_images | describe_ocr_images; transcription: file | live; image: describe | ocr | analyze | full | faces."
+          },
+          "jobs": {
+            "type": "integer",
+            "title": "Jobs"
+          },
+          "completed": {
+            "type": "integer",
+            "title": "Completed"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "operation",
+          "jobs",
+          "completed",
+          "failed"
+        ],
+        "title": "StatsOperation"
+      },
+      "StatsProject": {
+        "properties": {
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id",
+            "description": "null: jobs sem projeto."
+          },
+          "jobs": {
+            "type": "integer",
+            "title": "Jobs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "jobs"
+        ],
+        "title": "StatsProject"
+      },
+      "StatsRemote": {
+        "properties": {
+          "settled_usd": {
+            "type": "number",
+            "title": "Settled Usd"
+          },
+          "in_flight_usd": {
+            "type": "number",
+            "title": "In Flight Usd",
+            "description": "Reservado das tentativas ainda em andamento."
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          },
+          "succeeded": {
+            "type": "integer",
+            "title": "Succeeded"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "failed_by_code": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Failed By Code",
+            "description": "Falhas por `error_code` do ledger."
+          },
+          "by_feature": {
+            "items": {
+              "$ref": "#/components/schemas/StatsRemoteFeature"
+            },
+            "type": "array",
+            "title": "By Feature"
+          },
+          "by_engine": {
+            "items": {
+              "$ref": "#/components/schemas/StatsRemoteEngine"
+            },
+            "type": "array",
+            "title": "By Engine"
+          },
+          "by_service_tier": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "By Service Tier"
+          }
+        },
+        "type": "object",
+        "required": [
+          "settled_usd",
+          "in_flight_usd",
+          "attempts",
+          "succeeded",
+          "failed",
+          "failed_by_code",
+          "by_feature",
+          "by_engine",
+          "by_service_tier"
+        ],
+        "title": "StatsRemote"
+      },
+      "StatsRemoteEngine": {
+        "properties": {
+          "engine": {
+            "type": "string",
+            "title": "Engine"
+          },
+          "adapter_type": {
+            "type": "string",
+            "title": "Adapter Type"
+          },
+          "settled_usd": {
+            "type": "number",
+            "title": "Settled Usd"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "engine",
+          "adapter_type",
+          "settled_usd",
+          "attempts"
+        ],
+        "title": "StatsRemoteEngine"
+      },
+      "StatsRemoteFeature": {
+        "properties": {
+          "feature": {
+            "type": "string",
+            "title": "Feature"
+          },
+          "settled_usd": {
+            "type": "number",
+            "title": "Settled Usd"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "feature",
+          "settled_usd",
+          "attempts"
+        ],
+        "title": "StatsRemoteFeature"
+      },
+      "StatsSeriesPoint": {
+        "properties": {
+          "bucket": {
+            "type": "string",
+            "title": "Bucket",
+            "description": "Dia local (YYYY-MM-DD) ou mês (YYYY-MM)."
+          },
+          "jobs": {
+            "type": "integer",
+            "title": "Jobs"
+          },
+          "completed": {
+            "type": "integer",
+            "title": "Completed"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "by_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Kind"
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          },
+          "pages": {
+            "type": "integer",
+            "title": "Pages"
+          },
+          "remote_usd": {
+            "type": "number",
+            "title": "Remote Usd",
+            "description": "Gasto liquidado das tentativas criadas no balde."
+          }
+        },
+        "type": "object",
+        "required": [
+          "bucket",
+          "jobs",
+          "completed",
+          "failed",
+          "by_kind",
+          "bytes",
+          "pages",
+          "remote_usd"
+        ],
+        "title": "StatsSeriesPoint"
+      },
+      "StatsTotals": {
+        "properties": {
+          "jobs": {
+            "type": "integer",
+            "title": "Jobs"
+          },
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Status"
+          },
+          "success_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Rate",
+            "description": "completed / (completed + failed + cancelled + partial); null sem job encerrado."
+          },
+          "bytes": {
+            "type": "integer",
+            "title": "Bytes"
+          },
+          "bytes_known_jobs": {
+            "type": "integer",
+            "title": "Bytes Known Jobs",
+            "description": "Jobs com tamanho conhecido (URL e nuvem não têm)."
+          },
+          "pages": {
+            "type": "integer",
+            "title": "Pages",
+            "description": "Só PDFs têm páginas."
+          },
+          "media_seconds": {
+            "type": "number",
+            "title": "Media Seconds",
+            "description": "Duração da mídia das transcrições roteadas (fila de engines)."
+          },
+          "media_seconds_known_jobs": {
+            "type": "integer",
+            "title": "Media Seconds Known Jobs"
+          },
+          "transcription_jobs": {
+            "type": "integer",
+            "title": "Transcription Jobs"
+          },
+          "live_seconds": {
+            "type": "number",
+            "title": "Live Seconds",
+            "description": "Áudio recebido pelas sessões ao vivo."
+          },
+          "duration": {
+            "$ref": "#/components/schemas/StatsDurations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "jobs",
+          "by_status",
+          "bytes",
+          "bytes_known_jobs",
+          "pages",
+          "media_seconds",
+          "media_seconds_known_jobs",
+          "transcription_jobs",
+          "live_seconds",
+          "duration"
+        ],
+        "title": "StatsTotals"
       },
       "SubjectState": {
         "properties": {

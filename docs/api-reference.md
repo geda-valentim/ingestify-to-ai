@@ -2,7 +2,7 @@
 
 Gerado do OpenAPI da aplicação por `scripts/generate_api_docs.py`. Não edite este arquivo à mão.
 
-API `1.23.1`: **150 operações HTTP** e **1 WebSocket(s)**.
+API `1.23.1`: **151 operações HTTP** e **1 WebSocket(s)**.
 
 Base pública de desenvolvimento: `https://dev.ingestify.ai/api`. Os caminhos abaixo são relativos à base.
 
@@ -44,6 +44,7 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | POST | `/admin/broker/unacked/{delivery_tag}/requeue` | Administrador (JWT ou API key) | Reenfileirar mensagem órfã do broker |
 | GET | `/admin/users` | Administrador (JWT ou API key) | Listar usuários com uso |
 | GET | `/admin/users/{user_id}` | Administrador (JWT ou API key) | Detalhar usuário |
+| GET | `/admin/users/{user_id}/stats` | Administrador (JWT ou API key) | Estatísticas do usuário no período |
 | GET | `/admin/users/{user_id}/remote-spend` | Administrador (JWT ou API key) | Gasto remoto do usuário no período |
 | PUT | `/admin/users/{user_id}/remote-spend` | Administrador (somente JWT) | Definir teto mensal de gasto remoto do usuário |
 | GET | `/images/faces/capabilities` | JWT ou API key | Modelos, parâmetros e prontidão da análise facial |
@@ -2966,6 +2967,37 @@ Respostas declaradas:
 | 200 | application/json | [AdminUserDetail](#model-adminuserdetail) | Successful Response |
 | 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
 
+### GET /admin/users/{user_id}/stats
+
+Estatísticas do usuário no período
+
+Autorização: **Administrador (JWT ou API key)**. Operation ID: `get_user_stats_admin_users__user_id__stats_get`.
+
+Agregados dos jobs de nível superior do usuário criados no período: por tipo de trabalho (conversão de
+documento, transcrição, imagem) e operação, status, origem, nível de serviço e projeto; volume (bytes,
+páginas, duração de mídia); tempos de processamento dos concluídos (média, p50, p90); a série por dia ou
+mês; o gasto em engines no período (por funcionalidade, engine e nível) e quantas chaves foram usadas.
+O período tem no máximo 366 dias; os limites e os baldes usam o deslocamento do fuso no dia `to`.
+Somente leitura; nenhum nome de arquivo, URL ou texto de erro sai daqui. 422 `INVALID_STATS_RANGE`
+para `from` depois de `to`, período longo demais ou fuso desconhecido.
+
+Parâmetros:
+
+| Nome | Local | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- | --- |
+| `user_id` | path | sim | string |  |  |
+| `from` | query | não | string (date) / null |  | Primeiro dia local (YYYY-MM-DD). Padrão: `to` − 29 dias. |
+| `to` | query | não | string (date) / null |  | Último dia local, inclusive. Padrão: hoje em `tz`. |
+| `granularity` | query | não | string | default="day"; enum=["day", "month"] |  |
+| `tz` | query | não | string | default="America/Sao_Paulo"; maxLength=64 | Fuso IANA dos dias e dos baldes. |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | [AdminUserStats](#model-adminuserstats) | Successful Response |
+| 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error |
+
 ### GET /admin/users/{user_id}/remote-spend
 
 Gasto remoto do usuário no período
@@ -5372,6 +5404,153 @@ Esquema JSON completo:
     "pages"
   ],
   "title": "AdminUserRecentUsage"
+}
+```
+
+<a id="model-adminuserstats"></a>
+
+### AdminUserStats
+
+Agregados de um usuário no período: só jobs de nível superior (MAIN), nunca uma linha por job.
+Gasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre o trabalho roteado.
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `user_id` | sim | string |  |  |
+| `from` | sim | string |  | Primeiro dia local do período (YYYY-MM-DD). |
+| `to` | sim | string |  | Último dia local do período, inclusive. |
+| `granularity` | sim | string | enum=["day", "month"] |  |
+| `tz` | sim | string |  |  |
+| `utc_offset_minutes` | sim | integer |  | Deslocamento fixo aplicado aos limites e aos baldes. |
+| `generated_at` | sim | string |  |  |
+| `lifetime` | sim | [StatsLifetime](#model-statslifetime) |  |  |
+| `totals` | sim | [StatsTotals](#model-statstotals) |  |  |
+| `by_kind` | sim | array de [StatsKind](#model-statskind) |  |  |
+| `by_operation` | sim | array de [StatsOperation](#model-statsoperation) |  |  |
+| `by_source_type` | sim | object | additionalProperties={"type": "integer"} |  |
+| `by_service_tier` | sim | object | additionalProperties={"type": "integer"} |  |
+| `by_project` | sim | array de [StatsProject](#model-statsproject) |  |  |
+| `series` | sim | array de [StatsSeriesPoint](#model-statsseriespoint) |  |  |
+| `remote` | sim | [StatsRemote](#model-statsremote) |  |  |
+| `api_keys` | sim | [StatsApiKeys](#model-statsapikeys) |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "user_id": {
+      "type": "string",
+      "title": "User Id"
+    },
+    "from": {
+      "type": "string",
+      "title": "From",
+      "description": "Primeiro dia local do período (YYYY-MM-DD)."
+    },
+    "to": {
+      "type": "string",
+      "title": "To",
+      "description": "Último dia local do período, inclusive."
+    },
+    "granularity": {
+      "type": "string",
+      "enum": [
+        "day",
+        "month"
+      ],
+      "title": "Granularity"
+    },
+    "tz": {
+      "type": "string",
+      "title": "Tz"
+    },
+    "utc_offset_minutes": {
+      "type": "integer",
+      "title": "Utc Offset Minutes",
+      "description": "Deslocamento fixo aplicado aos limites e aos baldes."
+    },
+    "generated_at": {
+      "type": "string",
+      "title": "Generated At"
+    },
+    "lifetime": {
+      "$ref": "#/components/schemas/StatsLifetime"
+    },
+    "totals": {
+      "$ref": "#/components/schemas/StatsTotals"
+    },
+    "by_kind": {
+      "items": {
+        "$ref": "#/components/schemas/StatsKind"
+      },
+      "type": "array",
+      "title": "By Kind"
+    },
+    "by_operation": {
+      "items": {
+        "$ref": "#/components/schemas/StatsOperation"
+      },
+      "type": "array",
+      "title": "By Operation"
+    },
+    "by_source_type": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": "object",
+      "title": "By Source Type"
+    },
+    "by_service_tier": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": "object",
+      "title": "By Service Tier"
+    },
+    "by_project": {
+      "items": {
+        "$ref": "#/components/schemas/StatsProject"
+      },
+      "type": "array",
+      "title": "By Project"
+    },
+    "series": {
+      "items": {
+        "$ref": "#/components/schemas/StatsSeriesPoint"
+      },
+      "type": "array",
+      "title": "Series"
+    },
+    "remote": {
+      "$ref": "#/components/schemas/StatsRemote"
+    },
+    "api_keys": {
+      "$ref": "#/components/schemas/StatsApiKeys"
+    }
+  },
+  "type": "object",
+  "required": [
+    "user_id",
+    "from",
+    "to",
+    "granularity",
+    "tz",
+    "utc_offset_minutes",
+    "generated_at",
+    "lifetime",
+    "totals",
+    "by_kind",
+    "by_operation",
+    "by_source_type",
+    "by_service_tier",
+    "by_project",
+    "series",
+    "remote",
+    "api_keys"
+  ],
+  "title": "AdminUserStats",
+  "description": "Agregados de um usuário no período: só jobs de nível superior (MAIN), nunca uma linha por job.\nGasto, duração de mídia e tentativas vêm do ledger de engines, que só cobre o trabalho roteado."
 }
 ```
 
@@ -16845,6 +17024,687 @@ Esquema JSON completo:
     "window"
   ],
   "title": "SpendCap"
+}
+```
+
+<a id="model-statsapikeys"></a>
+
+### StatsApiKeys
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `used_in_period` | sim | integer |  | Chaves cujo último uso cai no período: o job não registra a chave. |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "used_in_period": {
+      "type": "integer",
+      "title": "Used In Period",
+      "description": "Chaves cujo último uso cai no período: o job não registra a chave."
+    }
+  },
+  "type": "object",
+  "required": [
+    "used_in_period"
+  ],
+  "title": "StatsApiKeys"
+}
+```
+
+<a id="model-statsduration"></a>
+
+### StatsDuration
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `n` | sim | integer |  | Jobs concluídos com as duas datas, base da média e dos percentis. |
+| `avg_seconds` | não | number / null |  |  |
+| `p50_seconds` | não | number / null |  | Mediana (nearest rank). |
+| `p90_seconds` | não | number / null |  | Percentil 90 (nearest rank). |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "n": {
+      "type": "integer",
+      "title": "N",
+      "description": "Jobs concluídos com as duas datas, base da média e dos percentis."
+    },
+    "avg_seconds": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Avg Seconds"
+    },
+    "p50_seconds": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "P50 Seconds",
+      "description": "Mediana (nearest rank)."
+    },
+    "p90_seconds": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "P90 Seconds",
+      "description": "Percentil 90 (nearest rank)."
+    }
+  },
+  "type": "object",
+  "required": [
+    "n"
+  ],
+  "title": "StatsDuration"
+}
+```
+
+<a id="model-statsdurations"></a>
+
+### StatsDurations
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `total` | sim | [StatsDuration](#model-statsduration) |  | Da criação à conclusão (fila incluída). |
+| `execution` | sim | [StatsDuration](#model-statsduration) |  | Do início à conclusão; um retry zera o início, então mede a última tentativa. |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "total": {
+      "$ref": "#/components/schemas/StatsDuration",
+      "description": "Da criação à conclusão (fila incluída)."
+    },
+    "execution": {
+      "$ref": "#/components/schemas/StatsDuration",
+      "description": "Do início à conclusão; um retry zera o início, então mede a última tentativa."
+    }
+  },
+  "type": "object",
+  "required": [
+    "total",
+    "execution"
+  ],
+  "title": "StatsDurations"
+}
+```
+
+<a id="model-statskind"></a>
+
+### StatsKind
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `kind` | sim | string | enum=["document", "transcription", "image"] |  |
+| `jobs` | sim | integer |  |  |
+| `by_status` | sim | object | additionalProperties={"type": "integer"} |  |
+| `bytes` | sim | integer |  |  |
+| `pages` | sim | integer |  |  |
+| `media_seconds` | sim | number |  |  |
+| `duration` | sim | [StatsDurations](#model-statsdurations) |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": [
+        "document",
+        "transcription",
+        "image"
+      ],
+      "title": "Kind"
+    },
+    "jobs": {
+      "type": "integer",
+      "title": "Jobs"
+    },
+    "by_status": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": "object",
+      "title": "By Status"
+    },
+    "bytes": {
+      "type": "integer",
+      "title": "Bytes"
+    },
+    "pages": {
+      "type": "integer",
+      "title": "Pages"
+    },
+    "media_seconds": {
+      "type": "number",
+      "title": "Media Seconds"
+    },
+    "duration": {
+      "$ref": "#/components/schemas/StatsDurations"
+    }
+  },
+  "type": "object",
+  "required": [
+    "kind",
+    "jobs",
+    "by_status",
+    "bytes",
+    "pages",
+    "media_seconds",
+    "duration"
+  ],
+  "title": "StatsKind"
+}
+```
+
+<a id="model-statslifetime"></a>
+
+### StatsLifetime
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `jobs_total` | sim | integer |  | Mesmo número que `jobs_total` de GET /admin/users/{user_id}. |
+| `first_job_at` | não | string / null |  |  |
+| `last_job_at` | não | string / null |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "jobs_total": {
+      "type": "integer",
+      "title": "Jobs Total",
+      "description": "Mesmo número que `jobs_total` de GET /admin/users/{user_id}."
+    },
+    "first_job_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "First Job At"
+    },
+    "last_job_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Last Job At"
+    }
+  },
+  "type": "object",
+  "required": [
+    "jobs_total"
+  ],
+  "title": "StatsLifetime"
+}
+```
+
+<a id="model-statsoperation"></a>
+
+### StatsOperation
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `kind` | sim | string | enum=["document", "transcription", "image"] |  |
+| `operation` | sim | string |  | document: plain &#124; describe_images &#124; ocr_images &#124; describe_ocr_images; transcription: file &#124; live; image: describe &#124; ocr &#124; analyze &#124; full &#124; faces. |
+| `jobs` | sim | integer |  |  |
+| `completed` | sim | integer |  |  |
+| `failed` | sim | integer |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": [
+        "document",
+        "transcription",
+        "image"
+      ],
+      "title": "Kind"
+    },
+    "operation": {
+      "type": "string",
+      "title": "Operation",
+      "description": "document: plain | describe_images | ocr_images | describe_ocr_images; transcription: file | live; image: describe | ocr | analyze | full | faces."
+    },
+    "jobs": {
+      "type": "integer",
+      "title": "Jobs"
+    },
+    "completed": {
+      "type": "integer",
+      "title": "Completed"
+    },
+    "failed": {
+      "type": "integer",
+      "title": "Failed"
+    }
+  },
+  "type": "object",
+  "required": [
+    "kind",
+    "operation",
+    "jobs",
+    "completed",
+    "failed"
+  ],
+  "title": "StatsOperation"
+}
+```
+
+<a id="model-statsproject"></a>
+
+### StatsProject
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `project_id` | não | string / null |  | null: jobs sem projeto. |
+| `jobs` | sim | integer |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "project_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Project Id",
+      "description": "null: jobs sem projeto."
+    },
+    "jobs": {
+      "type": "integer",
+      "title": "Jobs"
+    }
+  },
+  "type": "object",
+  "required": [
+    "jobs"
+  ],
+  "title": "StatsProject"
+}
+```
+
+<a id="model-statsremote"></a>
+
+### StatsRemote
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `settled_usd` | sim | number |  |  |
+| `in_flight_usd` | sim | number |  | Reservado das tentativas ainda em andamento. |
+| `attempts` | sim | integer |  |  |
+| `succeeded` | sim | integer |  |  |
+| `failed` | sim | integer |  |  |
+| `failed_by_code` | sim | object | additionalProperties={"type": "integer"} | Falhas por `error_code` do ledger. |
+| `by_feature` | sim | array de [StatsRemoteFeature](#model-statsremotefeature) |  |  |
+| `by_engine` | sim | array de [StatsRemoteEngine](#model-statsremoteengine) |  |  |
+| `by_service_tier` | sim | object | additionalProperties={"type": "number"} |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "settled_usd": {
+      "type": "number",
+      "title": "Settled Usd"
+    },
+    "in_flight_usd": {
+      "type": "number",
+      "title": "In Flight Usd",
+      "description": "Reservado das tentativas ainda em andamento."
+    },
+    "attempts": {
+      "type": "integer",
+      "title": "Attempts"
+    },
+    "succeeded": {
+      "type": "integer",
+      "title": "Succeeded"
+    },
+    "failed": {
+      "type": "integer",
+      "title": "Failed"
+    },
+    "failed_by_code": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": "object",
+      "title": "Failed By Code",
+      "description": "Falhas por `error_code` do ledger."
+    },
+    "by_feature": {
+      "items": {
+        "$ref": "#/components/schemas/StatsRemoteFeature"
+      },
+      "type": "array",
+      "title": "By Feature"
+    },
+    "by_engine": {
+      "items": {
+        "$ref": "#/components/schemas/StatsRemoteEngine"
+      },
+      "type": "array",
+      "title": "By Engine"
+    },
+    "by_service_tier": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "type": "object",
+      "title": "By Service Tier"
+    }
+  },
+  "type": "object",
+  "required": [
+    "settled_usd",
+    "in_flight_usd",
+    "attempts",
+    "succeeded",
+    "failed",
+    "failed_by_code",
+    "by_feature",
+    "by_engine",
+    "by_service_tier"
+  ],
+  "title": "StatsRemote"
+}
+```
+
+<a id="model-statsremoteengine"></a>
+
+### StatsRemoteEngine
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `engine` | sim | string |  |  |
+| `adapter_type` | sim | string |  |  |
+| `settled_usd` | sim | number |  |  |
+| `attempts` | sim | integer |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "engine": {
+      "type": "string",
+      "title": "Engine"
+    },
+    "adapter_type": {
+      "type": "string",
+      "title": "Adapter Type"
+    },
+    "settled_usd": {
+      "type": "number",
+      "title": "Settled Usd"
+    },
+    "attempts": {
+      "type": "integer",
+      "title": "Attempts"
+    }
+  },
+  "type": "object",
+  "required": [
+    "engine",
+    "adapter_type",
+    "settled_usd",
+    "attempts"
+  ],
+  "title": "StatsRemoteEngine"
+}
+```
+
+<a id="model-statsremotefeature"></a>
+
+### StatsRemoteFeature
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `feature` | sim | string |  |  |
+| `settled_usd` | sim | number |  |  |
+| `attempts` | sim | integer |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "feature": {
+      "type": "string",
+      "title": "Feature"
+    },
+    "settled_usd": {
+      "type": "number",
+      "title": "Settled Usd"
+    },
+    "attempts": {
+      "type": "integer",
+      "title": "Attempts"
+    }
+  },
+  "type": "object",
+  "required": [
+    "feature",
+    "settled_usd",
+    "attempts"
+  ],
+  "title": "StatsRemoteFeature"
+}
+```
+
+<a id="model-statsseriespoint"></a>
+
+### StatsSeriesPoint
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `bucket` | sim | string |  | Dia local (YYYY-MM-DD) ou mês (YYYY-MM). |
+| `jobs` | sim | integer |  |  |
+| `completed` | sim | integer |  |  |
+| `failed` | sim | integer |  |  |
+| `by_kind` | sim | object | additionalProperties={"type": "integer"} |  |
+| `bytes` | sim | integer |  |  |
+| `pages` | sim | integer |  |  |
+| `remote_usd` | sim | number |  | Gasto liquidado das tentativas criadas no balde. |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "bucket": {
+      "type": "string",
+      "title": "Bucket",
+      "description": "Dia local (YYYY-MM-DD) ou mês (YYYY-MM)."
+    },
+    "jobs": {
+      "type": "integer",
+      "title": "Jobs"
+    },
+    "completed": {
+      "type": "integer",
+      "title": "Completed"
+    },
+    "failed": {
+      "type": "integer",
+      "title": "Failed"
+    },
+    "by_kind": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": "object",
+      "title": "By Kind"
+    },
+    "bytes": {
+      "type": "integer",
+      "title": "Bytes"
+    },
+    "pages": {
+      "type": "integer",
+      "title": "Pages"
+    },
+    "remote_usd": {
+      "type": "number",
+      "title": "Remote Usd",
+      "description": "Gasto liquidado das tentativas criadas no balde."
+    }
+  },
+  "type": "object",
+  "required": [
+    "bucket",
+    "jobs",
+    "completed",
+    "failed",
+    "by_kind",
+    "bytes",
+    "pages",
+    "remote_usd"
+  ],
+  "title": "StatsSeriesPoint"
+}
+```
+
+<a id="model-statstotals"></a>
+
+### StatsTotals
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `jobs` | sim | integer |  |  |
+| `by_status` | sim | object | additionalProperties={"type": "integer"} |  |
+| `success_rate` | não | number / null |  | completed / (completed + failed + cancelled + partial); null sem job encerrado. |
+| `bytes` | sim | integer |  |  |
+| `bytes_known_jobs` | sim | integer |  | Jobs com tamanho conhecido (URL e nuvem não têm). |
+| `pages` | sim | integer |  | Só PDFs têm páginas. |
+| `media_seconds` | sim | number |  | Duração da mídia das transcrições roteadas (fila de engines). |
+| `media_seconds_known_jobs` | sim | integer |  |  |
+| `transcription_jobs` | sim | integer |  |  |
+| `live_seconds` | sim | number |  | Áudio recebido pelas sessões ao vivo. |
+| `duration` | sim | [StatsDurations](#model-statsdurations) |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "jobs": {
+      "type": "integer",
+      "title": "Jobs"
+    },
+    "by_status": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": "object",
+      "title": "By Status"
+    },
+    "success_rate": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Success Rate",
+      "description": "completed / (completed + failed + cancelled + partial); null sem job encerrado."
+    },
+    "bytes": {
+      "type": "integer",
+      "title": "Bytes"
+    },
+    "bytes_known_jobs": {
+      "type": "integer",
+      "title": "Bytes Known Jobs",
+      "description": "Jobs com tamanho conhecido (URL e nuvem não têm)."
+    },
+    "pages": {
+      "type": "integer",
+      "title": "Pages",
+      "description": "Só PDFs têm páginas."
+    },
+    "media_seconds": {
+      "type": "number",
+      "title": "Media Seconds",
+      "description": "Duração da mídia das transcrições roteadas (fila de engines)."
+    },
+    "media_seconds_known_jobs": {
+      "type": "integer",
+      "title": "Media Seconds Known Jobs"
+    },
+    "transcription_jobs": {
+      "type": "integer",
+      "title": "Transcription Jobs"
+    },
+    "live_seconds": {
+      "type": "number",
+      "title": "Live Seconds",
+      "description": "Áudio recebido pelas sessões ao vivo."
+    },
+    "duration": {
+      "$ref": "#/components/schemas/StatsDurations"
+    }
+  },
+  "type": "object",
+  "required": [
+    "jobs",
+    "by_status",
+    "bytes",
+    "bytes_known_jobs",
+    "pages",
+    "media_seconds",
+    "media_seconds_known_jobs",
+    "transcription_jobs",
+    "live_seconds",
+    "duration"
+  ],
+  "title": "StatsTotals"
 }
 ```
 
