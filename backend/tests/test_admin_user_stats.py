@@ -532,7 +532,7 @@ def test_a_fixed_number_of_queries(engine, people, db):
         _usage(db, people.alice, modal, actual="0.01", created=start + timedelta(days=15 * i))
     seen.clear()
     s = stats(db, people.alice, start=date(2025, 7, 1), end=date(2026, 6, 30))
-    assert len(seen) == few <= 10
+    assert len(seen) == few <= 12  # 11 aggregate queries, whatever the jobs or days
     assert s["totals"]["jobs"] == 501 and len(s["series"]) == 365
 
 

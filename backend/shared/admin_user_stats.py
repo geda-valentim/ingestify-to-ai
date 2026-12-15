@@ -265,44 +265,39 @@ def _jobs_subquery(db: Session, dialect: str, user_id: str, period: Dict[str, An
             .subquery("j"))
 
 
-def _durations(db: Session, j, dialect: str, *, execution: bool) -> Dict[str, Dict[str, Any]]:
+def _durations(db: Session, j, dialect: str, *, execution: bool, per_kind: bool) -> Dict[str, Dict[str, Any]]:
     """
-    {kind | "all": {n, avg, p50, p90}} of COMPLETED jobs: created -> completed (total)
-    or started -> completed (execution). Nearest-rank percentiles with window
-    functions, one query (a partition per kind plus one over every row).
+    {kind: {n, avg, p50, p90}} (per_kind) or {"all": {...}} of COMPLETED jobs:
+    created -> completed (total) or started -> completed (execution), with
+    nearest-rank percentiles by window functions.
+
+    One ordering per query, on purpose: MariaDB 11.8 numbers a second
+    row_number() whose window orders differently in the order of the first
+    window (seen with PARTITION BY kind next to an unpartitioned window).
+    count/sum over the same partition do not depend on the order.
     """
     start = j.c.started_at if execution else j.c.created_at
     timed = and_(j.c.status == JobStatus.COMPLETED, j.c.completed_at.isnot(None), start.isnot(None))
     d = (db.query(j.c.id.label("id"), j.c.kind.label("kind"),
                   seconds_between(dialect, start, j.c.completed_at).label("secs"))
          .filter(timed).subquery("d"))
+    partition = d.c.kind if per_kind else None
     ranked = (db.query(
         d.c.kind.label("kind"), d.c.secs.label("secs"),
-        func.row_number().over(partition_by=d.c.kind, order_by=(d.c.secs, d.c.id)).label("rn"),
-        func.count(d.c.id).over(partition_by=d.c.kind).label("n"),
-        func.sum(d.c.secs).over(partition_by=d.c.kind).label("total"),
-        func.row_number().over(order_by=(d.c.secs, d.c.id)).label("rn_all"),
-        func.count(d.c.id).over().label("n_all"),
-        func.sum(d.c.secs).over().label("total_all"),
+        func.row_number().over(partition_by=partition, order_by=(d.c.secs, d.c.id)).label("rn"),
+        func.count(d.c.id).over(partition_by=partition).label("n"),
+        func.sum(d.c.secs).over(partition_by=partition).label("total"),
     ).subquery("ranked"))
     r = ranked.c
     out: Dict[str, Dict[str, Any]] = {}
-
-    def slot(key, n, total):
-        s = out.setdefault(key, _empty_duration())
+    for kind, secs, rn, n, total in db.query(r.kind, r.secs, r.rn, r.n, r.total).filter(
+            or_(_nearest_rank(r.rn, r.n, 50), _nearest_rank(r.rn, r.n, 90))).all():
+        s = out.setdefault(kind if per_kind else "all", _empty_duration())
         s["n"] = _int(n)
         s["avg_seconds"] = _round(float(total) / float(n)) if n else None
-        return s
-
-    for kind, secs, rn, n, total, rn_all, n_all, total_all in db.query(
-            r.kind, r.secs, r.rn, r.n, r.total, r.rn_all, r.n_all, r.total_all).filter(or_(
-            _nearest_rank(r.rn, r.n, 50), _nearest_rank(r.rn, r.n, 90),
-            _nearest_rank(r.rn_all, r.n_all, 50), _nearest_rank(r.rn_all, r.n_all, 90))).all():
-        for key, rank, count, total_secs in ((kind, rn, n, total), ("all", rn_all, n_all, total_all)):
-            s = slot(key, count, total_secs)
-            for pct in (50, 90):
-                if rank * 100 >= count * pct and (rank - 1) * 100 < count * pct:
-                    s[f"p{pct}_seconds"] = _round(secs)
+        for pct in (50, 90):
+            if rn * 100 >= n * pct and (rn - 1) * 100 < n * pct:
+                s[f"p{pct}_seconds"] = _round(secs)
     return out
 
 
@@ -410,25 +405,27 @@ def stats(db: Session, user_id: str, *, start: Optional[date] = None, end: Optio
         point["bytes"] += _int(size)
         point["pages"] += _int(pages)
 
-    # 3, 4: durations of completed jobs (total, execution), per kind and overall
-    total_d = _durations(db, j, dialect, execution=False)
-    exec_d = _durations(db, j, dialect, execution=True)
+    # 3-6: durations of completed jobs (total, execution), per kind and overall
+    total_d = {**_durations(db, j, dialect, execution=False, per_kind=True),
+               **_durations(db, j, dialect, execution=False, per_kind=False)}
+    exec_d = {**_durations(db, j, dialect, execution=True, per_kind=True),
+              **_durations(db, j, dialect, execution=True, per_kind=False)}
     totals["duration"] = {"total": total_d.get("all", _empty_duration()),
                           "execution": exec_d.get("all", _empty_duration())}
     for kind, k in by_kind.items():
         k["duration"] = {"total": total_d.get(kind, _empty_duration()),
                          "execution": exec_d.get(kind, _empty_duration())}
 
-    # 5: per project
+    # 7: per project
     by_project = [{"project_id": project_id, "jobs": _int(n)} for project_id, n in
                   db.query(j.c.project_id, func.count(j.c.id)).group_by(j.c.project_id).all()]
     by_project.sort(key=lambda p: (-p["jobs"], p["project_id"] or ""))
 
-    # 6: lifetime, the same filter as the directory's jobs_total
+    # 8: lifetime, the same filter as the directory's jobs_total
     count, first, last = (db.query(func.count(Job.id), func.min(Job.created_at), func.max(Job.created_at))
                           .filter(Job.user_id == user_id, Job.job_type == "MAIN").one())
 
-    # 7, 8: remote engine spend of the period (the ledger) and its series
+    # 9, 10: remote engine spend of the period (the ledger) and its series
     u = _remote(db, dialect, user_id, period)
     settled = u.c.status == "settled"
     amount_settled = case((settled, func.coalesce(u.c.actual, 0)), else_=0)
@@ -475,7 +472,7 @@ def stats(db: Session, user_id: str, *, start: Optional[date] = None, end: Optio
     for point in series.values():
         point["remote_usd"] = _usd(point["remote_usd"])
 
-    # 9: keys last used in the period (a job does not record its key)
+    # 11: keys last used in the period (a job does not record its key)
     keys_used = (db.query(func.count(APIKey.id))
                  .filter(APIKey.user_id == user_id, APIKey.last_used_at >= period["start_utc"],
                          APIKey.last_used_at < period["end_utc"]).scalar())
