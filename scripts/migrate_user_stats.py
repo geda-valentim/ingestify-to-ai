@@ -156,8 +156,7 @@ def main(argv=None):
     if preflight(engine, args.allow_long_transactions, args.skip_version_check):
         return 1
     if args.check:
-        check(engine)
-        return 0
+        return 1 if check(engine) else 0
     if not args.yes and input("Apply step 1 (index + tables) now? [y/N] ").lower() != "y":
         print("Aborted.")
         return 1
