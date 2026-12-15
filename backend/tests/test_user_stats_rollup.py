@@ -685,3 +685,16 @@ def test_the_index_is_on_the_model_and_never_created_at_boot():
 
     assert "ix_jobs_user_type_created" in {i.name for i in Job.__table__.indexes}
     assert all(table != "jobs" for table, _ in database._ADDED_INDEXES.values())
+
+
+def test_the_backfill_starts_at_the_local_day_of_the_oldest_attempt(people, db, factory):
+    """An attempt at 01:00 UTC on June 1 has period_start June 1 but is a São Paulo May 31:
+    with no older MAIN job left, the backfill must still start on May 31 and keep its spend."""
+    a = people.alice
+    modal = _engine(db, "modal_1", "modal")
+    _job(db, a, created=utc("2026-06-10"), started=utc("2026-06-10"), completed=utc("2026-06-10") + timedelta(seconds=5))
+    _usage(db, a, modal, actual="0.05", created=utc("2026-06-01", hour=1))
+    assert backfill.user_range(db, a.id, NOW) == (date(2026, 5, 31), date(2026, 6, 15))
+    assert full_backfill(factory, a.id).completed
+    days = {r.day for r in db.query(UserStatsEngineDaily).filter(UserStatsEngineDaily.user_id == a.id)}
+    assert date(2026, 5, 31) in days

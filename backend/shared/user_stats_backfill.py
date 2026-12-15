@@ -46,14 +46,17 @@ class BackfillResult:
 def user_range(db, user_id: str, now: datetime) -> Optional[Tuple[date, date]]:
     """(first local day with a MAIN job or a ledger row, today); None when the user has neither"""
     first, _last = rollup.first_last(db, user_id)
-    ledger = db.query(func.min(EngineUsage.period_start)).filter(
+    # The rollup buckets an attempt by its created_at (local day), not by period_start, the first
+    # day of the engine's budget period in the engine's zone: a UTC 01:00 attempt on June 1 is a
+    # São Paulo May 31. The lower bound comes from the same timestamp, so no surviving attempt is
+    # left out when the user's oldest jobs were deleted.
+    ledger = db.query(func.min(EngineUsage.created_at)).filter(
         EngineUsage.user_id == user_id, EngineUsage.kind == "job").scalar()
     candidates = []
     if first is not None:
         candidates.append(rollup.local_day(first))
     if ledger is not None:
-        # period_start is the first day of the budget period of the oldest attempt
-        candidates.append(rollup._as_date(ledger))
+        candidates.append(rollup.local_day(ledger))
     if not candidates:
         return None
     return min(candidates), rollup.local_today(now)
