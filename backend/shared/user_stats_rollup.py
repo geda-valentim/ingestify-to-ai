@@ -29,8 +29,11 @@ indexed, ORM-only, blind to deletes and to job_dispatches/live_sessions/engine_u
 Each (user, run of days) is read in one short read-only transaction (three GROUP BY
 queries on the indexes: jobs by ix_jobs_user_type_created, the ledger by user and
 period or created_at) and written in another one on the rollup tables only: delete
-then insert, idempotent. A mark made while reading (dirty_at after the read
-started) survives the write. All timestamps come from Python (UTC), never NOW().
+then insert, idempotent. The read starts with the run's marks (dirty_at per day) and
+the write clears a mark only when it still holds the value that read saw
+(compare-and-clear): a mark committed after the read began, even one written
+before it by a transaction still open then, survives for the next round, with no
+time constant to tune. All timestamps come from Python (UTC), never NOW().
 
 Local days: a run is consecutive days with one UTC offset (bucketed by
 admin_user_stats.bucket_expr) or a single day whose offset changes (bucketed by a
@@ -221,6 +224,7 @@ class RunData:
     durations: Dict[tuple, List[float]] = field(default_factory=dict)
     engines: Dict[tuple, List] = field(default_factory=dict)
     days: Dict[date, Dict[str, int]] = field(default_factory=dict)
+    marks: Dict[date, datetime] = field(default_factory=dict)  # dirty_at seen by the read, per marked day
     jobs: int = 0
 
 
@@ -229,11 +233,20 @@ def _day_state(data: RunData, day: date) -> Dict[str, int]:
 
 
 def read_run(db: Session, user_id: str, run: Run) -> RunData:
-    """The three GROUP BY of one run (facts, durations, ledger), aggregated per rollup key"""
+    """
+    The run's marks, then the three GROUP BY of the run (facts, durations, ledger),
+    aggregated per rollup key. The marks are read first: a mark committed between
+    them and the GROUP BY then makes write_run keep it (one extra recompute), never
+    the other way round, whatever the isolation level.
+    """
     dialect = db.get_bind().dialect.name
+    data = RunData()
+    for day, dirty_at in db.query(UserStatsDay.day, UserStatsDay.dirty_at).filter(
+            UserStatsDay.user_id == user_id, UserStatsDay.day >= run.first, UserStatsDay.day <= run.last,
+            UserStatsDay.dirty_at.isnot(None)):
+        data.marks[_as_date(day)] = dirty_at
     period = {"start_utc": run.start_utc, "end_utc": run.end_utc}
     j = live._jobs_subquery(db, dialect, user_id, period, bucket=_bucket(dialect, Job.created_at, run))
-    data = RunData()
 
     dims = (j.c.bucket, j.c.kind, j.c.status, j.c.source_type, j.c.tier, j.c.project_id, j.c.img_mode,
             j.c.ocr_task, j.c.has_generation, j.c.describe_images, j.c.ocr_images, j.c.live)
@@ -336,9 +349,15 @@ def _upsert(db: Session, table, rows: List[dict], update: Callable[[object], dic
     db.execute(stmt)
 
 
-def write_run(db: Session, user_id: str, run: Run, data: RunData, *, read_started: datetime,
-              now: datetime) -> int:
-    """Replace the rollup rows of (user, run days); returns the rows written. The caller commits."""
+def write_run(db: Session, user_id: str, run: Run, data: RunData, *, now: datetime) -> int:
+    """
+    Replace the rollup rows of (user, run days); returns the rows written. The caller
+    commits. A day's mark is cleared (or its empty row dropped) only when dirty_at
+    still equals what read_run saw (`data.marks`): any other value is a mark made by
+    a change that read may have missed, kept for the next round. The UPDATE and
+    DELETE below are locking reads, so a mark still uncommitted makes them wait for
+    it and then see it.
+    """
     first, last = run.first, run.last
     for model in (UserStatsDaily, UserStatsDurationDaily, UserStatsEngineDaily):
         db.query(model).filter(model.user_id == user_id, model.day >= first, model.day <= last).delete(
@@ -360,20 +379,29 @@ def write_run(db: Session, user_id: str, run: Run, data: RunData, *, read_starte
     keep = [{"user_id": user_id, "day": d, "jobs": s["jobs"], "open_jobs": s["open_jobs"],
              "open_attempts": s["open_attempts"], "dirty_at": None, "computed_at": now}
             for d, s in sorted(data.days.items()) if s["jobs"] or d in engine_days]
+    # An existing row keeps its dirty_at here (a new row starts unmarked); the marks
+    # this read covered are cleared just below
     _upsert(db, days_table, keep, lambda new: {
         "jobs": new.jobs, "open_jobs": new.open_jobs, "open_attempts": new.open_attempts,
         "computed_at": new.computed_at,
-        # A mark made after this run started reading stays: the next round reads again
-        "dirty_at": case((days_table.c.dirty_at > read_started, days_table.c.dirty_at), else_=None),
     })
-    # Days left with nothing (every job deleted) drop their row, unless marked meanwhile
     kept = {r["day"] for r in keep}
+    seen = [(d, at) for d, at in sorted(data.marks.items()) if d in kept]
+    if seen:
+        db.query(UserStatsDay).filter(
+            UserStatsDay.user_id == user_id,
+            or_(*[and_(UserStatsDay.day == d, UserStatsDay.dirty_at == at) for d, at in seen]),
+        ).update({UserStatsDay.dirty_at: None}, synchronize_session=False)
+    # Days left with nothing (every job deleted) drop their row, unless marked since the read
     empty = [d for d in run.days if d not in kept]
     if empty:
-        db.query(UserStatsDay).filter(
-            UserStatsDay.user_id == user_id, UserStatsDay.day.in_(empty),
-            or_(UserStatsDay.dirty_at.is_(None), UserStatsDay.dirty_at <= read_started),
-        ).delete(synchronize_session=False)
+        unmarked = [d for d in empty if d not in data.marks]
+        conditions = [and_(UserStatsDay.day == d, or_(UserStatsDay.dirty_at.is_(None), UserStatsDay.dirty_at == at))
+                      for d, at in sorted(data.marks.items()) if d in empty]
+        if unmarked:
+            conditions.append(and_(UserStatsDay.day.in_(unmarked), UserStatsDay.dirty_at.is_(None)))
+        db.query(UserStatsDay).filter(UserStatsDay.user_id == user_id, or_(*conditions)).delete(
+            synchronize_session=False)
     return len(facts) + len(durations) + len(engines)
 
 
@@ -470,7 +498,7 @@ def recompute_days(session_factory, user_id: str, days: Iterable[date], *, lock:
         if lock is not None and not lock.renew():
             raise LockLost(user_id)
         with session_factory() as db:
-            out.rows += write_run(db, user_id, run, data, read_started=read_started, now=now_fn())
+            out.rows += write_run(db, user_id, run, data, now=now_fn())
             db.commit()
         out.days += len(run.days)
         out.jobs += data.jobs

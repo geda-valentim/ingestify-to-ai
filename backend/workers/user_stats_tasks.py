@@ -25,7 +25,7 @@ from workers.celery_app import celery_app
 logger = logging.getLogger(__name__)
 
 ROLLUP_TIME_LIMIT = 960
-REFRESH_TIME_LIMIT = 330
+REFRESH_TIME_LIMIT = user_stats_refresh.TASK_TIME_LIMIT  # the API reads it to spot a killed task
 RECONCILE_TIME_LIMIT = 300
 
 
@@ -83,7 +83,7 @@ def refresh_user(self, user_id: str):
         user_stats_refresh.mark_running(redis, user_id)
         result = rollup.refresh_user(SessionLocal, redis, user_id)
     except SoftTimeLimitExceeded:
-        user_stats_refresh.mark_failed(redis, user_id, "STATS_REFRESH_TIMEOUT")
+        user_stats_refresh.mark_failed(redis, user_id, user_stats_refresh.TIMEOUT_CODE)
         logger.warning(f"[USER_STATS] refresh of user {user_id} timed out")
         return {"ok": False, "error_code": "STATS_REFRESH_TIMEOUT"}
     except Exception as e:
@@ -93,7 +93,7 @@ def refresh_user(self, user_id: str):
     if result is None:
         # The beat or the backfill is writing this user: wait for it, still queued
         if self.request.retries >= self.max_retries:
-            user_stats_refresh.mark_failed(redis, user_id, "STATS_REFRESH_TIMEOUT")
+            user_stats_refresh.mark_failed(redis, user_id, user_stats_refresh.TIMEOUT_CODE)
             return {"ok": False, "error_code": "STATS_REFRESH_TIMEOUT"}
         user_stats_refresh.mark_queued(redis, user_id)
         raise self.retry(countdown=5)

@@ -1139,7 +1139,7 @@
           "Admin - Users"
         ],
         "summary": "Estado do recálculo forçado das estatísticas do usuário",
-        "description": "Estado do último recálculo forçado: `idle` (nenhum em andamento: terminou ou nunca foi pedido), `queued`,\n`running` ou `failed` (com `error_code`; some em 5 minutos). `computed_at` é o instante até o qual os\nagregados estão completos: quando muda, recarregue as estatísticas.",
+        "description": "Estado do último recálculo forçado: `idle` (nenhum em andamento: terminou ou nunca foi pedido), `queued`,\n`running` ou `failed` (com `error_code`; some em 5 minutos). Um pedido que esperou na fila mais que o prazo\nda mensagem (10 minutos) ou que passou do tempo máximo de execução aparece como `failed` com\n`STATS_REFRESH_TIMEOUT` e pode ser pedido de novo. `computed_at` é o instante até o qual os\nagregados estão completos: quando muda, recarregue as estatísticas.",
         "operationId": "get_user_stats_refresh_admin_users__user_id__stats_refresh_get",
         "security": [
           {

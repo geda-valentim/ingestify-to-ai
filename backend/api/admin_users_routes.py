@@ -406,10 +406,10 @@ def refresh_user_stats(
     db.rollback()  # no transaction stays open while the broker is called
     settings = get_settings()
 
-    def send():
+    def send(task_id: str):
         from workers.celery_app import celery_app
 
-        return celery_app.send_task(user_stats_refresh.TASK, args=[user_id],
+        return celery_app.send_task(user_stats_refresh.TASK, args=[user_id], task_id=task_id,
                                     queue=settings.user_stats_queue or settings.celery_task_default_queue,
                                     expires=user_stats_refresh.TASK_EXPIRES)
 
@@ -432,7 +432,9 @@ def get_user_stats_refresh(
 ):
     """
     Estado do último recálculo forçado: `idle` (nenhum em andamento: terminou ou nunca foi pedido), `queued`,
-    `running` ou `failed` (com `error_code`; some em 5 minutos). `computed_at` é o instante até o qual os
+    `running` ou `failed` (com `error_code`; some em 5 minutos). Um pedido que esperou na fila mais que o prazo
+    da mensagem (10 minutos) ou que passou do tempo máximo de execução aparece como `failed` com
+    `STATS_REFRESH_TIMEOUT` e pode ser pedido de novo. `computed_at` é o instante até o qual os
     agregados estão completos: quando muda, recarregue as estatísticas.
     """
     if db.get(User, user_id) is None:

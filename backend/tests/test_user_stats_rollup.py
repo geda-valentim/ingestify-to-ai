@@ -8,6 +8,7 @@ of ADMIN_STATS_TEST_DB_URL. Redis is fakeredis; nothing is published to a broker
 """
 
 import importlib.util
+import json
 import random
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -217,21 +218,69 @@ def test_a_mark_made_while_reading_survives_the_write(people, db, factory):
     a = people.alice
     _job(db, a, created=utc("2026-06-01"))
     run = rollup.day_runs([date(2026, 6, 1)])[0]
-    read_started = datetime(2026, 6, 15, 12)
+    now = datetime(2026, 6, 15, 12)
     with factory() as s:
         data = rollup.read_run(s, a.id, run)
         s.rollback()
-    marked = read_started + timedelta(seconds=1)
+    assert data.marks == {}
+    marked = now + timedelta(microseconds=123457)
     rollup.mark_job_day(db, a.id, utc("2026-06-01"), now=marked)
     db.commit()
     with factory() as s:
-        rollup.write_run(s, a.id, run, data, read_started=read_started, now=read_started)
+        rollup.write_run(s, a.id, run, data, now=now)
         s.commit()
     assert day_row(db, a.id, date(2026, 6, 1)).dirty_at == marked and day_row(db, a.id, date(2026, 6, 1)).jobs == 1
     with factory() as s:
-        rollup.write_run(s, a.id, run, data, read_started=marked + timedelta(seconds=1), now=marked)
+        data = rollup.read_run(s, a.id, run)  # sees the mark: its write clears it
+        s.rollback()
+    assert data.marks == {date(2026, 6, 1): marked}
+    with factory() as s:
+        rollup.write_run(s, a.id, run, data, now=now)
         s.commit()
     assert day_row(db, a.id, date(2026, 6, 1)).dirty_at is None
+
+
+def test_a_mark_committed_after_the_read_survives_even_when_written_before_it(people, db, factory, fake, monkeypatch):
+    """
+    A retry marks the day (dirty_at = t0) inside its transaction, a round starts
+    reading at t1 > t0 and its snapshot still sees the job closed, then the retry
+    commits at t2 > t1: the write must keep the mark, or the day stays wrong for good.
+    The same for a delete (the day's row would be dropped).
+    """
+    a = people.alice
+    job = _job(db, a, status=JobStatus.FAILED, created=utc("2026-04-10"))
+    other = _job(db, a, created=utc("2026-04-20"))
+    full_backfill(factory, a.id)
+    real = rollup.read_run
+    done = []
+    earlier = NOW - timedelta(hours=1)
+
+    def read_then_commit_the_change(s, user_id, run):
+        data = real(s, user_id, run)
+        if not done:
+            done.append(True)
+            with factory() as w:  # the retry's and the delete's transaction, marked before this read began
+                w.query(Job).filter(Job.id == job.id).update({Job.status: JobStatus.PROCESSING,
+                                                              Job.completed_at: None})
+                rollup.mark_job_day(w, a.id, job.created_at, now=earlier)
+                rollup.mark_job_day(w, a.id, other.created_at, now=earlier)
+                w.query(Job).filter(Job.id == other.id).delete()
+                w.commit()
+        return data
+
+    monkeypatch.setattr(rollup, "read_run", read_then_commit_the_change)
+    days = [date(2026, 4, 10) + timedelta(days=i) for i in range(11)]  # one run: both days
+    rollup.recompute_days(factory, a.id, days, statement_seconds=None, now_fn=clock())
+    assert done
+    # The write's read saw neither mark: both stay, the stale numbers wait for the next round
+    assert day_row(db, a.id, date(2026, 4, 10)).dirty_at == earlier
+    assert day_row(db, a.id, date(2026, 4, 20)).dirty_at == earlier
+    monkeypatch.setattr(rollup, "read_run", real)
+    assert run_round(factory, fake).users == 1
+    assert rolled(db, a.id, date(2026, 4, 10))["totals"]["by_status"]["processing"] == 1
+    assert day_row(db, a.id, date(2026, 4, 10)).dirty_at is None and day_row(db, a.id, date(2026, 4, 10)).open_jobs == 1
+    assert rolled(db, a.id, date(2026, 4, 20))["totals"]["jobs"] == 0
+    assert day_row(db, a.id, date(2026, 4, 20)) is None
 
 
 def test_an_attempt_in_flight_keeps_its_day_open_and_idle_tails_stay_out(people, db, factory, fake):
@@ -335,7 +384,7 @@ def broker(monkeypatch):
     return sent
 
 
-def test_two_clicks_enqueue_one_refresh(people, client, broker):
+def test_two_clicks_enqueue_one_refresh(people, client, broker, redis):
     first = _post(client, people.alice, people.root)
     assert first.status_code == 202
     assert first.json()["state"] == "queued" and first.json()["already_queued"] is False
@@ -346,6 +395,52 @@ def test_two_clicks_enqueue_one_refresh(people, client, broker):
     assert name == "workers.user_stats_tasks.refresh_user" and args == [people.alice.id]
     assert options["expires"] == 600 and options["queue"] == "ingestify"
     assert _get(client, people.alice, people.root).json()["state"] == "queued"
+    # The task id is chosen before publishing and stored by the SET NX itself
+    stored = user_stats_refresh.read(redis, people.alice.id)
+    assert stored["task_id"] == options["task_id"] and len(options["task_id"]) == 32
+
+
+def test_the_api_never_overwrites_what_the_worker_wrote(people, client, monkeypatch, redis):
+    """The worker pops the message and fails before the API thread returns from send_task"""
+    from workers.celery_app import celery_app
+
+    def instant_failure(name, args=None, **options):
+        user_stats_refresh.mark_running(redis, args[0])
+        user_stats_refresh.mark_failed(redis, args[0], "STATS_REFRESH_FAILED")
+        return SimpleNamespace(id=options["task_id"])
+
+    monkeypatch.setattr(celery_app, "send_task", instant_failure)
+    _post(client, people.alice, people.root)
+    state = _get(client, people.alice, people.root).json()
+    assert (state["state"], state["error_code"]) == ("failed", "STATS_REFRESH_FAILED")
+    assert redis.ttl(user_stats_refresh.KEY.format(user_id=people.alice.id)) <= user_stats_refresh.FAILED_TTL
+
+
+def test_a_refresh_that_will_never_report_is_failed_and_can_be_asked_again(people, client, broker, redis):
+    """Behind a backlog longer than TASK_EXPIRES the worker drops the message without running it"""
+    key = user_stats_refresh.KEY.format(user_id=people.alice.id)
+    _post(client, people.alice, people.root)
+    stored = user_stats_refresh.read(redis, people.alice.id)
+
+    def store(**fields):
+        redis.set(key, json.dumps({**stored, **fields}), keepttl=True)
+
+    expired = datetime.utcnow() - timedelta(seconds=user_stats_refresh.TASK_EXPIRES)
+    store(requested_at=expired.isoformat())
+    assert _get(client, people.alice, people.root).json()["state"] == "queued"  # within the grace
+    assert _post(client, people.alice, people.root).json()["already_queued"] is True
+    store(requested_at=(expired - timedelta(seconds=user_stats_refresh.QUEUE_GRACE + 1)).isoformat())
+    state = _get(client, people.alice, people.root).json()
+    assert (state["state"], state["error_code"]) == ("failed", "STATS_REFRESH_TIMEOUT")
+    again = _post(client, people.alice, people.root).json()
+    assert again["state"] == "queued" and again["already_queued"] is False and len(broker) == 2
+    # A worker killed past the hard time limit: the same
+    stored = user_stats_refresh.read(redis, people.alice.id)
+    killed = datetime.utcnow() - timedelta(seconds=user_stats_refresh.TASK_TIME_LIMIT
+                                           + user_stats_refresh.QUEUE_GRACE + 1)
+    store(state="running", started_at=killed.isoformat())
+    assert _get(client, people.alice, people.root).json()["error_code"] == "STATS_REFRESH_TIMEOUT"
+    assert _post(client, people.alice, people.root).json()["already_queued"] is False and len(broker) == 3
 
 
 def test_a_broker_failure_is_503_and_frees_the_button(people, client, monkeypatch, redis):

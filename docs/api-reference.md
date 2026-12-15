@@ -3034,7 +3034,9 @@ Estado do recálculo forçado das estatísticas do usuário
 Autorização: **Administrador (JWT ou API key)**. Operation ID: `get_user_stats_refresh_admin_users__user_id__stats_refresh_get`.
 
 Estado do último recálculo forçado: `idle` (nenhum em andamento: terminou ou nunca foi pedido), `queued`,
-`running` ou `failed` (com `error_code`; some em 5 minutos). `computed_at` é o instante até o qual os
+`running` ou `failed` (com `error_code`; some em 5 minutos). Um pedido que esperou na fila mais que o prazo
+da mensagem (10 minutos) ou que passou do tempo máximo de execução aparece como `failed` com
+`STATS_REFRESH_TIMEOUT` e pode ser pedido de novo. `computed_at` é o instante até o qual os
 agregados estão completos: quando muda, recarregue as estatísticas.
 
 Parâmetros:
