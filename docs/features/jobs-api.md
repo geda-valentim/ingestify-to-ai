@@ -313,6 +313,9 @@ qualquer rota `/images/*` (ver
 Cada pedido pode escolher um nível de serviço. O nível decide a ordem na fila, quanto tempo o item
 pode esperar e, na visão, para qual motor ele pode ir.
 
+Exceção: `/images/analyze` (e `/images/analyze/upload`) roda na hora, sem fila. Ali o nível é aceito
+e aparece na resposta, mas não muda a prioridade, o prazo nem o motor.
+
 | Nível | Fila | Espera máxima | Para que serve |
 |---|---|---|---|
 | `priority` | sai primeiro (3) | a da rota (6 h) | Exige a permissão `engines.service_tier.priority` e pesa ×2 no teto de gasto remoto. |
