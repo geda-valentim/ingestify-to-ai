@@ -335,9 +335,10 @@ O texto de `message` segue `Accept-Language` (inglês por padrão, `pt-BR` sob p
 
 ## Limites e lacunas conhecidas
 
-- `GET /jobs/{id}` e `GET /jobs/{id}/result` dependem do status no Redis: depois de 24 h
-  respondem `404` mesmo com o Markdown guardado no Elasticsearch. `GET /jobs` continua
-  listando o job (vem do MySQL).
+- Depois de 24 h o status sai do Redis. Para o job principal (a linha no MySQL),
+  `GET /jobs/{id}` e `GET /jobs/{id}/result` usam o MySQL e servem o Markdown guardado no
+  Elasticsearch. Se nada foi guardado, `/result` responde `404 RESULT_NOT_FOUND`. Jobs filhos
+  (split, página, merge) não têm linha própria e continuam respondendo `404` depois de 24 h.
 - Não há cancelamento de job.
 - `GET /jobs/{id}/pages/{n}/status` devolve `job_id: "page-{n}"` quando a linha da página
   não tem `page_job_id` (esse valor não é um id endereçável).

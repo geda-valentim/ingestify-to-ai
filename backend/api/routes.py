@@ -1579,10 +1579,10 @@ def _job_status_with_db_fallback(redis_client, job_id: str, owned_job: Optional[
         return status
     return {
         **(status or {}),
-        "type": (owned_job.job_type or "main").lower(),
+        "type": (getattr(owned_job, "job_type", None) or "main").lower(),
         "status": owned_job.status.value,
-        "progress": 100 if owned_job.status == DBJobStatus.COMPLETED else (owned_job.progress or 0),
-        "error": owned_job.error_message,
+        "progress": 100 if owned_job.status == DBJobStatus.COMPLETED else (getattr(owned_job, "progress", None) or 0),
+        "error": getattr(owned_job, "error_message", None),
     }
 
 @router.get("/jobs/{job_id}", summary="Estado do job", response_model=JobStatusResponse)
@@ -2272,8 +2272,10 @@ async def get_job_result(
                     raise _coded(400, "LIVE_SESSION_NOT_COMPLETED")
                 live_generation = live.generation
 
-    # Check job status first
-    status_data = redis_client.get_job_status(job_id)
+    # Check job status first. Redis keeps it for 24 h; after that the MySQL row of a
+    # MAIN job answers (as in GET /jobs/{id}), so an old job still serves its
+    # Markdown from Elasticsearch instead of a 404 the client cannot tell from "gone".
+    status_data = _job_status_with_db_fallback(redis_client, job_id, owned_job)
     if live_generation is not None or (durable_transcription and owned_job.status == DBJobStatus.COMPLETED):
         status_data = {"type": "main", "status": "completed"}
 
