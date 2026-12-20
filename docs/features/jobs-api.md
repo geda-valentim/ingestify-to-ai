@@ -313,8 +313,11 @@ qualquer rota `/images/*` (ver
 Cada pedido pode escolher um nível de serviço. O nível decide a ordem na fila, quanto tempo o item
 pode esperar e, na visão, para qual motor ele pode ir.
 
-Exceção: `/images/analyze` (e `/images/analyze/upload`) roda na hora, sem fila. Ali o nível é aceito
-e aparece na resposta, mas não muda a prioridade, o prazo nem o motor.
+Isso vale quando os níveis estão ligados no servidor (`ENGINE_SERVICE_TIERS_ENABLED=true`) e a
+funcionalidade tem uma rota de motores ativa. Sem isso, o pedido roda como `standard` (níveis
+desligados) ou na fila de sempre (sem rota): o nível fica registrado, mas não muda a ordem nem o
+prazo. Exceção: `/images/analyze` (e `/images/analyze/upload`) roda na hora, sem fila. Ali o nível é
+aceito e aparece na resposta, mas não muda a prioridade, o prazo nem o motor.
 
 | Nível | Fila | Espera máxima | Para que serve |
 |---|---|---|---|
@@ -333,7 +336,8 @@ e aparece na resposta, mas não muda a prioridade, o prazo nem o motor.
 - `flex` só existe sem espera. `/upload`, `/convert` e `/transcribe` já são assíncronos e não têm
   `wait`: não mande nada a mais. Nas rotas de imagem, mande `wait=false`. Em `/images/describe` e
   `/images/ocr` (e nas versões `/upload`) o padrão é `wait=true`, então ali o `wait=false` é
-  obrigatório. Com espera, a resposta é `422 SERVICE_TIER_REQUIRES_ASYNC`.
+  obrigatório. Com os níveis ligados, `flex` com espera responde `422 SERVICE_TIER_REQUIRES_ASYNC`;
+  com os níveis desligados, o pedido é aceito e roda como `standard`.
 - A resposta traz o nível aplicado em `service_tier` e o pedido em `service_tier_requested`.
   `GET /jobs/{job_id}` e `GET /jobs` também trazem `service_tier`.
 - Erros: `422 SERVICE_TIER_INVALID` (valor fora da lista) e `403 SERVICE_TIER_NOT_ALLOWED`
