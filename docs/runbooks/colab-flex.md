@@ -5,8 +5,9 @@ blocos, numa sessão Google Colab curta. A sessão é paga com as unidades de co
 plano Google AI do dono. Os níveis `standard` e `priority` nunca vão ao Colab: eles usam o worker
 local e o Modal, como antes.
 
-Nada disto está ligado em produção até o dono seguir os passos abaixo. Cada passo é uma decisão do
-operador.
+Cada passo abaixo é uma decisão do operador. Em produção, o motor `colab_1` está ativo e na rota
+de visão desde 2026-12-14. O guia do cliente para pedir `flex` está em
+[jobs-api.md](../features/jobs-api.md#níveis-de-serviço-service_tier).
 
 ## Como funciona
 

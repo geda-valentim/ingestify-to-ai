@@ -308,6 +308,75 @@ SOURCE_PURGED` e as imagens `410 SOURCE_PURGED` (`cause: ASSETS_PURGED`). Para a
 qualquer rota `/images/*` (ver
 [vision.md](vision.md#guardar-ou-apagar-a-imagem-original-purge_source)).
 
+## Níveis de serviço (`service_tier`)
+
+Cada pedido pode escolher um nível de serviço. O nível decide a ordem na fila, quanto tempo o item
+pode esperar e, na visão, para qual motor ele pode ir.
+
+Isso vale quando os níveis estão ligados no servidor (`ENGINE_SERVICE_TIERS_ENABLED=true`) e a
+funcionalidade tem uma rota de motores ativa. Sem isso, o pedido roda como `standard` (níveis
+desligados) ou na fila de sempre (sem rota): o nível fica registrado, mas não muda a ordem nem o
+prazo. Exceção: `/images/analyze` (e `/images/analyze/upload`) roda na hora, sem fila. Ali o nível é
+aceito e aparece na resposta, mas não muda a prioridade, o prazo nem o motor.
+
+| Nível | Fila | Espera máxima | Para que serve |
+|---|---|---|---|
+| `priority` | sai primeiro (3) | a da rota (padrão 6 h) | Exige a permissão `engines.service_tier.priority` e pesa ×2 no teto de gasto remoto. |
+| `standard` | normal (5) | a da rota (padrão 6 h) | O padrão. Use quando alguém espera o resultado. |
+| `flex` | sai por último (7) | padrão 12 h; a rota pode mudar | Lotes, reprocessamento e backfill: trabalho que pode esperar horas. |
+| `auto` | — | — | Usa o `default_service_tier` da API key e, sem ele, `standard`. |
+
+### Como pedir
+
+- Mande `service_tier` como campo de formulário em `/upload`, `/convert` e `/transcribe`. Nas
+  rotas de imagem, mande no corpo JSON de `/images/describe`, `/images/ocr`, `/images/analyze` e
+  `/images/faces`, ou como campo de formulário nas versões com arquivo
+  (`/images/describe/upload`, `/images/ocr/upload`, `/images/analyze/upload` e
+  `/images/faces/upload`). A query string não é aceita.
+- `flex` só existe sem espera. `/upload`, `/convert` e `/transcribe` já são assíncronos e não têm
+  `wait`: não mande nada a mais. Nas rotas de imagem, mande `wait=false`. Em `/images/describe` e
+  `/images/ocr` (e nas versões `/upload`) o padrão é `wait=true`, então ali o `wait=false` é
+  obrigatório. Com os níveis ligados, `flex` com espera responde `422 SERVICE_TIER_REQUIRES_ASYNC`;
+  com os níveis desligados, o pedido é aceito e roda como `standard`.
+- A resposta traz o nível aplicado em `service_tier` e o pedido em `service_tier_requested`.
+  `GET /jobs/{job_id}` e `GET /jobs` também trazem `service_tier`.
+- Erros: `422 SERVICE_TIER_INVALID` (valor fora da lista) e, com os níveis ligados,
+  `403 SERVICE_TIER_NOT_ALLOWED` (`priority` sem permissão; com os níveis desligados, o pedido roda
+  como `standard`). Em `/images/*` o código vem em `error_code`; nas outras rotas, em
+  `detail.code`.
+
+### O caminho de um item `flex`
+
+1. A API cria o job e responde na hora com o `job_id`.
+2. O item entra na fila com a prioridade mais baixa. O worker local atende todos os níveis, mas
+   sempre pega `priority` e `standard` antes.
+3. **Para qual motor o item vai depende da rota ativa da funcionalidade**, que o operador
+   configura: um passo pode aceitar todos os níveis ou só alguns (`tiers`). As regras abaixo
+   descrevem as rotas desta instalação em 2026-12; outra rota pode mandar `flex` para outro motor.
+4. **Visão (`/images/describe`, `/images/ocr` e as versões `/upload`):** além do local, a rota tem
+   um passo só para `flex` (uma sessão Colab com GPU T4). Ele abre a sessão quando há 50 itens `flex` esperando ou
+   quando o mais antigo espera 15 min. Processa blocos de até 64 imagens e fecha depois de 2 min sem
+   trabalho. Se a sessão falhar, os itens voltam para a fila sem se perder. Por isso, mande os lotes
+   `flex` de visão juntos, não um de cada vez.
+5. **Documentos, transcrição e faces:** não há passo só para `flex`. O item vai para os mesmos
+   motores que um `standard` (o local e, se a rota tiver, um passo remoto que aceite todos os
+   níveis), mas sempre depois dos itens `standard` e `priority`.
+6. Com rota ativa, se o item esperar mais que o prazo do `flex` (padrão 12 h), o job falha com `QUEUE_WAIT_EXCEEDED`. Trate essa falha como
+   reenviável.
+
+Não há estado novo nem resultado parcial por causa do nível: os estados são os de [Status](#status).
+Também não há prazo garantido. Com a fila vazia, um `flex` sai tão rápido quanto um `standard`.
+
+### Recomendações para o cliente
+
+- Use `callback_url` (abaixo) em vez de consultar o job em loop. Se consultar, aceite esperar até
+  o prazo do `flex` (padrão 12 h).
+- Separe no seu lado a fila do trabalho `flex` da fila do trabalho urgente, para um lote grande não
+  segurar o resto.
+- Registre o `service_tier` da resposta para conferir o nível aplicado.
+- Enquanto os níveis estão desligados no servidor (`ENGINE_SERVICE_TIERS_ENABLED=false`), todo
+  pedido válido roda como `standard`.
+
 ## Webhook de conclusão (`callback_url`)
 
 Em vez de consultar o job em loop, passe `callback_url` (https) no `/upload`, `/convert` ou
