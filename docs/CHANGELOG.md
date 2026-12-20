@@ -2,6 +2,20 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: resultado de jobs antigos depois da expiração do cache (API 1.24.1)
+
+**Por que é patch:** correção de bug; nenhum campo ou código novo.
+
+**Corrigido (#183)**
+- `GET /jobs/{id}/result` de um job concluído há mais de 24 h respondia 404
+  `JOB_NOT_FOUND_OR_EXPIRED`, embora `GET /jobs/{id}` dissesse `completed` e o Markdown estivesse no
+  Elasticsearch. Agora o status vem do banco quando o Redis expirou, e o resultado é servido do
+  Elasticsearch (ou do MinIO). Afeta quem reutiliza jobs antigos (por exemplo, por tag ou checksum).
+- Sem resultado guardado, a resposta é 404 `RESULT_NOT_FOUND`; um job que falhou responde
+  `JOB_FAILED`, como antes.
+
+**Implantação:** só a API.
+
 ## 2026-12: estatísticas por usuário no perfil admin (API 1.24.0)
 
 **Por que é minor:** endpoints novos e um código de erro novo; nada existente muda de forma.
