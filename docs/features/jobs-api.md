@@ -322,12 +322,15 @@ pode esperar e, na visão, para qual motor ele pode ir.
 
 ### Como pedir
 
-- Mande `service_tier` como campo de formulário em `/upload`, `/convert` e `/transcribe`, ou no
-  corpo (JSON ou formulário) em `/images/describe`, `/images/ocr`, `/images/analyze` e
-  `/images/faces`. A query string não é aceita.
-- `flex` só existe sem espera. Mande `wait=false`. Atenção: em `/images/describe` e `/images/ocr` o
-  padrão é `wait=true`, então ali o `wait=false` é obrigatório. Com espera, a resposta é
-  `422 SERVICE_TIER_REQUIRES_ASYNC`.
+- Mande `service_tier` como campo de formulário em `/upload`, `/convert` e `/transcribe`. Nas
+  rotas de imagem, mande no corpo JSON de `/images/describe`, `/images/ocr`, `/images/analyze` e
+  `/images/faces`, ou como campo de formulário nas versões com arquivo
+  (`/images/describe/upload`, `/images/ocr/upload`, `/images/analyze/upload` e
+  `/images/faces/upload`). A query string não é aceita.
+- `flex` só existe sem espera. `/upload`, `/convert` e `/transcribe` já são assíncronos e não têm
+  `wait`: não mande nada a mais. Nas rotas de imagem, mande `wait=false`. Em `/images/describe` e
+  `/images/ocr` (e nas versões `/upload`) o padrão é `wait=true`, então ali o `wait=false` é
+  obrigatório. Com espera, a resposta é `422 SERVICE_TIER_REQUIRES_ASYNC`.
 - A resposta traz o nível aplicado em `service_tier` e o pedido em `service_tier_requested`.
   `GET /jobs/{job_id}` e `GET /jobs` também trazem `service_tier`.
 - Erros: `422 SERVICE_TIER_INVALID` (valor fora da lista) e `403 SERVICE_TIER_NOT_ALLOWED`
@@ -339,7 +342,7 @@ pode esperar e, na visão, para qual motor ele pode ir.
 1. A API cria o job e responde na hora com o `job_id`.
 2. O item entra na fila com a prioridade mais baixa. O worker local atende todos os níveis, mas
    sempre pega `priority` e `standard` antes.
-3. **Visão (`/images/describe` e `/images/ocr`):** além do local, a rota tem um motor só para
+3. **Visão (`/images/describe`, `/images/ocr` e as versões `/upload`):** além do local, a rota tem um motor só para
    `flex` (uma sessão Colab com GPU T4). Ele abre a sessão quando há 50 itens `flex` esperando ou
    quando o mais antigo espera 15 min. Processa blocos de até 64 imagens e fecha depois de 2 min sem
    trabalho. Se a sessão falhar, os itens voltam para a fila sem se perder. Por isso, mande os lotes
