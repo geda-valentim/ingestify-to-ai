@@ -321,9 +321,9 @@ aceito e aparece na resposta, mas não muda a prioridade, o prazo nem o motor.
 
 | Nível | Fila | Espera máxima | Para que serve |
 |---|---|---|---|
-| `priority` | sai primeiro (3) | a da rota (6 h) | Exige a permissão `engines.service_tier.priority` e pesa ×2 no teto de gasto remoto. |
-| `standard` | normal (5) | a da rota (6 h) | O padrão. Use quando alguém espera o resultado. |
-| `flex` | sai por último (7) | 12 h | Lotes, reprocessamento e backfill: trabalho que pode esperar horas. |
+| `priority` | sai primeiro (3) | a da rota (padrão 6 h) | Exige a permissão `engines.service_tier.priority` e pesa ×2 no teto de gasto remoto. |
+| `standard` | normal (5) | a da rota (padrão 6 h) | O padrão. Use quando alguém espera o resultado. |
+| `flex` | sai por último (7) | padrão 12 h; a rota pode mudar | Lotes, reprocessamento e backfill: trabalho que pode esperar horas. |
 | `auto` | — | — | Usa o `default_service_tier` da API key e, sem ele, `standard`. |
 
 ### Como pedir
@@ -340,8 +340,9 @@ aceito e aparece na resposta, mas não muda a prioridade, o prazo nem o motor.
   com os níveis desligados, o pedido é aceito e roda como `standard`.
 - A resposta traz o nível aplicado em `service_tier` e o pedido em `service_tier_requested`.
   `GET /jobs/{job_id}` e `GET /jobs` também trazem `service_tier`.
-- Erros: `422 SERVICE_TIER_INVALID` (valor fora da lista) e `403 SERVICE_TIER_NOT_ALLOWED`
-  (`priority` sem permissão). Em `/images/*` o código vem em `error_code`; nas outras rotas, em
+- Erros: `422 SERVICE_TIER_INVALID` (valor fora da lista) e, com os níveis ligados,
+  `403 SERVICE_TIER_NOT_ALLOWED` (`priority` sem permissão; com os níveis desligados, o pedido roda
+  como `standard`). Em `/images/*` o código vem em `error_code`; nas outras rotas, em
   `detail.code`.
 
 ### O caminho de um item `flex`
@@ -349,14 +350,18 @@ aceito e aparece na resposta, mas não muda a prioridade, o prazo nem o motor.
 1. A API cria o job e responde na hora com o `job_id`.
 2. O item entra na fila com a prioridade mais baixa. O worker local atende todos os níveis, mas
    sempre pega `priority` e `standard` antes.
-3. **Visão (`/images/describe`, `/images/ocr` e as versões `/upload`):** além do local, a rota tem um motor só para
-   `flex` (uma sessão Colab com GPU T4). Ele abre a sessão quando há 50 itens `flex` esperando ou
+3. **Para qual motor o item vai depende da rota ativa da funcionalidade**, que o operador
+   configura: um passo pode aceitar todos os níveis ou só alguns (`tiers`). As regras abaixo
+   descrevem as rotas desta instalação em 2026-12; outra rota pode mandar `flex` para outro motor.
+4. **Visão (`/images/describe`, `/images/ocr` e as versões `/upload`):** além do local, a rota tem
+   um passo só para `flex` (uma sessão Colab com GPU T4). Ele abre a sessão quando há 50 itens `flex` esperando ou
    quando o mais antigo espera 15 min. Processa blocos de até 64 imagens e fecha depois de 2 min sem
    trabalho. Se a sessão falhar, os itens voltam para a fila sem se perder. Por isso, mande os lotes
    `flex` de visão juntos, não um de cada vez.
-4. **Documentos, transcrição e faces:** o `flex` muda só a prioridade e o prazo. O item roda no
-   worker local quando não há nada `standard` ou `priority` esperando.
-5. Se o item esperar mais de 12 h, o job falha com `QUEUE_WAIT_EXCEEDED`. Trate essa falha como
+5. **Documentos, transcrição e faces:** não há passo só para `flex`. O item vai para os mesmos
+   motores que um `standard` (o local e, se a rota tiver, um passo remoto que aceite todos os
+   níveis), mas sempre depois dos itens `standard` e `priority`.
+6. Se o item esperar mais que o prazo do `flex` (padrão 12 h), o job falha com `QUEUE_WAIT_EXCEEDED`. Trate essa falha como
    reenviável.
 
 Não há estado novo nem resultado parcial por causa do nível: os estados são os de [Status](#status).
@@ -365,7 +370,7 @@ Também não há prazo garantido. Com a fila vazia, um `flex` sai tão rápido q
 ### Recomendações para o cliente
 
 - Use `callback_url` (abaixo) em vez de consultar o job em loop. Se consultar, aceite esperar até
-  12 h.
+  o prazo do `flex` (padrão 12 h).
 - Separe no seu lado a fila do trabalho `flex` da fila do trabalho urgente, para um lote grande não
   segurar o resto.
 - Registre o `service_tier` da resposta para conferir o nível aplicado.
