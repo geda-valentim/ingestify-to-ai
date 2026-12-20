@@ -361,7 +361,7 @@ aceito e aparece na resposta, mas não muda a prioridade, o prazo nem o motor.
 5. **Documentos, transcrição e faces:** não há passo só para `flex`. O item vai para os mesmos
    motores que um `standard` (o local e, se a rota tiver, um passo remoto que aceite todos os
    níveis), mas sempre depois dos itens `standard` e `priority`.
-6. Se o item esperar mais que o prazo do `flex` (padrão 12 h), o job falha com `QUEUE_WAIT_EXCEEDED`. Trate essa falha como
+6. Com rota ativa, se o item esperar mais que o prazo do `flex` (padrão 12 h), o job falha com `QUEUE_WAIT_EXCEEDED`. Trate essa falha como
    reenviável.
 
 Não há estado novo nem resultado parcial por causa do nível: os estados são os de [Status](#status).
