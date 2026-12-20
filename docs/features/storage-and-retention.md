@@ -116,7 +116,8 @@ Serviço `beat` do compose; agenda definida em
 - **Nada expira no MinIO** (não há política de lifecycle) e `DELETE /jobs/{id}` só apaga
   objetos de transcrição. Originais, PDFs e Markdown por página de documentos ficam para
   sempre.
-- `GET /jobs/{id}` depende do status no Redis (24 h); após isso responde `404`, embora o
-  job continue no MySQL e o Markdown no Elasticsearch.
+- Jobs filhos (split, página, merge) dependem do status no Redis (24 h); depois disso
+  `GET /jobs/{id}` responde `404`. O job principal usa o MySQL e o Elasticsearch e continua
+  respondendo, inclusive em `GET /jobs/{id}/result`.
 - `cleanup_old_jobs` ainda tenta apagar chaves antigas `job:{id}:page:{n}` que nada mais
   escreve (inofensivo).
