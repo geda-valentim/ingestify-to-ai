@@ -115,6 +115,11 @@ _PT = {
         "e envie a nova versão.",
         ["fix_input"],
     ),
+    "AUDIO_LANGUAGE_INVALID": (
+        "O idioma informado para a transcrição não é aceito. Use só o código do idioma, sem a região, "
+        "como pt, en ou es (pt, não pt-BR), ou deixe em branco para detectar automaticamente.",
+        ["fix_input"],
+    ),
     "FIGURES_FAILED": (
         "A conversão terminou, mas não foi possível concluir a etapa de descrição/OCR "
         "das figuras (describe_images / ocr_images) depois das novas tentativas "

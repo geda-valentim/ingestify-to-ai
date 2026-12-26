@@ -44,6 +44,10 @@ EN = {
         "This audio or video format is not accepted. Export the recording as MP3, WAV, M4A or MP4 "
         "and upload the new version."
     ),
+    "AUDIO_LANGUAGE_INVALID": (
+        "The language given for the transcription is not accepted. Use only the language code, without "
+        "the region, such as pt, en or es (pt, not pt-BR), or leave it blank to detect it automatically."
+    ),
     "FIGURES_FAILED": (
         "The conversion finished, but the figure description/OCR step (describe_images / "
         "ocr_images) could not be completed after the automatic retries. Upload the file "

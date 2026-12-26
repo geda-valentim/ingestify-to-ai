@@ -2,7 +2,9 @@
 from fastapi import HTTPException
 from fastapi.params import Param, Body
 
+from shared.error_catalog import render
 from shared.transcription import is_media_filename, make_profile, normalize_options, profile_hash
+from shared.transcription_language import REFUSED, TranscriptionLanguageInvalid, normalized
 
 _DOCUMENT_EXTENSIONS = frozenset('.pdf .doc .docx .ppt .pptx .xls .xlsx .html .htm .txt .md .csv .rtf .odt .ods .odp .jpg .jpeg .png .tiff .bmp'.split())
 
@@ -16,6 +18,21 @@ def media_input_kind(filename, mime_type=None):
     if Path(filename or '').suffix.lower() in _DOCUMENT_EXTENSIONS:
         return False
     return None
+
+
+def _checked_language(value, known_media):
+    """
+    The language to enqueue. A document has none, whatever was sent. Media with an
+    unknown one is a 422; a source of unknown kind is accepted and the worker decides.
+    """
+    if known_media is False or isinstance(value, (Param, Body)):
+        return None
+    try:
+        return normalized(value)
+    except TranscriptionLanguageInvalid as refused:
+        if known_media is None:
+            return REFUSED
+        raise HTTPException(422, detail={'code': refused.code, 'message': render(refused.code)}) from None
 
 
 def admission(settings, *, known_media, base_options=None, language=None,
@@ -33,6 +50,8 @@ def admission(settings, *, known_media, base_options=None, language=None,
         # Direct Python callers in existing tests do not resolve FastAPI defaults.
         if value is not None and not isinstance(value, (Param, Body)):
             inputs[key] = value
+    if 'language' in inputs:
+        inputs['language'] = _checked_language(inputs['language'], known_media)
     try:
         effective = normalize_options(settings, inputs, known_media=known_media)
         if known_media is False:
