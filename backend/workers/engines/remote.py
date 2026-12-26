@@ -61,7 +61,7 @@ from shared.engines import alerts, budget, budget_watch, dispatch, feature_healt
 from shared.engines.capacity import Binding, bindings, deploy_state
 from shared.engines.redact import redact, register_secret
 from shared.models import Engine, EngineUsage, Job, JobDispatch, JobStatus
-from workers.engines import remote_docling, remote_faces, remote_vision
+from workers.engines import remote_docling, remote_faces, remote_vision, transcription_marker
 from workers.engines.base import EngineError, ErrorCode, ExecutionContext
 
 logger = logging.getLogger(__name__)
@@ -326,19 +326,19 @@ class TranscriptionRemote(RemoteFeature):
             from shared.transcription import options_from_profile
             options = options_from_profile(job_row.transcription_profile, options)
         if options.get('transcriber_provider') == 'whisperx':
-            from workers.engines.pipeline import begin_transcription_attempt
+            from workers.engines.pipeline import begin_transcription_attempt, with_transcription_attempt
             options = dict(options, _usage_id=a.usage_id, _usage_holder=a.holder)
             # Provider idempotency survives takeover; publication ownership does
             # not. Each holder writes a fresh immutable object prefix so an old
             # holder's cleanup cannot delete a resumed holder's successful output.
             begin_transcription_attempt(job_id, options, session_factory=a.session_factory)
-            from workers.engines.pipeline import with_transcription_attempt
             raw_progress, raw_segments = ctx.on_progress, ctx.on_segments
             ctx.on_progress = lambda *args: with_transcription_attempt(job_id, options,
                 lambda: raw_progress(*args), session_factory=a.session_factory)
             ctx.on_segments = lambda *args: with_transcription_attempt(job_id, options,
                 lambda: raw_segments(*args), session_factory=a.session_factory)
         a.options = options
+        ctx.on_segments = transcription_marker.on_segments(job_id, ctx.on_segments, session_factory=a.session_factory)
 
     def resolve_input(self, a: Attempt, job_row: Job) -> Path:
         return _resolve_media(job_row, a.kwargs.get("source"))
@@ -356,10 +356,10 @@ class TranscriptionRemote(RemoteFeature):
         return {"max_media_bytes": max_bytes} if max_bytes else {}
 
     def finish(self, a: Attempt, path: Path, result) -> Optional[Tuple[str, str]]:
-        (a.finish or _finish)(a.job_id, result.output, options=a.options, file_path=path,
+        transcription_marker.mark_finished(a.job_id, result.output, session_factory=a.session_factory)
+        (a.finish or _finish)(a.job_id, result.output, options=a.options, file_path=path, es_client=a.es_client,
                               processing_seconds=round(result.usage.measured_seconds, 1),
-                              compute_type=result.usage.units.get("compute_type"), redis_client=a.redis_client,
-                              es_client=a.es_client)
+                              compute_type=result.usage.units.get("compute_type"), redis_client=a.redis_client)
         return None
 
 

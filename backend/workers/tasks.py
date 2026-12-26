@@ -35,7 +35,7 @@ from shared.pdf_splitter import PDFSplitter, should_split_pdf
 from shared.engines.media import AUDIO_EXTENSIONS
 from shared import conversion_assets
 # Moved to workers.engines.pipeline; the old names stay importable from here
-from workers.engines import page_pipeline
+from workers.engines import page_pipeline, transcription_marker
 from workers.engines.pipeline import (  # noqa: F401
     finish_transcription,
     purge_audio_source as _purge_audio_source,
@@ -448,17 +448,15 @@ def _transcribe_audio(job_id: str, file_path: Path, options: dict, redis_client,
     # Uses the GPU when available (detected once per worker) and falls back to CPU
     transcription_started = time.monotonic()
     result, transcriber = transcribe_with_gpu_fallback(
-        file_path,
-        transcription_options,
-        force_provider=provider_override,
-        on_progress=progress_callback,
+        file_path, transcription_options, force_provider=provider_override,
+        on_progress=transcription_marker.on_progress(job_id, progress_callback, session_factory=SessionLocal),
     )
     processing_seconds = round(time.monotonic() - transcription_started, 1)
 
     logger.info(
         f"[MAIN JOB {job_id}] Transcription complete with {transcriber.__class__.__name__} "
         f"on {result.get('device')}: {result['word_count']} words, "
-        f"{result['duration']:.2f}s, language={result['language']}"
+        f"{result['duration'] or 0:.2f}s, language={result['language']}"
     )
     if strict:
         if not with_transcription_attempt(job_id, options,
@@ -470,6 +468,7 @@ def _transcribe_audio(job_id: str, file_path: Path, options: dict, redis_client,
     if guard is not None and not guard():
         raise _AttemptNoLongerWanted(job_id)
 
+    transcription_marker.mark_finished(job_id, result, session_factory=SessionLocal)  # before COMPLETED
     finish_transcription(
         job_id,
         result,

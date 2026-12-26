@@ -99,7 +99,7 @@ class OpenAIAPITranscriber(AudioTranscriber):
             if response_format == "verbose_json":
                 full_text = transcript.text.strip()
                 detected_language = getattr(transcript, 'language', 'unknown')
-                duration = getattr(transcript, 'duration', 0.0)
+                duration = getattr(transcript, 'duration', None)  # None: the answer did not say
 
                 # Format segments
                 formatted_segments = []
@@ -141,7 +141,7 @@ class OpenAIAPITranscriber(AudioTranscriber):
 
                 logger.info(
                     f"Transcription complete via API: {word_count} words, "
-                    f"{duration:.2f}s duration, language={detected_language}"
+                    f"{'unknown' if duration is None else format(duration, '.2f') + 's'} duration, language={detected_language}"
                 )
 
                 return result
