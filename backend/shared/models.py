@@ -136,7 +136,11 @@ class Job(Base):
         Index(JOBS_PROJECT_INDEX, *JOBS_PROJECT_INDEX_COLUMNS),
         # The user statistics rollup reads one user's MAIN jobs of a range of days
         Index(JOBS_USER_STATS_INDEX, *JOBS_USER_STATS_INDEX_COLUMNS),
+        # The worker proved the file is media (spec 0028, shared/transcription_jobs.py).
+        # In the table but not mapped: a worker may run before the API adds the column.
+        Column("is_transcription", Boolean, nullable=True),
     )
+    __mapper_args__ = {"exclude_properties": ["is_transcription"]}
 
     id = Column(String(36), primary_key=True, default=generate_uuid)  # job_id
     user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), index=True)

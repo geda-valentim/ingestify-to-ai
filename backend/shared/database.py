@@ -131,6 +131,8 @@ _ADDED_COLUMNS = {
         "webhook_state": "JSON NULL",
         # alembic c3f30030a1b2: applied service tier (spec 0025); NULL reads as standard
         "service_tier": "VARCHAR(16) NULL",
+        # alembic e6f50028b7d1: the file was proven to be media (spec 0028); not mapped on Job
+        "is_transcription": "BOOLEAN NULL",
     },
     "api_keys": {
         "default_service_tier": "VARCHAR(16) NULL",  # alembic c3f30030a1b2 (spec 0025)

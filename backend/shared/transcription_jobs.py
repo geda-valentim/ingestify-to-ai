@@ -1,0 +1,48 @@
+"""
+Which jobs are transcriptions, for authorization (spec 0028).
+
+One rule, in Python and in SQL; the two are tested on the same rows:
+
+    source_type = 'audio'
+    OR is_transcription
+    OR (transcript_attempt_id IS NOT NULL AND status = 'completed')
+
+- `source_type = 'audio'`: `/transcribe` and live sessions, from their creation.
+- `is_transcription`: written by the worker once the file is proven to be media
+  (workers/engines/transcription_marker.py).
+- `transcript_attempt_id` is set before the file is decoded, so it only counts on a
+  completed job. It covers whisperx transcriptions older than the marker.
+
+The MIME type is left out on purpose: the client declares it. `GET /jobs?kind=` and
+the admin statistics keep their own, broader definitions, which authorize nothing.
+"""
+
+from typing import Optional
+
+from sqlalchemy import and_, false, func, or_
+
+from shared.models import Job, JobStatus
+
+# Not an attribute of Job: a worker may run before the API adds the column
+IS_TRANSCRIPTION = Job.__table__.c.is_transcription
+
+
+def is_transcription_job(job: Job, marker: Optional[bool]) -> bool:
+    """`marker` is the job's `is_transcription` column, read apart (it is not mapped)"""
+    return bool(
+        job.source_type == "audio"
+        or marker
+        or (job.transcript_attempt_id is not None and job.status == JobStatus.COMPLETED)
+    )
+
+
+def transcription_jobs_clause():
+    """The same rule as a WHERE clause on `jobs`. Never NULL, so it can be negated."""
+    return func.coalesce(
+        or_(
+            Job.source_type == "audio",
+            IS_TRANSCRIPTION.is_(True),
+            and_(Job.transcript_attempt_id.isnot(None), Job.status == JobStatus.COMPLETED),
+        ),
+        false(),
+    )
