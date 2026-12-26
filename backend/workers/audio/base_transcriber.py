@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 import logging
 
+from shared.media_containers import check_container
+
 logger = logging.getLogger(__name__)
 
 
@@ -157,17 +159,19 @@ class AudioTranscriber(ABC):
 
     def _validate_audio_file(self, audio_path: Path) -> None:
         """
-        Validate that audio file exists and has supported format
+        Validate that audio file exists and has supported format, before anything decodes it
 
         Args:
             audio_path: Path to audio file
 
         Raises:
             FileNotFoundError: If file doesn't exist
+            MediaContainerUnsupported: If the content is not an accepted media container (never retried)
             ValueError: If format is not supported
         """
         if not audio_path.exists():
             raise FileNotFoundError(f"Audio file not found: {audio_path}")
+        check_container(audio_path)
 
         extension = audio_path.suffix.lower().lstrip('.')
         if extension not in self.supported_formats():
