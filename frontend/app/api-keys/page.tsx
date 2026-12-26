@@ -225,11 +225,11 @@ export default function ApiKeysPage() {
                     aria-describedby="expires-hint"
                   />
                   {expiryInvalid ? (
-                    <p id="expires-hint" role="alert" className="text-xs text-destructive">
+                    <p key="error" id="expires-hint" role="alert" className="text-xs text-destructive">
                       Enter a whole number of days from {MIN_EXPIRY_DAYS} to {MAX_EXPIRY_DAYS}
                     </p>
                   ) : (
-                    <p id="expires-hint" className="text-xs text-muted-foreground">
+                    <p key="hint" id="expires-hint" className="text-xs text-muted-foreground">
                       Leave at 30 days or set to 365 for long-term keys
                     </p>
                   )}

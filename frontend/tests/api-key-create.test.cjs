@@ -11,6 +11,8 @@ const read = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8")
 const page = read("app/api-keys/page.tsx");
 assert.match(page, /buildApiKeyRequest\(newKeyName, expiresInDays, newKeyProject\)/, "the page sends the lifetime typed");
 assert.match(page, /disabled=\{[^}]*expiryInvalid[^}]*\}/, "Create Key is blocked while the lifetime is invalid");
+assert.match(page, /\{expiryInvalid \? \(\s*<p[^>]*role="alert"/, "the field says why");
+assert.match(page, /onSuccess: \(data\) => \{[^}]*setExpiresInDays\(DEFAULT_EXPIRY_DAYS\)/, "back to the default after creating");
 assert.doesNotMatch(page, /parseInt\(/, "the field keeps the raw text");
 assert.equal(page.match(/createMutation\.mutate\(/g).length, 1, "no other path creates a key");
 
