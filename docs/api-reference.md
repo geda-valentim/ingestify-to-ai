@@ -642,7 +642,7 @@ Respostas declaradas:
 | 400 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_EMPTY` |
 | 403 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED` |
 | 413 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_TOO_LARGE` |
-| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
+| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `AUDIO_LANGUAGE_INVALID`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
 | 500 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `JOB_CREATE_FAILED` |
 | 503 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `QUEUE_UNAVAILABLE`, `DATABASE_UNAVAILABLE`, `DIARIZATION_NOT_READY` |
 | 404 | — | objeto livre | `project_id` / `folder_id` inexistente ou de outro usuário (texto, igual ao 404 de job) |
@@ -671,7 +671,7 @@ JSON com segmentos. Escolha o formato em `GET /jobs/{job_id}/result?format=vtt`
 - `file`: Arquivo de áudio ou vídeo para transcrição
 - `name`: Nome de identificação opcional
 - `tags`: Tags do job, separadas por vírgula (ex: `focus,aula`)
-- `language`: Código de idioma ISO 639-1 (ex: 'en', 'pt', 'es'). Auto-detecta se não fornecido
+- `language`: Código de idioma (ex: 'en', 'pt', 'es'); outro valor: 422 `AUDIO_LANGUAGE_INVALID`. Auto-detecta se não fornecido
 - `include_timestamps`: Adicionar marcadores de tempo [MM:SS] na transcrição
 - `include_word_timestamps`: Adicionar timestamps em cada palavra (mais detalhado)
 - `output_format`: Formato padrão do resultado (`markdown`, `vtt`, `srt`, `txt`, `json`)
@@ -774,7 +774,7 @@ Respostas declaradas:
 | 400 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_EMPTY` |
 | 403 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED` |
 | 413 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_TOO_LARGE` |
-| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `UNSUPPORTED_MEDIA_FORMAT`, `INVALID_OUTPUT_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
+| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `UNSUPPORTED_MEDIA_FORMAT`, `INVALID_OUTPUT_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `AUDIO_LANGUAGE_INVALID`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
 | 500 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `JOB_CREATE_FAILED` |
 | 503 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `TRANSCRIPTION_DISABLED`, `QUEUE_UNAVAILABLE`, `DATABASE_UNAVAILABLE`, `DIARIZATION_NOT_READY` |
 | 404 | — | objeto livre | `project_id` / `folder_id` inexistente ou de outro usuário (texto, igual ao 404 de job) |
@@ -892,7 +892,7 @@ Respostas declaradas:
 | 400 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_EMPTY`, `INVALID_SOURCE_TYPE`, `FILE_REQUIRED`, `SOURCE_REQUIRED`, `SOURCE_TOKEN_REQUIRED` |
 | 403 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED` |
 | 413 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_TOO_LARGE` |
-| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
+| 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `INVALID_FILE_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `AUDIO_LANGUAGE_INVALID`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
 | 500 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `JOB_CREATE_FAILED` |
 | 503 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `QUEUE_UNAVAILABLE`, `DATABASE_UNAVAILABLE`, `DIARIZATION_NOT_READY` |
 | 404 | — | objeto livre | `project_id` / `folder_id` inexistente ou de outro usuário (texto, igual ao 404 de job) |
