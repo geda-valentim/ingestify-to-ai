@@ -11,6 +11,13 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { API_URL, apiKeysApi } from "@/lib/api";
+import {
+  buildApiKeyRequest,
+  DEFAULT_EXPIRY_DAYS,
+  MAX_EXPIRY_DAYS,
+  MIN_EXPIRY_DAYS,
+  parseExpiryDays,
+} from "@/lib/api-key-create";
 import { useAuthStore } from "@/lib/store/auth";
 import { loginUrl } from "@/lib/session";
 import { formatApiError, parseApiDate } from "@/lib/utils";
@@ -42,7 +49,7 @@ export default function ApiKeysPage() {
   const hasHydrated = useAuthStore((state) => state._hasHydrated);
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
-  const [expiresInDays, setExpiresInDays] = useState<number>(30);
+  const [expiresInDays, setExpiresInDays] = useState(DEFAULT_EXPIRY_DAYS);
   const [createdKey, setCreatedKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
   const [newKeyProject, setNewKeyProject] = useState<LocationChoice | null>(null);
@@ -68,7 +75,7 @@ export default function ApiKeysPage() {
       setCreatedKey(data.api_key);
       setNewKeyName("");
       setNewKeyProject(null);
-      setExpiresInDays(30);
+      setExpiresInDays(DEFAULT_EXPIRY_DAYS);
       setShowCreateForm(false);
       queryClient.invalidateQueries({ queryKey: ["api-keys", token] });
       // A project typed by name may have just been created.
@@ -95,15 +102,11 @@ export default function ApiKeysPage() {
     },
   });
 
+  const expiryInvalid = parseExpiryDays(expiresInDays) === null;
+
   const handleCreateKey = () => {
-    createMutation.mutate({
-      name: newKeyName,
-      ...(newKeyProject
-        ? newKeyProject.id
-          ? { project_id: newKeyProject.id }
-          : { project: newKeyProject.name }
-        : {}),
-    });
+    const request = buildApiKeyRequest(newKeyName, expiresInDays, newKeyProject);
+    if (request) createMutation.mutate(request);
   };
 
   const handleCopyKey = (key: string) => {
@@ -213,14 +216,23 @@ export default function ApiKeysPage() {
                   <Input
                     id="expires"
                     type="number"
-                    min={1}
-                    max={365}
+                    min={MIN_EXPIRY_DAYS}
+                    max={MAX_EXPIRY_DAYS}
+                    step={1}
                     value={expiresInDays}
-                    onChange={(e) => setExpiresInDays(parseInt(e.target.value))}
+                    onChange={(e) => setExpiresInDays(e.target.value)}
+                    aria-invalid={expiryInvalid || undefined}
+                    aria-describedby="expires-hint"
                   />
-                  <p className="text-xs text-muted-foreground">
-                    Leave at 30 days or set to 365 for long-term keys
-                  </p>
+                  {expiryInvalid ? (
+                    <p key="error" id="expires-hint" role="alert" className="text-xs text-destructive">
+                      Enter a whole number of days from {MIN_EXPIRY_DAYS} to {MAX_EXPIRY_DAYS}
+                    </p>
+                  ) : (
+                    <p key="hint" id="expires-hint" className="text-xs text-muted-foreground">
+                      Leave at 30 days or set to 365 for long-term keys
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="keyProject">Project (Optional)</Label>
@@ -246,7 +258,7 @@ export default function ApiKeysPage() {
                 <div className="flex gap-2">
                   <Button
                     onClick={handleCreateKey}
-                    disabled={!newKeyName || createMutation.isPending}
+                    disabled={!newKeyName || expiryInvalid || createMutation.isPending}
                   >
                     {createMutation.isPending ? "Creating..." : "Create Key"}
                   </Button>
