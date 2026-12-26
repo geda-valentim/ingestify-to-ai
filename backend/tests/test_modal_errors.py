@@ -1,0 +1,206 @@
+"""
+adapters.modal_errors.classify_error (spec 0003, Appendix J): where an exception comes
+from decides which codes it can give. The SDK is not in the test image, so its types are
+rebuilt here by name and module, as of the version pinned in requirements-remote.txt; the
+last test compares them with the real ones where the SDK is installed.
+"""
+
+import importlib.util
+import subprocess
+import sys
+
+import pytest
+
+from tests.test_modal_adapter import TOKEN_ID, adapter, context
+from workers.engines.adapters.modal_errors import classify_error, from_provider
+from workers.engines.base import EngineError, ErrorCode
+from workers.engines.modal_apps import docling_runner, faces_runner, protocol
+from workers.engines.whisperx_core import WhisperXError
+
+
+def _sdk(name, text="", module="modal.exception", base=Exception):
+    return type(name, (base,), {"__module__": module})(text)
+
+
+def _from_container(exc):
+    exc.__line_cache__ = {}  # what the SDK leaves on an exception it rebuilt
+    return exc
+
+
+# (SDK type, text, code): the types a call can raise, whatever they say...
+BY_TYPE = [
+    ("AuthError", "", ErrorCode.AUTH),
+    ("PermissionDeniedError", "", ErrorCode.AUTH),
+    ("NotFoundError", "", ErrorCode.NOT_DEPLOYED),
+    ("ResourceExhaustedError", "", ErrorCode.CAPACITY),
+    ("ServiceError", "", ErrorCode.TRANSIENT),
+    ("ConnectionError", "", ErrorCode.TRANSIENT),
+    ("ClientClosed", "", ErrorCode.TRANSIENT),
+    ("FunctionTimeoutError", "Task's current input hit its timeout of 300s", ErrorCode.TIMEOUT),
+    ("OutputExpiredError", "", ErrorCode.LOST),
+    ("RequestSizeError", "", ErrorCode.INPUT_REJECTED),
+    ("InvalidError", "", ErrorCode.INTERNAL),
+    ("ConflictError", "", ErrorCode.INTERNAL),
+    ("AlreadyExistsError", "", ErrorCode.INTERNAL),
+    ("DataLossError", "", ErrorCode.INTERNAL),
+    ("UnimplementedError", "", ErrorCode.INTERNAL),
+    ("InternalError", "", ErrorCode.INTERNAL),
+    ("InternalFailure", "", ErrorCode.INTERNAL),
+    ("RemoteError", "", ErrorCode.INTERNAL),
+    ("ExecutionError", "", ErrorCode.INTERNAL),
+]
+# ...and the signals the SDK has no type for: only its text tells them
+BY_TEXT = [
+    ("ResourceExhaustedError", "Workspace spending limit reached for this billing cycle", ErrorCode.QUOTA_EXHAUSTED),
+    ("ConflictError", "Workspace acme is disabled", ErrorCode.QUOTA_EXHAUSTED),
+    ("PermissionDeniedError", "Payment required", ErrorCode.QUOTA_EXHAUSTED),
+    ("Error", "Token ak-1 is invalid", ErrorCode.AUTH),
+    ("InvalidError", "App 'x' has not been deployed", ErrorCode.NOT_DEPLOYED),
+    ("ExecutionError", "the function does not exist", ErrorCode.NOT_DEPLOYED),
+    ("Error", "too many requests", ErrorCode.CAPACITY),
+    ("ServiceError", "temporarily unavailable, try again", ErrorCode.TRANSIENT),
+    ("Error", "deadline exceeded", ErrorCode.TIMEOUT),
+]
+
+
+@pytest.mark.parametrize("name, text, code", BY_TYPE + BY_TEXT, ids=lambda v: str(v)[:40])
+def test_the_provider_s_errors(name, text, code):
+    error = _sdk(name, text)
+    assert classify_error(error) == code
+
+
+@pytest.mark.parametrize("spawned", [False, True])
+@pytest.mark.parametrize("name, text, base", [
+    ("ClientConnectorError", "Cannot connect to host x:443 ssl:default [Name or service not known]", OSError),
+    ("ClientOSError", "[Errno 32] Broken pipe", OSError),
+    ("ClientConnectionResetError", "Cannot write to closing transport", ConnectionResetError),
+    ("ConnectionTimeoutError", "Connection timeout to host https://x", TimeoutError),
+])
+def test_the_transport_s_connection_errors_are_transient(name, text, base, spawned):
+    error = _sdk(name, text, "aiohttp.client_exceptions", base)
+    assert classify_error(error, spawned=spawned) == ErrorCode.TRANSIENT
+
+
+def test_the_transport_s_other_errors_are_read_as_the_provider_s():
+    for module in ("grpclib.exceptions", "aiohttp.client_exceptions"):
+        assert classify_error(_sdk("ClientError", "connection closed", module)) == ErrorCode.TRANSIENT
+
+
+@pytest.mark.parametrize("where, code", [("media", ErrorCode.TRANSIENT), ("container", ErrorCode.INTERNAL)])
+def test_the_adapter_says_which_side_of_the_spawn_it_is(where, code):
+    def fail(*_):
+        raise FileNotFoundError(2, "No such file or directory", "/x/a.mp3")
+
+    engine, fake = adapter()
+    fake.account(TOKEN_ID).behaviour = lambda request: (0, FileNotFoundError(2, "No such file or directory"))
+    with pytest.raises(EngineError) as raised:
+        engine.execute(media=fail if where == "media" else b"a", suffix=".mp3", options={}, ctx=context()[0],
+                       budget_seconds=100)
+    assert raised.value.code == code
+
+
+@pytest.mark.parametrize("name, code", [
+    ("FunctionTimeoutError", ErrorCode.TIMEOUT), ("NotFoundError", ErrorCode.NOT_DEPLOYED),
+    ("OutputExpiredError", ErrorCode.LOST), ("InternalFailure", ErrorCode.INTERNAL),
+])
+def test_a_type_that_says_it_all_is_not_read(name, code):
+    assert {classify_error(_sdk(name, text)) for _, text, _ in BY_TEXT} == {code}
+
+
+TEXTS = sorted({text for _, text, _ in BY_TEXT})
+
+
+@pytest.mark.parametrize("text", TEXTS, ids=range(len(TEXTS)))
+def test_the_container_s_errors_are_classified_by_origin(text):
+    packed = f"Could not deserialize remote exception due to local error:\nx\nHere is the remote traceback:\n{text}"
+    for error in (
+        ValueError(text),
+        FileNotFoundError(2, text),
+        _from_container(ValueError(text)),
+        _from_container(RuntimeError(text)),
+        _from_container(ConnectionError(text)),
+        _from_container(protocol.ProtocolError(text)),
+        _from_container(_sdk("ClientError", text, "aiohttp.client_exceptions")),
+        _from_container(WhisperXError("DIARIZATION_MODEL_UNAVAILABLE", text)),
+        _from_container(docling_runner.DeviceUnavailable(text)),
+        _from_container(faces_runner.ImageRejected(text)),
+        _sdk("RemoteError", f"ValueError({text!r})"),
+        _sdk("SerializationError", f"Failed to serialize exception {text}"),
+        _sdk("ExecutionError", packed),
+    ):
+        assert not from_provider(error)
+        assert classify_error(error, spawned=True) == ErrorCode.INTERNAL, repr(error)
+
+
+@pytest.mark.parametrize("error", [
+    _from_container(protocol.InputRejected("the media could not be decoded")),
+    _sdk("RemoteError", repr(protocol.InputRejected("the media could not be decoded"))),
+    _sdk("ExecutionError", f"Could not deserialize remote exception due to\n{protocol.InputRejected('x')}"),
+], ids=["rebuilt", "text", "packed"])
+def test_a_refused_input_is_one_however_it_arrives(error):
+    assert classify_error(error) == ErrorCode.INPUT_REJECTED
+
+
+@pytest.mark.parametrize("spawned", [False, True])
+def test_this_process_s_own_socket_errors_are_transient(spawned):
+    refused = _sdk("MaxRetryError", "Max retries exceeded", "urllib3.exceptions")
+    for error in (ConnectionResetError("reset"), refused):
+        assert classify_error(error, spawned=spawned) == ErrorCode.TRANSIENT
+
+
+def test_the_media_file_is_read_before_the_spawn():
+    error = FileNotFoundError(2, "No such file or directory", "/x/a.mp3")
+    assert classify_error(error) == ErrorCode.TRANSIENT and classify_error(error, spawned=True) == ErrorCode.INTERNAL
+
+
+def test_an_engine_error_keeps_its_code():
+    assert classify_error(EngineError(ErrorCode.LOST, "x")) == ErrorCode.LOST
+
+
+_REAL_SDK = """
+import aiohttp, asyncio, modal
+from modal._serialization import serialize
+from modal._traceback import extract_traceback
+from modal._utils.function_utils import _process_result
+from modal_proto import api_pb2
+from workers.engines.adapters.modal_errors import classify_error
+
+names = {names!r}
+assert not [n for n in names if getattr(modal.exception, n).__module__ != "modal.exception"]
+for name in ("ClientConnectorError", "ClientOSError", "ClientConnectionResetError", "ConnectionTimeoutError"):
+    assert issubclass(getattr(aiohttp, name, None) or getattr(aiohttp.client_exceptions, name), OSError), name
+
+def arrive(exc, data, traceback):
+    result = api_pb2.GenericResult(status=api_pb2.GenericResult.GENERIC_STATUS_FAILURE, exception=repr(exc))
+    if data:
+        result.data = serialize(exc)
+    if traceback:
+        try:
+            raise exc
+        except Exception as raised:
+            tb, lines = extract_traceback(raised, "task")
+        result.serialized_tb, result.tb_line_cache = serialize(tb), serialize(lines)
+    try:
+        asyncio.run(_process_result(result, api_pb2.DATA_FORMAT_PICKLE, None, None))
+    except Exception as error:
+        return error
+
+for data, traceback in ((True, True), (True, False), (False, False)):
+    error = arrive(ValueError("too many requests"), data, traceback)
+    assert classify_error(error, spawned=True) == "INTERNAL", repr(error)
+    assert hasattr(error, "__line_cache__") is traceback
+unknown = api_pb2.GenericResult(status=api_pb2.GenericResult.GENERIC_STATUS_FAILURE, traceback="too many requests",
+                                data=b"\\x80\\x04cnot_here.mod\\nBoom\\n.")
+try:
+    asyncio.run(_process_result(unknown, api_pb2.DATA_FORMAT_PICKLE, None, None))
+except modal.exception.ExecutionError as error:
+    assert "too many requests" in str(error) and classify_error(error, spawned=True) == "INTERNAL", str(error)
+print("ok")
+"""
+
+
+@pytest.mark.skipif(importlib.util.find_spec("modal") is None, reason="the provider's SDK is not installed")
+def test_the_real_sdk_raises_what_these_tests_assume():
+    code = _REAL_SDK.format(names=sorted({name for name, *_ in BY_TYPE + BY_TEXT}))
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == "ok", done.stderr[-2000:]

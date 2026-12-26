@@ -16,7 +16,7 @@ environment built from scratch with the token as variables, never in argv.
     resume()            re-attach to a recorded call (worker-remote restarted)
     cancel()            the cooperative flag in the state Dict + FunctionCall.cancel()
     lookup_attempt()    attempt_key -> {container_id, call_id} written by the container
-    classify_error()    provider exceptions -> ErrorCode (Appendix J)
+    classify_error()    provider exceptions -> ErrorCode (Appendix J; modal_errors.py)
     provider_spend()    `modal billing report --json`, parsed strictly: a missing field is an
                         error, never 0
 
@@ -32,7 +32,6 @@ import copy
 import json
 import logging
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -42,6 +41,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, Mapping, Optional, Union
 
 from shared.engines.redact import redact, register_secret
+from workers.engines.adapters.modal_errors import classify_error
 from workers.engines.base import EngineError, ErrorCode, ExecResult, ExecutionContext, HealthReport, Usage
 from workers.engines.modal_apps import protocol
 from workers.engines.modal_apps.apps import WHISPER, ModalApp, app_for
@@ -54,45 +54,6 @@ CREDENTIAL_FIELDS = ("token_id", "token_secret")
 
 class BillingError(Exception):
     """The billing report could not be read or did not have the expected shape (fail closed)"""
-
-
-# --- error classification (Appendix J) -------------------------------------------------------
-
-_QUOTA = re.compile(r"spending limit|billing cycle|budget|workspace\b.*\bdisabled|is disabled|out of credit|"
-                    r"payment (?:required|failed)|plan limit", re.I)
-_AUTH = re.compile(r"invalid token|token .{0,40}(?:invalid|revoked|expired|not found)|unauthenticated|"
-                   r"unauthori[sz]ed|authentication failed|bad credentials|token_id|token secret", re.I)
-_NOT_DEPLOYED = re.compile(r"not found|no such app|has not been deployed|not deployed|does not exist", re.I)
-_CAPACITY = re.compile(r"rate.?limit|too many requests|capacity|no (?:available )?gpus?|resource exhausted", re.I)
-_TIMEOUT = re.compile(r"timed? ?out|deadline exceeded|timeout", re.I)
-_TRANSIENT = re.compile(r"unavailable|connection (?:reset|refused|error|closed)|temporarily|try again", re.I)
-
-
-def classify_error(exc: BaseException) -> str:
-    if isinstance(exc, EngineError):
-        return exc.code
-    name = type(exc).__name__
-    text = f"{name}: {exc}"
-    if protocol.INPUT_REJECTED_PREFIX in text or name in ("InputRejected", "RequestSizeError"):
-        return ErrorCode.INPUT_REJECTED
-    if _QUOTA.search(text):
-        return ErrorCode.QUOTA_EXHAUSTED
-    if name in ("AuthError", "PermissionDeniedError") or _AUTH.search(text):
-        return ErrorCode.AUTH
-    if name == "OutputExpiredError":
-        return ErrorCode.LOST
-    if name == "FunctionTimeoutError":
-        return ErrorCode.TIMEOUT
-    if name == "NotFoundError" or (name in ("InvalidError", "ExecutionError") and _NOT_DEPLOYED.search(text)):
-        return ErrorCode.NOT_DEPLOYED
-    if name == "ResourceExhaustedError" or _CAPACITY.search(text):
-        return ErrorCode.CAPACITY
-    if name in ("ConnectionError", "ClientClosed", "ServiceError") or isinstance(exc, (ConnectionError, OSError)) \
-            or _TRANSIENT.search(text):
-        return ErrorCode.TRANSIENT
-    if _TIMEOUT.search(text) and name not in ("RemoteError", "UserCodeException"):
-        return ErrorCode.TIMEOUT
-    return ErrorCode.INTERNAL
 
 
 def _is_wait_timeout(exc: BaseException) -> bool:
@@ -367,7 +328,7 @@ class ModalAdapter:
                             if ctx.on_progress:
                                 ctx.on_progress((now - spawned_at).total_seconds())
                         continue
-                    raise EngineError(classify_error(e), redact(str(e))[:500],
+                    raise EngineError(classify_error(e, spawned=True), redact(str(e))[:500],
                                       self._partial_usage(ctx, spawned_at)) from None
         except EngineError:
             if live:
