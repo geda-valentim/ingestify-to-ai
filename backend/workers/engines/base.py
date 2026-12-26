@@ -9,9 +9,12 @@ whose callbacks persist what must survive a crash (the provider call id) before
 waiting on it.
 """
 
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Dict, Optional
+
+logger = logging.getLogger(__name__)
 
 
 class ErrorCode:
@@ -48,13 +51,30 @@ class Usage:
 
 
 class EngineError(Exception):
-    """A classified failure, with what was used until then (the container id even on failure)"""
+    """
+    A classified failure, with what was used until then (the container id even on failure).
+    `on_settled` is what is left to do at the provider (stop a call that may still run). It
+    runs only when the executor closed the attempt itself (`settled`): until then another
+    worker may hold the row and go on with the same attempt key and call.
+    """
 
-    def __init__(self, code: str, detail: str = "", usage: Optional[Usage] = None):
+    def __init__(self, code: str, detail: str = "", usage: Optional[Usage] = None,
+                 on_settled: Optional[Callable[[], None]] = None):
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
         self.detail = detail
         self.usage = usage or Usage()
+        self.on_settled = on_settled
+        self.settled = False
+
+    def finish_at_provider(self) -> None:
+        """The executor's last step, as it may wait on the provider. Never raises: the attempt is over"""
+        if not self.settled or self.on_settled is None:
+            return
+        try:
+            self.on_settled()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[ENGINES] Could not finish a closed attempt at the provider: {type(e).__name__}")
 
 
 @dataclass

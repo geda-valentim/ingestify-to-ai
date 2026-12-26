@@ -155,6 +155,13 @@ def test_every_decoder_error_is_an_input_error():
         assert not device.is_gpu_error(cls(1, "gpu", PATH))
 
 
+def test_an_error_type_without_a_module_is_read():
+    nameless = type("Nameless", (RuntimeError,), {"__module__": None})
+    assert device.is_gpu_error(nameless("CUDA failed"))
+    assert not device.is_gpu_error(_raised(RuntimeError("wrapped"), nameless("something else")))
+    assert device.is_gpu_error(_raised(nameless("wrapped"), RuntimeError("CUDA failed")))
+
+
 def test_a_loop_of_causes_ends():
     first, second = RuntimeError("CUDA failed"), RuntimeError("CUDA failed")
     first.__cause__, second.__cause__ = second, first

@@ -14,7 +14,7 @@ worker-remote side - run(usage_id), one thread per in-flight item:
     open the engine's sealed credentials (only here), build the adapter
     read the media from the shared temp volume (or MinIO), send it with the spawn
     record the call id and deadline_at = spawned_at + reserved / rate, then wait in
-    15 s slices with a heartbeat; past the deadline: cancel
+    15 s slices with a heartbeat; past the deadline: settle, then cancel
     validate the output -> finish_transcription(), exactly like a local item
     CHECK 3  settle: actual = max(reported, measured) x rate, output_persisted_at
     failure  classify -> settle what was used, mark the engine (Appendix J), and
@@ -789,9 +789,7 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         rate = pricing.rate_usd_per_s(engine.config or {}, binding, feature)
     spawned_at: Optional[datetime] = usage.spawned_at
     started = time.monotonic()
-    change = None
-    result = None
-    attempt = None
+    change = result = attempt = error = None
     try:
         if d is None or not d.payload:
             raise EngineError(ErrorCode.INTERNAL, "the backlog row of this attempt is gone")
@@ -826,14 +824,11 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
             if entry.get("call_id"):
                 mode = "resume"
                 spawned_at = datetime.utcfromtimestamp(float(entry.get("started_unix") or time.time()))
-                deadline = spawned_at + timedelta(seconds=strategy.deadline_seconds(attempt))
-                record(entry["call_id"], spawned_at, deadline)
-                ctx.deadline_at = deadline
+                ctx.deadline_at = spawned_at + timedelta(seconds=strategy.deadline_seconds(attempt))
+                record(entry["call_id"], spawned_at, ctx.deadline_at)
                 usage.provider_call_id = entry["call_id"]
         if mode == "resume":
             strategy.after_spawn(attempt)
-            if ctx.deadline_at is not None and clock() > ctx.deadline_at:
-                adapter.cancel(usage.provider_call_id, usage.attempt_key)
             result = adapter.resume(usage.provider_call_id, ctx, spawned_at or clock())
         else:
             strategy.before_spawn(attempt)
@@ -926,17 +921,21 @@ def _execute(usage: EngineUsage, engine: Engine, d: Optional[JobDispatch], holde
         change = _fail(usage, engine, holder, error, spawned_at, rate, started, session_factory, clock)
         return f"failed:{error.code}"
     finally:
-        if attempt is not None:
-            try:
-                strategy.end(attempt)
-            except Exception as e:  # noqa: BLE001 - never in the way of the settle's mirror
-                logger.warning(f"[ENGINES] Usage {usage_id}: attempt cleanup failed: {type(e).__name__}")
-        if strategy.releases_input and (released or (change is not None and change.status == "failed")):
-            strategy.release(job_id)
-        ledger.apply_job_change(redis_client, change)
-        budget_watch.check(engine.id, session_factory=session_factory, now=clock())  # soft/hard alerts, exhausted
-        if celery is not None:
-            dispatch.kick(celery, redis_client)
+        try:
+            if attempt is not None:
+                try:
+                    strategy.end(attempt)
+                except Exception as e:  # noqa: BLE001 - never in the way of the settle's mirror
+                    logger.warning(f"[ENGINES] Usage {usage_id}: attempt cleanup failed: {type(e).__name__}")
+            if strategy.releases_input and (released or (change is not None and change.status == "failed")):
+                strategy.release(job_id)
+            ledger.apply_job_change(redis_client, change)
+            budget_watch.check(engine.id, session_factory=session_factory, now=clock())  # soft/hard alerts, exhausted
+            if celery is not None:
+                dispatch.kick(celery, redis_client)
+        finally:  # last: the item is free, and whoever takes it next writes the job's state too
+            if error is not None:
+                error.finish_at_provider()
 
 
 def _settle_item_error(usage_id: int, engine: Engine, holder: str, item_error, actual: Decimal, usage,
@@ -1054,11 +1053,10 @@ def _fail(usage: EngineUsage, engine: Engine, holder: str, error: EngineError, s
                                                     error_code="OUTPUT_EXPIRED")
         logger.warning(f"[ENGINES] Usage {usage.id}: the call's output expired at the provider -> {outcome}")
         return change
-    _, change = ledger.settle_failed(
+    error.settled, change = ledger.settle_failed(
         usage.id, holder, error_code=error.code, detail=detail, counts=counts, terminal=terminal,
         exclude_minutes=exclude, session_factory=session_factory, now=now, actual_usd=actual,
-        measured_seconds=round(measured, 3), container_id=error.usage.container_id,
-    )
+        measured_seconds=round(measured, 3), container_id=error.usage.container_id)
     _mark_engine(session_factory, engine.id, error.code, detail, now, period_end=_period_end(engine, now),
                  feature=usage.feature)
     if error.code == ErrorCode.QUOTA_EXHAUSTED:

@@ -296,6 +296,8 @@ def test_a_call_that_never_returns_is_cancelled_at_its_deadline():
         a.execute(media=b"audio", suffix=".mp3", options={}, ctx=ctx, budget_seconds=100)
     assert exc.value.code == ErrorCode.TIMEOUT
     call = account.calls["fc-1"]
+    assert not call.cancelled  # the executor closes the attempt first
+    exc.value.on_settled()
     assert call.cancelled and account.state[protocol.cancel_entry("attempt-1")] is True
     assert exc.value.usage.container_id == "ta-container-1"  # known even on failure (protocol 2)
     assert exc.value.usage.measured_seconds <= 100 + 15  # at most one poll past the deadline

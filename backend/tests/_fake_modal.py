@@ -163,6 +163,7 @@ class Account:
         self.spawned: List[dict] = []
         self.auth_error: Optional[str] = None
         self.spawn_error: Optional[Exception] = None
+        self.spawn_lost: Optional[Exception] = None  # raised once, by a spawn whose call was created
         # request -> (polls before the result, result or exception); None = never finishes
         self.behaviour: Callable[[dict], Any] = lambda request: (1, response_for(request))
         self.meta = None
@@ -269,6 +270,9 @@ class FakeModal:
                 account.state.setdefault(protocol.attempt_entry(request["attempt_key"]),
                                          {"container_id": "ta-container-1", "call_id": call.object_id,
                                           "started_unix": 1_000.0})
+                lost, account.spawn_lost = account.spawn_lost, None
+                if lost is not None:
+                    raise lost
                 return call
 
         class _Queue:

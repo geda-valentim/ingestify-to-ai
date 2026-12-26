@@ -7,7 +7,7 @@ Where the exception comes from decides which codes it can give:
   the text only tells apart what the SDK has no type for, such as a spending limit;
 - our code in the container: INPUT_REJECTED or INTERNAL. It arrives with its original
   type, or as text in a RemoteError / ExecutionError when the SDK cannot rebuild it;
-- this process: a socket, or the media file read before the spawn, is TRANSIENT.
+- this process: a socket is TRANSIENT (the media file is read, and refused, by the adapter).
 """
 
 import re
@@ -30,12 +30,20 @@ _BY_TYPE = {
     "OutputExpiredError": ErrorCode.LOST,
     "NotFoundError": ErrorCode.NOT_DEPLOYED,
     "InternalFailure": ErrorCode.INTERNAL,
+    # The transport's own ways to lose a connection that are not an OSError
+    "ServerDisconnectedError": ErrorCode.TRANSIENT,
+    "ClientPayloadError": ErrorCode.TRANSIENT,
+    "StreamTerminatedError": ErrorCode.TRANSIENT,
 }
 # SDK types that stand for a container's exception and carry its text
 _CONTAINER_TEXT = ("RemoteError", "SerializationError")
 _PROVIDER_PACKAGES = ("modal", "grpclib", "aiohttp")
 # How modal._utils.function_utils._process_result opens the text of a packed exception
 _PACKED = ("Could not deserialize remote exception", "Got remote exception of incorrect type")
+# How modal._utils.blob_utils opens a refusal of the blob storage: the rest is the storage's answer
+_BLOB_STORAGE = ("Get from url failed", "Put to url", "Error when completing multipart upload")
+_BLOB_BUSY = re.compile(r"(?:(?:Get from url|Put to url \S+) failed with status"
+                        r"|Error when completing multipart upload:) (?:429|5\d\d)\b")
 
 
 def _package(exc: BaseException) -> str:
@@ -64,6 +72,8 @@ def classify_error(exc: BaseException, *, spawned: bool = False) -> str:
     if from_provider(exc):
         if isinstance(exc, OSError):  # the transport's connection errors (media and results travel as blobs)
             return ErrorCode.TRANSIENT
+        if name == "ExecutionError" and str(exc).startswith(_BLOB_STORAGE):
+            return ErrorCode.TRANSIENT if _BLOB_BUSY.match(str(exc)) else ErrorCode.INTERNAL
         return _BY_TYPE.get(name) or _by_text(name, f"{name}: {exc}")
     own_io = ConnectionError if spawned else OSError
     if not _rebuilt(exc) and (isinstance(exc, own_io) or _package(exc) == "urllib3"):
@@ -85,3 +95,27 @@ def _by_text(name: str, text: str) -> str:
     if _TIMEOUT.search(text):
         return ErrorCode.TIMEOUT
     return ErrorCode.INTERNAL
+
+
+def is_a_lost_connection(exc: BaseException, code: str) -> bool:
+    """`exc`, classified as `code`, is about reaching the provider: it says nothing about the call"""
+    if code in (ErrorCode.TRANSIENT, ErrorCode.CAPACITY):  # CAPACITY: too many requests
+        return True
+    return (type(exc).__name__ == "InternalError" and from_provider(exc)
+            and code in (ErrorCode.INTERNAL, ErrorCode.TIMEOUT))
+
+
+def proves_the_call_ended(exc: BaseException) -> bool:
+    """The container's own error, or what the SDK raises for a finished call; anything else may leave it running"""
+    name = type(exc).__name__
+    return (_rebuilt(exc) or name in _CONTAINER_TEXT
+            or name in ("FunctionTimeoutError", "OutputExpiredError", "InternalFailure")
+            or (name == "ExecutionError" and str(exc).startswith(_PACKED)))
+
+
+def is_wait_timeout(exc: BaseException) -> bool:
+    """FunctionCall.get(timeout=...) found no output yet: neither the function's own timeout nor its answer"""
+    name = type(exc).__name__
+    if _rebuilt(exc) or name in ("FunctionTimeoutError", "OutputExpiredError"):
+        return False
+    return isinstance(exc, TimeoutError) or name == "TimeoutError"
