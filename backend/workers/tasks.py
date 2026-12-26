@@ -33,7 +33,7 @@ from shared.models import Job, Page, JobStatus
 from shared.config import get_settings
 from shared.pdf_splitter import PDFSplitter, should_split_pdf
 from shared.engines.media import AUDIO_EXTENSIONS
-from shared import conversion_assets
+from shared import conversion_assets, transcription_language
 # Moved to workers.engines.pipeline; the old names stay importable from here
 from workers.engines import page_pipeline, transcription_marker
 from workers.engines.pipeline import (  # noqa: F401
@@ -422,7 +422,7 @@ def _transcribe_audio(job_id: str, file_path: Path, options: dict, redis_client,
     progress_callback = _transcription_progress(redis_client, job_id)
     # Transcribe audio
     transcription_options = {
-        'language': options.get('audio_language') or options.get('language'),
+        'language': transcription_language.language_of(options),  # refused here, before any engine is asked
         'include_word_timestamps': options.get('include_word_timestamps', False),
         'temperature': options.get('temperature', 0.0),
         'beam_size': options.get('beam_size', 5),
@@ -674,12 +674,12 @@ def _local_transcription_units(result) -> dict:
     return {"units": units}
 
 
-# Mirrors whisper_core.AUDIO_REFUSAL_CODES (literal: this module must not import the decoder) + shared.media_containers
-_AUDIO_REFUSALS = ("AUDIO_DURATION_LIMIT_EXCEEDED", "AUDIO_SAMPLE_RATE_UNSUPPORTED", "AUDIO_STREAM_MISSING", "AUDIO_CONTAINER_UNSUPPORTED")
+# Mirrors whisper_core.AUDIO_REFUSAL_CODES (literal: this module must not import the decoder) + shared.media_containers + shared.transcription_language
+_AUDIO_REFUSALS = ("AUDIO_DURATION_LIMIT_EXCEEDED", "AUDIO_SAMPLE_RATE_UNSUPPORTED", "AUDIO_STREAM_MISSING", "AUDIO_CONTAINER_UNSUPPORTED", "AUDIO_LANGUAGE_INVALID")
 
 
 def _is_duration_limit(exc: BaseException) -> bool:
-    """The audio itself is refused (too long, rate too low, no audio stream, wrong container): the input's fault, retrying cannot help"""
+    """The audio itself is refused (too long, rate too low, no audio stream, wrong container) or its language: the input's fault, retrying cannot help"""
     return getattr(exc, "code", None) in _AUDIO_REFUSALS
 
 
