@@ -735,6 +735,13 @@ API_CATALOG = {
         },
         [],
     ),
+    "API_KEY_SCOPE_DENIED": (
+        {
+            "en": "This API key is limited by its scope and cannot use this route.",
+            "pt": "Esta API key é limitada pelo escopo dela e não pode usar esta rota.",
+        },
+        ["request_access"],
+    ),
     # --- service tiers (spec 0025): every endpoint that takes service_tier --------
     # (images/faces wrap them as `error_code`, the rest as `detail.code`)
     "SERVICE_TIER_INVALID": (

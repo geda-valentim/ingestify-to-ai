@@ -6,6 +6,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request
+from sqlalchemy import and_
 from sqlalchemy.orm import Session
 
 from api import deps
@@ -19,7 +20,7 @@ from api.iam_deps.declaration import (
     request_decider,
     request_principal,
 )
-from shared.auth import get_current_active_user
+from api.iam_deps.key_scope import caller, readable_job, readable_jobs_clause, request_key_scope
 from shared.database import get_db
 from shared.datalake.errors import datalake_not_found_detail
 from shared.iam import catalog, ownership
@@ -127,11 +128,11 @@ def authorized(model: type, permission: str, *, param: Optional[str] = None,
     name = param or loader.param
 
     # Plain `def` (threadpool): the ownership lookup is blocking DB/Redis I/O.
-    def dependency(
+    def decided(
         request: Request,
         resource_id: str,
-        user: User = Depends(get_current_active_user),
-        decider: Decider = Depends(request_decider),
+        user: User,
+        decider: Decider,
     ):
         db = decider.db
         mode = _mode()
@@ -162,6 +163,18 @@ def authorized(model: type, permission: str, *, param: Optional[str] = None,
             _shadow(request, principal, permission, False, evaluate)
             raise
         _shadow(request, principal, permission, True, evaluate)
+        return value
+
+    def dependency(
+        request: Request,
+        resource_id: str,
+        user: User = Depends(caller),
+        decider: Decider = Depends(request_decider),
+    ):
+        value = decided(request, resource_id, user, decider)
+        # In every mode: the legacy rule answers in `off` and `shadow` (spec 0028).
+        if request_key_scope(request) is not None and not (model is Job and readable_job(decider.db, value)):
+            raise loader.not_found()
         return value
 
     # The path parameter keeps its name in the route (`/jobs/{job_id}`), so the
@@ -195,14 +208,16 @@ def authorized(model: type, permission: str, *, param: Optional[str] = None,
 @dataclass(frozen=True)
 class Scope:
     """
-    What a listing may show. In this slice `predicate` is literally
-    `Model.user_id == me`, so SQL, indexes and plans do not change (CA4); 0016 adds
-    `org_id` and 0017 the sharing branches here, without reopening the queries.
+    What a listing may show. `predicate` is literally `Model.user_id == me`, so SQL,
+    indexes and plans do not change (CA4); 0016 adds `org_id` and 0017 the sharing
+    branches here, without reopening the queries. Only a scoped API key (spec 0028)
+    adds a condition: its jobs are the transcriptions.
     """
 
     predicate: Any
     user: User
     permission: str
+    jobs_clause: Any = None  # what a scoped key adds to its view of Job
 
     def of(self, model: type) -> Any:
         """
@@ -214,7 +229,7 @@ class Scope:
         """
         if model not in _VISIBLE_FAMILIES:
             raise ValueError(f"visible() has no scope for {model.__name__}")
-        return model.user_id == self.user.id
+        return _narrowed(model, model.user_id == self.user.id, self.jobs_clause)
 
 
 _VISIBLE_FAMILIES: Dict[type, Tuple[str, ...]] = {
@@ -226,15 +241,20 @@ _VISIBLE_FAMILIES: Dict[type, Tuple[str, ...]] = {
 }
 
 
+def _narrowed(model: type, owner: Any, jobs_clause: Any) -> Any:
+    return owner if jobs_clause is None or model is not Job else and_(owner, jobs_clause)
+
+
 def visible(model: type, permission: str):
-    """A `Scope` for listing `model` under `permission`. No shadow: see module doc."""
+    """A `Scope` for listing `model` under `permission`. No shadow: see the package doc."""
     if model not in _VISIBLE_FAMILIES:
         raise ValueError(f"visible() has no scope for {model.__name__}")
     _check_data_permission(model, permission, _VISIBLE_FAMILIES[model])
     column = model.user_id
 
-    async def dependency(user: User = Depends(get_current_active_user)) -> Scope:
-        return Scope(predicate=column == user.id, user=user, permission=permission)
+    async def dependency(request: Request, user: User = Depends(caller), db: Session = Depends(get_db)) -> Scope:
+        clause = readable_jobs_clause(db) if request_key_scope(request) is not None else None
+        return Scope(_narrowed(model, column == user.id, clause), user, permission, clause)
 
     return _declare(dependency, Declaration("visible", permission, model), f"visible[{model.__name__}:{permission}]")
 

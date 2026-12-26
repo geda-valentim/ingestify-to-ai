@@ -12,7 +12,7 @@ Every HTTP/WS route declares **exactly one** of these (CA1, enforced by
                                                legacy `get_owned_*` returned
     visible(Job, "jobs.read")                  a `Scope` whose `.predicate` the
                                                listing applies to its query
-    engine_access()                            marker only: a 0009 route, still
+    engine_access()                            refuses a scoped key; a 0009 route, still
                                                decided by `access_session` /
                                                `require_admin_session` and
                                                `shared.access.policy`
@@ -35,6 +35,9 @@ Every HTTP/WS route declares **exactly one** of these (CA1, enforced by
 
 The mode is read per request, so tests (and an operator) can switch it without
 re-importing the routes.
+
+Every declaration takes its user from `key_scope.caller`, which refuses a scoped API
+key outside its routes (spec 0028) before the mode is looked at.
 
 Decisions share one `Decider` per request (`request.state`), so bindings are
 read at most once per request and never cached across requests (0013 §4 rule 8).

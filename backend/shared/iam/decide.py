@@ -11,7 +11,9 @@ The single IAM decision point (spec 0014 §4.4, 0013 §4 rule 1).
 3. Platform/IAM permissions: bootstrap (`is_effective_admin`) → allow, audited
    when the permission is a mutation; an active binding whose managed role holds
    the permission → allow; otherwise 403 (the route is not a secret).
-4. Data permissions: owner only, resolved exactly as `api.deps` always did
+4. An API key with a scope (spec 0028) holds only the scope's share of the
+   owner's permissions, bootstrap and bindings included. Otherwise 403.
+5. Data permissions: owner only, resolved exactly as `api.deps` always did
    (`shared.iam.ownership`, including the Redis parent link). Otherwise 404.
    Bootstrap reads no one else's data, as today.
 
@@ -35,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from shared.admin import is_effective_admin
 from shared.config import get_settings
-from shared.iam import catalog, ownership
+from shared.iam import catalog, key_scopes, ownership
 from shared.iam.models import IamBinding
 from shared.iam.principal import (  # noqa: F401  (re-exported: callers import them from here)
     Principal,
@@ -165,11 +167,11 @@ class Decider:
         if principal is None or not principal.active:
             return frozenset()
         if principal.bootstrap:
-            return catalog.ROLES[catalog.BOOTSTRAP_ROLE].permissions
+            return key_scopes.narrow(principal.key_scope, catalog.ROLES[catalog.BOOTSTRAP_ROLE].permissions)
         held = set()
         for b in self.bindings(principal):
             held |= catalog.ROLES[b.role].permissions
-        return frozenset(held)
+        return key_scopes.narrow(principal.key_scope, held)
 
     # -- decision -----------------------------------------------------------------
 
@@ -181,6 +183,8 @@ class Decider:
             return Decision(False, 401, "no_principal", permission)
         if not principal.active:
             return Decision(False, 403, "inactive", permission)
+        if not key_scopes.permits(principal.key_scope, permission):
+            return Decision(False, 403, "key_scope", permission)
 
         if perm.level in (catalog.PLATFORM, catalog.IAM):
             return self._platform(principal, perm)
@@ -269,7 +273,7 @@ def legacy_allows(db: Session, principal, permission: str, resource=PLATFORM, *,
     """
     perm = _permission(permission)
     principal = as_principal(principal)
-    if principal is None:
+    if principal is None or not key_scopes.permits(principal.key_scope, permission):
         return False
     if perm.level in (catalog.PLATFORM, catalog.IAM):
         user = principal.user

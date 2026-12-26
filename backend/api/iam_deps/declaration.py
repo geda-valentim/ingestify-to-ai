@@ -8,6 +8,7 @@ from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
 from api import deps
+from api.iam_deps.key_scope import request_key_scope
 from shared.config import get_settings
 from shared.database import get_db
 from shared.iam.decide import Decider, Decision, Principal, principal_for_user, report_divergence
@@ -59,9 +60,10 @@ def request_decider(request: Request, db: Session = Depends(get_db)) -> Decider:
 
 
 def request_principal(request: Request, user: User) -> Principal:
-    """The authenticated user; an API key acts as its owner in this slice (0014 §2)."""
-    credential = "api_key" if getattr(request.state, "api_key", None) is not None else "session"
-    return principal_for_user(user, credential=credential)
+    """The authenticated user; an API key acts as its owner (0014 §2), within its scope (0028)."""
+    state = getattr(request, "state", None)
+    credential = "api_key" if getattr(state, "api_key", None) is not None else "session"
+    return principal_for_user(user, credential=credential, key_scope=request_key_scope(request))
 
 
 def _route_label(request: Request) -> str:

@@ -32,7 +32,7 @@ from shared.models import (DatalakeConnection, ImageAnalysisRun, Job, JobDatalak
 ALICE, BOB, ROOT = "user-alice", "user-bob", "user-root"
 MODES = ("off", "shadow", "enforce")
 CREDS = {"access_key": "test-key", "secret_key": "test-secret"}
-# By id (api/iam_deps.py) or named in a body (the route's own 404): the same text, in the request language.
+# By id (api/iam_deps/owned_resources.py) or named in a body (the route's own 404): the same text, in the request language.
 NOT_FOUND_DL = (404, datalake_not_found_detail())
 NOT_FOUND_JOB = (404, deps.job_not_found_detail())
 NOT_FOUND_RUN = (404, image_routes.full_analysis_not_found_detail())

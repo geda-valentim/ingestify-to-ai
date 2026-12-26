@@ -18,6 +18,8 @@ class Principal:
     # "session" (JWT), "api_key" or "cli": recorded when bootstrap is audited.
     credential: str = "session"
     user: Optional[User] = field(default=None, compare=False, repr=False)
+    # The scope of the API key that made the request (spec 0028); None narrows nothing.
+    key_scope: Optional[str] = None
 
 
 def is_bootstrap_admin(user, settings=None) -> bool:
@@ -31,7 +33,8 @@ def is_bootstrap_admin(user, settings=None) -> bool:
     return is_effective_admin(user, settings)
 
 
-def principal_for_user(user: Optional[User], credential: str = "session") -> Optional[Principal]:
+def principal_for_user(user: Optional[User], credential: str = "session",
+                       key_scope: Optional[str] = None) -> Optional[Principal]:
     """The principal of an authenticated user (the key's owner for an API key)."""
     if user is None or getattr(user, "id", None) is None:
         return None
@@ -44,6 +47,7 @@ def principal_for_user(user: Optional[User], credential: str = "session") -> Opt
         bootstrap=active and is_effective_admin(user),
         credential=credential,
         user=user,
+        key_scope=key_scope,
     )
 
 

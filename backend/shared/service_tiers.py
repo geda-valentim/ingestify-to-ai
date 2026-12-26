@@ -158,9 +158,12 @@ def rank_of(tier) -> int:
     return RANK[of(tier)]
 
 
-def can_request_priority(db, user) -> bool:
-    """`engines.service_tier.priority` of a user, honouring IAM_MODE (off: admins only)"""
-    if user is None:
+def can_request_priority(db, principal) -> bool:
+    """
+    `engines.service_tier.priority`, honouring IAM_MODE (off: admins only). `principal`
+    is a user or a Principal: a request passes its Principal, which carries the key's scope.
+    """
+    if principal is None:
         return False
     from shared.iam.decide import can
-    return can(db, user, PRIORITY_PERMISSION)
+    return can(db, principal, PRIORITY_PERMISSION)

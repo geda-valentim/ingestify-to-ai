@@ -67,7 +67,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from shared.iam.remote import can_use_remote
-from api.iam_deps import authorized, require
+from api.iam_deps import authorized, request_principal, require
 from shared.config import get_settings
 from shared.error_catalog import render
 from shared.database import SessionLocal, get_db
@@ -247,7 +247,7 @@ def resolve_service_tier(http_request: Optional[Request], user: User, db: Sessio
     try:
         return service_tiers.resolve(
             requested, api_key=getattr(state, "api_key", None), wait=wait is True,
-            allowed=lambda: service_tiers.can_request_priority(db, user))
+            allowed=lambda: service_tiers.can_request_priority(db, request_principal(http_request, user)))
     except service_tiers.ServiceTierError as exc:
         raise _error(exc.status_code, exc.code) from None
 
