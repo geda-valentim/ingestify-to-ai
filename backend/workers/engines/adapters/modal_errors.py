@@ -1,0 +1,87 @@
+"""
+What went wrong in a Modal call: exception -> ErrorCode (spec 0003, Appendix J).
+
+Where the exception comes from decides which codes it can give:
+
+- the provider (the SDK's own types and its transport's): every code. The type decides;
+  the text only tells apart what the SDK has no type for, such as a spending limit;
+- our code in the container: INPUT_REJECTED or INTERNAL. It arrives with its original
+  type, or as text in a RemoteError / ExecutionError when the SDK cannot rebuild it;
+- this process: a socket, or the media file read before the spawn, is TRANSIENT.
+"""
+
+import re
+
+from workers.engines.base import EngineError, ErrorCode
+from workers.engines.modal_apps import protocol
+
+_QUOTA = re.compile(r"spending limit|billing cycle|budget|workspace\b.*\bdisabled|is disabled|out of credit|"
+                    r"payment (?:required|failed)|plan limit", re.I)
+_AUTH = re.compile(r"invalid token|token .{0,40}(?:invalid|revoked|expired|not found)|unauthenticated|"
+                   r"unauthori[sz]ed|authentication failed|bad credentials|token_id|token secret", re.I)
+_NOT_DEPLOYED = re.compile(r"not found|no such app|has not been deployed|not deployed|does not exist", re.I)
+_CAPACITY = re.compile(r"rate.?limit|too many requests|capacity|no (?:available )?gpus?|resource exhausted", re.I)
+_TIMEOUT = re.compile(r"timed? ?out|deadline exceeded|timeout", re.I)
+_TRANSIENT = re.compile(r"unavailable|connection (?:reset|refused|error|closed)|temporarily|try again", re.I)
+
+# These types need no text
+_BY_TYPE = {
+    "FunctionTimeoutError": ErrorCode.TIMEOUT,
+    "OutputExpiredError": ErrorCode.LOST,
+    "NotFoundError": ErrorCode.NOT_DEPLOYED,
+    "InternalFailure": ErrorCode.INTERNAL,
+}
+# SDK types that stand for a container's exception and carry its text
+_CONTAINER_TEXT = ("RemoteError", "SerializationError")
+_PROVIDER_PACKAGES = ("modal", "grpclib", "aiohttp")
+# How modal._utils.function_utils._process_result opens the text of a packed exception
+_PACKED = ("Could not deserialize remote exception", "Got remote exception of incorrect type")
+
+
+def _package(exc: BaseException) -> str:
+    return (type(exc).__module__ or "").partition(".")[0]
+
+
+def _rebuilt(exc: BaseException) -> bool:
+    return hasattr(exc, "__line_cache__")  # set by the SDK on a container's exception (append_modal_tb)
+
+
+def from_provider(exc: BaseException) -> bool:
+    """Raised here by the SDK or its transport, and not a container's exception packed in one of its types"""
+    if _rebuilt(exc) or _package(exc) not in _PROVIDER_PACKAGES:
+        return False
+    name = type(exc).__name__
+    return name not in _CONTAINER_TEXT and not (name == "ExecutionError" and str(exc).startswith(_PACKED))
+
+
+def classify_error(exc: BaseException, *, spawned: bool = False) -> str:
+    """`spawned`: raised while waiting for the call, so it may be the container's"""
+    if isinstance(exc, EngineError):
+        return exc.code
+    name = type(exc).__name__
+    if protocol.INPUT_REJECTED_PREFIX in str(exc) or name in ("InputRejected", "RequestSizeError"):
+        return ErrorCode.INPUT_REJECTED
+    if from_provider(exc):
+        if isinstance(exc, OSError):  # the transport's connection errors (media and results travel as blobs)
+            return ErrorCode.TRANSIENT
+        return _BY_TYPE.get(name) or _by_text(name, f"{name}: {exc}")
+    own_io = ConnectionError if spawned else OSError
+    if not _rebuilt(exc) and (isinstance(exc, own_io) or _package(exc) == "urllib3"):
+        return ErrorCode.TRANSIENT
+    return ErrorCode.INTERNAL
+
+
+def _by_text(name: str, text: str) -> str:
+    if _QUOTA.search(text):
+        return ErrorCode.QUOTA_EXHAUSTED
+    if name in ("AuthError", "PermissionDeniedError") or _AUTH.search(text):
+        return ErrorCode.AUTH
+    if name in ("InvalidError", "ExecutionError") and _NOT_DEPLOYED.search(text):
+        return ErrorCode.NOT_DEPLOYED
+    if name == "ResourceExhaustedError" or _CAPACITY.search(text):
+        return ErrorCode.CAPACITY
+    if name in ("ConnectionError", "ClientClosed", "ServiceError") or _TRANSIENT.search(text):
+        return ErrorCode.TRANSIENT
+    if _TIMEOUT.search(text):
+        return ErrorCode.TIMEOUT
+    return ErrorCode.INTERNAL

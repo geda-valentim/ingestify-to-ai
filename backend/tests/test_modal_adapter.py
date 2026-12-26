@@ -326,7 +326,7 @@ def test_an_invalid_response_is_an_internal_error():
 
 @pytest.mark.parametrize("exc, code", [
     (FakeModal().exception.AuthError("bad"), ErrorCode.AUTH),
-    (Exception("Token ak-123 is invalid"), ErrorCode.AUTH),
+    (FakeModal().exception.Error("Token ak-123 is invalid"), ErrorCode.AUTH),
     (FakeModal().exception.ResourceExhaustedError("Workspace spending limit reached for this billing cycle"),
      ErrorCode.QUOTA_EXHAUSTED),
     (FakeModal().exception.ConflictError("Workspace acme is disabled"), ErrorCode.QUOTA_EXHAUSTED),

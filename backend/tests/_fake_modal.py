@@ -35,6 +35,11 @@ class _Exc:
         pass
 
 
+for _cls in vars(_Exc).values():
+    if isinstance(_cls, type):
+        _cls.__module__ = "modal.exception"  # the adapter tells the SDK's errors by where they are defined
+
+
 def response_for(request, *, exec_seconds=100.0, cold=12.0, container="ta-container-1", started=None, text="olá mundo"):
     started = started if started is not None else 1_000.0
     result = {

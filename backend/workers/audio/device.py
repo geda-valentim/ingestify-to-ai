@@ -66,7 +66,30 @@ def reset_whisper_device() -> None:
 
 
 def is_gpu_error(error: BaseException) -> bool:
-    """Heuristic: does this exception come from CUDA / GPU libraries?"""
+    """
+    Did this exception come from CUDA / GPU libraries?
+
+    The type of the original exception decides first. CTranslate2 and PyTorch report a GPU failure as a RuntimeError
+    (AssertionError: PyTorch built without CUDA); a library that does not load is an
+    ImportError or a bare OSError. Only then does the text tell a GPU failure
+    from the others of those types. Two library errors of other types are named here:
+    CTranslate2 refusing the configured device, and PyTorch's own torch.cuda errors.
+
+    Errors about the input (PyAV's, a coded refusal, a bad value, a file) are other types.
+    """
+    seen = set()
+    while error.__cause__ is not None and id(error) not in seen:
+        if type(error).__module__.startswith("torch.cuda"):
+            return True  # its cause may not mention CUDA
+        seen.add(id(error))
+        error = error.__cause__
+    if type(error).__module__.startswith("av.") or isinstance(getattr(error, "code", None), str):
+        return False
+    if type(error) is ValueError and str(error).startswith("unsupported device cuda"):
+        return True  # DEVICE=cuda:N, which CTranslate2 does not take
+    library_load = type(error) is OSError and error.errno is None  # what ctypes raises
+    if not (library_load or isinstance(error, (RuntimeError, AssertionError, ImportError))):
+        return False
     message = f"{type(error).__name__}: {error}".lower()
     return any(token in message for token in ("cuda", "cudnn", "cublas", "gpu", "nvidia", "libcu"))
 
