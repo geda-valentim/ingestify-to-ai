@@ -150,6 +150,7 @@ def failed_for_good(world, item, job_id):  # noqa: F811
         with world.Session() as db_:
             [usage] = db_.query(EngineUsage).all()
             assert usage.outcome == "failed" and usage.error_code == CODE and not usage.actual_usd
+            assert usage.counts_toward_attempts is False and world.item(item).job_failures == 0
 
 
 @pytest.fixture
