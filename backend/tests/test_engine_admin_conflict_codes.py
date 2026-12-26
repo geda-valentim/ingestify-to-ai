@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api import engine_admin_routes
+from shared.auth import get_current_active_user
 from shared.database import get_db
 from shared.engine_control import service
 from shared.engine_control.models import ControlResource, EngineOperation
@@ -35,6 +36,7 @@ def client(world, monkeypatch):  # noqa: F811
     admin = lambda: SimpleNamespace(id="admin")  # noqa: E731
     app.dependency_overrides[engine_admin_routes.require_admin_session] = admin
     app.dependency_overrides[engine_admin_routes.access_session] = admin
+    app.dependency_overrides[get_current_active_user] = admin  # engine_access() authenticates
     with TestClient(app) as c:
         yield c
 
