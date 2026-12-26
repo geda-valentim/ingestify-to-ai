@@ -36,6 +36,7 @@ from workers.engines import pipeline, transcription_marker
 JOB_ID = "11111111-2222-4333-8444-555555555555"
 LOCK_WAIT_SECONDS = 2
 SEGMENT = {"start": 0.0, "end": 1.0, "text": "olá"}
+NO_SPEECH = {"text": "", "segments": [], "word_count": 0, "char_count": 0}
 PROVIDERS = ("faster-whisper", "whisperx")
 MIGRATION = next((Path(__file__).resolve().parents[2] / "alembic" / "versions").glob("e6f50028b7d1_*.py"))
 
@@ -98,12 +99,12 @@ def world(engine, monkeypatch, tmp_path):
         with Session() as db:
             return db.execute(text("SELECT is_transcription FROM jobs WHERE id = :i"), {"i": JOB_ID}).scalar()
 
-    def transcribe_as(provider, body):
+    def transcribe_as(provider, body, **overrides):
         """Run process_conversion with `body(on_progress)` in the place of the model"""
         def fake(_path, _options, force_provider=None, on_progress=None):
             body(on_progress)
             result = sample() if provider == "whisperx" else dict(RESULT)
-            return result, SimpleNamespace(compute_type="int8")
+            return {**result, **overrides}, SimpleNamespace(compute_type="int8")
         monkeypatch.setattr(audio_pkg, "transcribe_with_gpu_fallback", fake)
         return tasks.process_conversion.run(
             job_id=JOB_ID, source_type="file", source=str(audio),
@@ -145,9 +146,21 @@ def test_audio_without_speech_is_marked_before_completed_is_published(world, pro
         return True
 
     world.es.store_job_result.side_effect = store
-    world.run(provider, lambda on_progress: on_progress(0.0, 60.0))
+    world.run(provider, lambda on_progress: on_progress(0.0, 60.0), **NO_SPEECH)
     assert len(seen) == 1 and seen[0][0] == 1 and seen[0][1] != JobStatus.COMPLETED
     assert world.status() == JobStatus.COMPLETED and len(world.writes) == 1
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_file_that_decodes_to_nothing_completes_without_a_marker(world, provider):
+    """Text named .flac opens and yields zero samples: an empty transcription, not proof of media"""
+    def body(on_progress):
+        on_progress(0.0, 0.0)
+        on_progress(0.0, 0.0, SEGMENT)  # a model may still invent text over no audio
+
+    world.run(provider, body, duration=0, **NO_SPEECH)
+    assert world.status() == JobStatus.COMPLETED
+    assert world.marker() is None and world.writes == []
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -183,6 +196,27 @@ def test_without_the_column_the_transcription_completes_with_a_warning(world, pr
     assert world.status() == JobStatus.COMPLETED
     warnings = [r.getMessage() for r in caplog.records if r.name == transcription_marker.__name__]
     assert len(warnings) == 2 and all("is_transcription" in w for w in warnings)
+
+
+def test_the_orm_reads_and_writes_jobs_without_naming_the_column(world):
+    with world.engine.begin() as conn:
+        conn.execute(text("ALTER TABLE jobs DROP COLUMN is_transcription"))
+    statements = []
+    event.listen(world.engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
+    with world.Session() as db:
+        db.add(Job(id="new", user_id="u1", status=JobStatus.PENDING))
+        db.commit()
+        job = db.query(Job).filter(Job.id == "new").with_for_update().one()
+        job.name = "renamed"
+        db.commit()
+        db.query(Job).filter(Job.id == "new").update({"progress": 5})
+        db.commit()
+        db.refresh(job)
+        assert (job.name, job.progress) == ("renamed", 5)
+        db.delete(job)
+        db.commit()
+    assert {s.split()[0] for s in statements} >= {"SELECT", "INSERT", "UPDATE", "DELETE"}
+    assert not [s for s in statements if "is_transcription" in s]
 
 
 def test_the_marker_does_not_move_updated_at_nor_touch_another_job(world):

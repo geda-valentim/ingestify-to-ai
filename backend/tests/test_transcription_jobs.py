@@ -1,14 +1,17 @@
-"""The transcription-job rule (spec 0028): the same answer in Python and in SQL, on the same rows."""
+"""
+The transcription-job rule (spec 0028): the same answer in Python and in SQL, on the
+same rows, on SQLite and (ENGINE_CONTROL_TEST_DATABASE_URL, disposable) on InnoDB.
+"""
 
 import itertools
 
 import pytest
-from sqlalchemy import create_engine, not_, select
+from sqlalchemy import not_, select
 from sqlalchemy.orm import sessionmaker
 
-from shared.database import Base
 from shared.models import Job, JobStatus
 from shared.transcription_jobs import IS_TRANSCRIPTION, is_transcription_job, transcription_jobs_clause
+from tests.test_transcription_marker import engine  # noqa: F401  (fixture: sqlite, mysql)
 
 SOURCES = ("audio", "file", "url", None)
 MARKERS = (True, False, None)
@@ -16,9 +19,7 @@ ATTEMPTS = ("attempt-1", None)
 
 
 @pytest.fixture
-def db():
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
+def db(engine):  # noqa: F811
     with sessionmaker(bind=engine)() as session:
         for n, (source, marker, attempt, status) in enumerate(
                 itertools.product(SOURCES, MARKERS, ATTEMPTS, JobStatus)):

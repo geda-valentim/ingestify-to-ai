@@ -88,6 +88,8 @@ def test_a_remote_attempt_marks_at_the_first_captions_and_again_before_finishing
     def poll(call):
         n = len(call.gets)
         seen.append((n, marker(world, job_id), len(writes)))
+        if n == 12:  # the estimated progress did run, and proved nothing
+            assert world.redis.get_job_status(job_id)["progress"] > 30
         if n in (12, 13):
             account.queues.setdefault(protocol.live_partition(account.spawned[-1]["attempt_key"]), []).append(
                 protocol.live_batch([{"start": n, "end": n + 1, "text": f"live {n}"}]))
@@ -95,7 +97,7 @@ def test_a_remote_attempt_marks_at_the_first_captions_and_again_before_finishing
     account.on_poll = poll
     assert run(world, usage_id) == "succeeded"
     by_poll = {n: (m, w) for n, m, w in seen}
-    assert by_poll[12] == (None, 0)  # estimated progress alone proves nothing
+    assert by_poll[12] == (None, 0)
     assert by_poll[13] == (1, 1) and by_poll[max(by_poll)] == (1, 1)
     assert marker(world, job_id) == 1 and len(writes) == 2
 
@@ -113,6 +115,21 @@ def test_a_remote_result_without_captions_is_marked_before_the_job_completes(wor
     assert remote.run(usage_id, session_factory=world.Session, celery=world.celery, redis_client=world.redis,
                       es_client=None, finish=finish) == "succeeded"
     assert seen == [1] and len(writes) == 1
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_remote_result_of_no_audio_is_not_marked(world, writes, provider):  # noqa: F811
+    item, usage_id = place_remote(world)
+    job_id = as_upload(world, item, provider)
+
+    def empty(request):
+        raw = response_for(request)
+        raw["result"].update(duration=0.0, segments=[], text="", word_count=0, char_count=0)
+        return 0, raw
+
+    world.fake.account(TOKEN_ID).behaviour = empty
+    assert run(world, usage_id) == "succeeded"
+    assert marker(world, job_id) is None and writes == []
 
 
 def test_a_superseded_remote_attempt_marks_nothing(monkeypatch):
@@ -180,6 +197,25 @@ def test_a_pdf_declared_as_audio_is_never_marked(world, writes, decoders, monkey
         pass
     assert decoders == [b"%PDF-"]  # the worker did try to decode it
     assert world.job(job_id).status == JobStatus.FAILED
+    assert marker(world, job_id) is None and writes == []
+
+
+def test_a_document_named_flac_is_never_marked(world, writes, tmp_path, monkeypatch):  # noqa: F811
+    """The real decoder accepts it and returns no samples; the model then has nothing to say"""
+    pytest.importorskip("av")
+    item, usage_id = place_remote(world)
+    path = tmp_path / "contrato.flac"
+    path.write_bytes(PDF)
+    lengths = []
+
+    def model_transcribe(audio, **_options):
+        lengths.append(len(audio))
+        return iter(()), SimpleNamespace(duration=len(audio) / 16000, language="pt", language_probability=0.0)
+
+    result = whisper_core.transcribe(SimpleNamespace(transcribe=model_transcribe), path, {}, model_name="turbo")
+    assert lengths == [0]
+    job_id = world.item(item).job_id
+    assert transcription_marker.mark_finished(job_id, result, session_factory=world.Session) is False
     assert marker(world, job_id) is None and writes == []
 
 

@@ -13,8 +13,9 @@ One rule, in Python and in SQL; the two are tested on the same rows:
 - `transcript_attempt_id` is set before the file is decoded, so it only counts on a
   completed job. It covers whisperx transcriptions older than the marker.
 
-The MIME type is left out on purpose: the client declares it. `GET /jobs?kind=` and
-the admin statistics keep their own, broader definitions, which authorize nothing.
+The MIME type is left out on purpose: the client declares it. `GET /jobs?kind=`
+(narrower: `source_type` only) and the admin statistics (broader: the MIME type too)
+keep their own definitions, which authorize nothing.
 """
 
 from typing import Optional

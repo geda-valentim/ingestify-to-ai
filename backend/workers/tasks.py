@@ -468,7 +468,7 @@ def _transcribe_audio(job_id: str, file_path: Path, options: dict, redis_client,
     if guard is not None and not guard():
         raise _AttemptNoLongerWanted(job_id)
 
-    transcription_marker.mark(job_id, session_factory=SessionLocal)  # before COMPLETED is published
+    transcription_marker.mark_finished(job_id, result, session_factory=SessionLocal)  # before COMPLETED
     finish_transcription(
         job_id,
         result,

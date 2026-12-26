@@ -356,7 +356,7 @@ class TranscriptionRemote(RemoteFeature):
         return {"max_media_bytes": max_bytes} if max_bytes else {}
 
     def finish(self, a: Attempt, path: Path, result) -> Optional[Tuple[str, str]]:
-        transcription_marker.mark(a.job_id, session_factory=a.session_factory)  # before COMPLETED is published
+        transcription_marker.mark_finished(a.job_id, result.output, session_factory=a.session_factory)
         (a.finish or _finish)(a.job_id, result.output, options=a.options, file_path=path, es_client=a.es_client,
                               processing_seconds=round(result.usage.measured_seconds, 1),
                               compute_type=result.usage.units.get("compute_type"), redis_client=a.redis_client)
