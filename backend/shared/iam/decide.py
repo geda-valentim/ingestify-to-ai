@@ -8,11 +8,11 @@ The single IAM decision point (spec 0014 §4.4, 0013 §4 rule 1).
    an admin.
 2. 0009 engine permissions are not decided here: they stay in
    `shared.access.policy.authorize`. Asking for one is a programming error.
-3. Platform/IAM permissions: bootstrap (`is_effective_admin`) → allow, audited
+3. An API key with a scope (spec 0028) holds only the scope's share of the
+   owner's permissions, bootstrap and bindings included. Otherwise 403.
+4. Platform/IAM permissions: bootstrap (`is_effective_admin`) → allow, audited
    when the permission is a mutation; an active binding whose managed role holds
    the permission → allow; otherwise 403 (the route is not a secret).
-4. An API key with a scope (spec 0028) holds only the scope's share of the
-   owner's permissions, bootstrap and bindings included. Otherwise 403.
 5. Data permissions: owner only, resolved exactly as `api.deps` always did
    (`shared.iam.ownership`, including the Redis parent link). Otherwise 404.
    Bootstrap reads no one else's data, as today.

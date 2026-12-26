@@ -95,15 +95,15 @@ def require(permission: str, *, session: bool = False):
 
 
 # ============================================
-# engine_access() — 0009 marker
+# engine_access() — 0009 routes
 # ============================================
 
 def engine_access(note: str = "0009"):
     """
     Marks a 0009 engine/profile/access route in the inventory (0014 §2, §4.7).
 
-    It only refuses a scoped API key (spec 0028): those routes stay under `access_session` /
-    `require_admin_session` and `shared.access.policy.authorize`, unchanged. The
+    It refuses a scoped API key (spec 0028) and decides nothing else: those routes
+    stay under `access_session` / `require_admin_session` and `shared.access.policy.authorize`, unchanged. The
     coverage test checks that a marked route still has one of those guards.
     """
 

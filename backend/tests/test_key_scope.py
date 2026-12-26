@@ -26,7 +26,7 @@ from shared.database import get_db
 from shared.iam import catalog, key_scopes
 from shared.iam.decide import Decider, can, principal_for_user
 from shared.iam.models import IamBinding
-from shared.models import APIKey, Job, JobStatus, Page, User
+from shared.models import APIKey, Folder, Job, JobStatus, Page, Project, User
 from shared.tags import set_job_tags
 from tests.test_iam_route_coverage import _calls, _inventory, _public
 from tests.test_transcription_marker import engine  # noqa: F401  (fixture: sqlite, mysql)
@@ -35,13 +35,13 @@ MODES = ("off", "shadow", "enforce")
 OWNERS = ("column", "binding")  # how the key's owner is an administrator
 OWNER, OTHER = "user-owner", "user-other"
 SCOPED, PLAIN = {"X-API-Key": "doc2md_sk_scoped"}, {"X-API-Key": "doc2md_sk_plain"}
-DONE = JobStatus.COMPLETED
+DONE = {"status": JobStatus.COMPLETED, "completed_at": datetime(2026, 1, 2)}
 # id -> (owner, columns, is_transcription)
 JOBS = {
     "by-transcribe": (OWNER, {"source_type": "audio"}, None),
-    "marked": (OWNER, {"source_type": "file"}, True),
-    "old-whisperx": (OWNER, {"source_type": "url", "transcript_attempt_id": "a"}, None),
-    "document": (OWNER, {"source_type": "file"}, None),
+    "marked": (OWNER, {"source_type": "file", "project_id": "proj", "folder_id": "fold"}, True),
+    "old-whisperx": (OWNER, {"source_type": "url", "project_id": "proj", "transcript_attempt_id": "a"}, None),
+    "document": (OWNER, {"source_type": "file", "project_id": "proj", "folder_id": "fold"}, None),
     "pdf-sent-as-audio": (OWNER, {"source_type": "file", "mime_type": "audio/mpeg"}, None),
     "no-audio-in-it": (OWNER, {"source_type": "file", "transcript_attempt_id": "b"}, False),
     "someone-elses": (OTHER, {"source_type": "audio"}, None),
@@ -67,8 +67,12 @@ def world(engine, monkeypatch, fake_redis):  # noqa: F811
         db.flush()
         for headers in (SCOPED, PLAIN):
             db.add(APIKey(user_id=OWNER, name="k", key_hash=auth.hash_api_key(headers["X-API-Key"])))
+        db.add(Project(id="proj", user_id=OWNER, name="P", name_key="p"))
+        db.flush()
+        db.add(Folder(id="fold", user_id=OWNER, project_id="proj", name="F", name_key="f"))
+        db.flush()
         for name, (user_id, columns, marker) in JOBS.items():
-            job = Job(id=job_id_of(name), user_id=user_id, name=name, filename=name, job_type="MAIN", status=DONE,
+            job = Job(id=job_id_of(name), user_id=user_id, name=name, filename=name, job_type="MAIN", **DONE,
                       **columns)
             db.add(job)
             db.flush()
@@ -80,7 +84,14 @@ def world(engine, monkeypatch, fake_redis):  # noqa: F811
 
     settings = get_settings()
     monkeypatch.setattr(settings, "admin_user_ids", "")
+    # Every job has something to read, the hidden ones too: only the scope hides it
+    for name in {*READABLE, *HIDDEN} - {"unknown"}:
+        fake_redis.set_job_status(job_id=job_id_of(name), job_type="main", status="completed", progress=100)
+        fake_redis.append_partial_transcript(job_id_of(name), [{"start": 0.0, "end": 1.0, "text": name}])
     monkeypatch.setattr(routes, "get_redis_client", lambda: fake_redis)
+    monkeypatch.setattr(routes, "get_es_client", lambda: SimpleNamespace(
+        get_job_result=lambda job_id: {"markdown_content": f"text of {job_id}",
+                                       "metadata": {"format": "mp3", "size_bytes": 3}}))
     monkeypatch.setattr(deps, "_redis_job_status", lambda job_id: None)
     monkeypatch.setattr(deps, "_redis_owner_matches", lambda job_id, user_id: job_id == job_id_of("redis-only"))
     state = SimpleNamespace(scope=key_scopes.TRANSCRIPTION, authentications=0, Session=Session, engine=engine)
@@ -189,8 +200,9 @@ def test_scope_permissions_are_in_the_catalog():
 @pytest.mark.parametrize("route", JOB_ROUTES)
 def test_a_transcription_reads_as_it_does_without_a_scope(world, admin, route):
     for name in READABLE:
-        assert answer(world.job(route, name)) == answer(world.job(route, name, PLAIN)), name
-    assert world.job("/jobs/{}", "marked").status_code == 200
+        scoped = answer(world.job(route, name))
+        assert scoped[0] == 200, (name, scoped)
+        assert scoped == answer(world.job(route, name, PLAIN)), name
 
 
 @pytest.mark.parametrize("route", JOB_ROUTES)
@@ -199,7 +211,7 @@ def test_any_other_job_is_the_same_404(world, admin, route):
     assert set(map(str, answers.values())) == {str(answers["unknown"])}, answers
     assert answers["unknown"][0] == 404
     # They exist for the owner: it is the scope that hides them
-    assert world.job("/jobs/{}", "document", PLAIN).status_code == 200
+    assert {world.job(route, name, PLAIN).status_code for name in ("document", "document-page", "redis-only")} == {200}
 
 
 def test_the_list_and_the_tags_count_only_transcriptions(world, admin):
@@ -210,14 +222,18 @@ def test_the_list_and_the_tags_count_only_transcriptions(world, admin):
     assert {t["tag"]: t["count"] for t in world.get("/tags").json()["tags"]} == {"all": 3, **{j: 1 for j in READABLE}}
 
 
-@pytest.mark.parametrize("query,expected", [
-    ({"kind": "document"}, {"marked", "old-whisperx"}), ({"kind": "transcription"}, {"by-transcribe"}),
-    ({"tag": "document"}, set()), ({"q": "document"}, set()), ({"q": "mark", "tag": "all"}, {"marked"}),
-    ({"status": "completed", "job_type": "all"}, set(READABLE)), ({"status": "failed"}, set()),
-])
-def test_filters_only_narrow(world, query, expected):
-    listed = world.get("/jobs", params=query).json()
-    assert {j["name"] for j in listed["jobs"]} == expected and listed["total"] == len(expected)
+def test_filters_only_narrow(world, admin):
+    in_folder = {"marked"}
+    for query, expected in [
+        ({"project_id": "proj"}, {"marked", "old-whisperx"}), ({"folder_id": "fold"}, in_folder),
+        ({"project_id": "proj", "folder_id": "fold"}, in_folder),
+        ({"project_id": "proj", "folder_id": "root"}, {"old-whisperx"}),
+        ({"kind": "document"}, {"marked", "old-whisperx"}), ({"kind": "transcription"}, {"by-transcribe"}),
+        ({"tag": "document"}, set()), ({"q": "document"}, set()), ({"q": "mark", "tag": "all"}, {"marked"}),
+        ({"status": "completed", "job_type": "all"}, set(READABLE)), ({"status": "failed"}, set()),
+    ]:
+        listed = world.get("/jobs", params=query).json()
+        assert {j["name"] for j in listed["jobs"]} == expected and listed["total"] == len(expected), query
 
 
 # -- the owner's powers ----------------------------------------------------------------
@@ -242,9 +258,9 @@ def test_priority_is_refused_even_for_an_administrator(world, admin, monkeypatch
     past_the_tier = (422, "PROJECT_REQUIRED")  # what is checked next: nothing was refused
     scoped, plain = ask(SCOPED), ask(PLAIN)
     refused = (403, "SERVICE_TIER_NOT_ALLOWED")
-    assert (scoped == refused) is tiers
+    assert scoped == (refused if tiers else past_the_tier)
     if not tiers or admin[1] == "column" or admin[0] == "enforce":
-        assert plain != refused and plain[0] == past_the_tier[0]
+        assert plain == past_the_tier
 
 
 @pytest.mark.parametrize("how", OWNERS)
@@ -275,7 +291,8 @@ def test_without_the_marker_column_a_scoped_key_reads_nothing(world, admin):
         conn.execute(text("ALTER TABLE jobs DROP COLUMN is_transcription"))
     for name in (*READABLE, *HIDDEN):
         for route in JOB_ROUTES:
-            assert world.job(route, name).status_code == 404, (route, name)
+            assert answer(world.job(route, name)) == answer(world.job(route, "unknown")), (route, name)
+            assert world.job(route, name).status_code == 404
     for path in ("/jobs", "/tags"):
         assert code(world.get(path)) == (403, "API_KEY_SCOPE_DENIED")
 

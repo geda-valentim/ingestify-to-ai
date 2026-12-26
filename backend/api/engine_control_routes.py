@@ -27,7 +27,7 @@ from api.access_deps import access_session, scoped_engine, scoped_features
 from api.iam_deps import engine_access
 from shared.access import policy
 
-# 0009 routes: engine_access only declares them in the IAM inventory (0014 CA1).
+# 0009 routes: engine_access declares them in the IAM inventory (0014 CA1) and refuses a scoped API key (0028).
 router = APIRouter(prefix="/admin", tags=["Admin - Engine control"], dependencies=[Depends(engine_access())], route_class=GuidedRoute)
 host_router = APIRouter(prefix="/internal/engine-hosts", tags=["Engine hosts"])
 
