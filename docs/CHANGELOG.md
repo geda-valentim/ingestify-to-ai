@@ -2,6 +2,22 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: validade das API keys criadas pela tela (API 1.24.2)
+
+**Por que é patch:** correção de bug na tela; a API e o contrato não mudam.
+
+**Corrigido (#185)**
+- A tela de API keys pedia a validade em dias (30 por padrão), mas não a enviava, e toda key criada
+  por ela ficava sem validade. Agora o valor é enviado, e a tela só aceita um número inteiro de 1 a 365.
+
+**Mudança de comportamento**
+- As keys novas criadas pela tela expiram no prazo escolhido. Uma key vencida responde 401.
+- As keys criadas antes continuam como estão, sem validade. Para dar prazo a uma delas, crie uma key
+  nova, troque-a na integração e só então revogue a antiga.
+- `POST /api-keys/` sem `expires_in_days` continua criando uma key sem validade.
+
+**Implantação:** rebuild do frontend; sem migration.
+
 ## 2026-12: resultado de jobs antigos depois da expiração do cache (API 1.24.1)
 
 **Por que é patch:** correção de bug; nenhum campo ou código novo.

@@ -110,7 +110,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 #   statistics from daily aggregates recomputed every 30 min by the beat; new code INVALID_STATS_RANGE; #180)
 # 1.24.1: patch (GET /jobs/{id}/result answers from the database and Elasticsearch after the
 #   24 h Redis status expired, instead of 404 JOB_NOT_FOUND_OR_EXPIRED; #183)
-API_VERSION = "1.24.1"
+# 1.24.2: patch (web app only: the API Keys page sends the expiry typed by the user; the API
+#   contract does not change; #185)
+API_VERSION = "1.24.2"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
