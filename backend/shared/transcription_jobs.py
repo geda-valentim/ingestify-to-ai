@@ -5,13 +5,15 @@ One rule, in Python and in SQL; the two are tested on the same rows:
 
     source_type = 'audio'
     OR is_transcription
-    OR (transcript_attempt_id IS NOT NULL AND status = 'completed')
+    OR (transcript_attempt_id IS NOT NULL AND status = 'completed'
+        AND is_transcription IS NULL)
 
 - `source_type = 'audio'`: `/transcribe` and live sessions, from their creation.
-- `is_transcription`: written by the worker once the file is proven to be media
-  (workers/engines/transcription_marker.py).
+- `is_transcription`: written by the worker, true once the file is proven to be media
+  and false when it ended with no decoded audio (workers/engines/transcription_marker.py).
 - `transcript_attempt_id` is set before the file is decoded, so it only counts on a
-  completed job. It covers whisperx transcriptions older than the marker.
+  completed job. It covers whisperx transcriptions older than the marker, hence the
+  NULL: a job marked false must not come back through it.
 
 The MIME type is left out on purpose: the client declares it. `GET /jobs?kind=`
 (narrower: `source_type` only) and the admin statistics (broader: the MIME type too)
@@ -33,7 +35,7 @@ def is_transcription_job(job: Job, marker: Optional[bool]) -> bool:
     return bool(
         job.source_type == "audio"
         or marker
-        or (job.transcript_attempt_id is not None and job.status == JobStatus.COMPLETED)
+        or (marker is None and job.transcript_attempt_id is not None and job.status == JobStatus.COMPLETED)
     )
 
 
@@ -43,7 +45,8 @@ def transcription_jobs_clause():
         or_(
             Job.source_type == "audio",
             IS_TRANSCRIPTION.is_(True),
-            and_(Job.transcript_attempt_id.isnot(None), Job.status == JobStatus.COMPLETED),
+            and_(IS_TRANSCRIPTION.is_(None), Job.transcript_attempt_id.isnot(None),
+                 Job.status == JobStatus.COMPLETED),
         ),
         false(),
     )

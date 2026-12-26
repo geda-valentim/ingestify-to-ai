@@ -7,15 +7,18 @@ Every test runs on SQLite and, when ENGINE_CONTROL_TEST_DATABASE_URL names a dis
 the job's row FOR UPDATE, which SQLite ignores.
 """
 
+import subprocess
 import sys
 import threading
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 
 from shared.models import EngineUsage, Job, JobDispatch, JobStatus
+from shared.transcription_jobs import IS_TRANSCRIPTION, is_transcription_job, transcription_jobs_clause
 from tests._fake_modal import response_for
 from tests.test_execution_profiles_migration import mysql_url
 from tests.test_purge_source_mysql import _drop_every_table
@@ -67,7 +70,8 @@ def as_upload(world, item, provider, data=None):  # noqa: F811
         d = db.get(JobDispatch, item)
         payload = dict(d.payload)
         payload["kwargs"] = dict(payload["kwargs"],
-                                 options=dict(payload["kwargs"]["options"], transcriber_provider=provider))
+                                 options=dict(payload["kwargs"]["options"], transcriber_provider=provider,
+                                              language="pt"))
         d.payload = payload
         job = db.get(Job, d.job_id)
         job.source_type, job.mime_type = "file", "audio/mpeg"
@@ -118,7 +122,7 @@ def test_a_remote_result_without_captions_is_marked_before_the_job_completes(wor
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
-def test_a_remote_result_of_no_audio_is_not_marked(world, writes, provider):  # noqa: F811
+def test_a_remote_result_of_no_audio_is_marked_false(world, writes, provider):  # noqa: F811
     item, usage_id = place_remote(world)
     job_id = as_upload(world, item, provider)
 
@@ -129,7 +133,7 @@ def test_a_remote_result_of_no_audio_is_not_marked(world, writes, provider):  # 
 
     world.fake.account(TOKEN_ID).behaviour = empty
     assert run(world, usage_id) == "succeeded"
-    assert marker(world, job_id) is None and writes == []
+    assert marker(world, job_id) == 0 and len(writes) == 1
 
 
 def test_a_superseded_remote_attempt_marks_nothing(monkeypatch):
@@ -147,12 +151,21 @@ def test_a_superseded_remote_attempt_marks_nothing(monkeypatch):
 
 @pytest.fixture
 def decoders(world, monkeypatch):  # noqa: F811
-    """The real decoding of both providers, with no model behind it"""
+    """The real decoding of both providers, with a model that finds no speech behind it"""
     pytest.importorskip("av")
     monkeypatch.setitem(sys.modules, "whisperx", SimpleNamespace())
     runtime = object.__new__(whisperx_core.WhisperXRuntime)
-    runtime.lock, runtime.max_audio_seconds = threading.RLock(), 7200
+    runtime.lock, runtime.max_audio_seconds, runtime.manifest = threading.RLock(), 7200, {"asr": {}, "vad": {}}
+    runtime.device, runtime.compute_type, runtime.batch_size = "cpu", "int8", 1
+    runtime._load_asr = lambda: None
+    monkeypatch.setattr(whisperx_core, "iter_asr_segments", lambda *a, **k: iter(()))
+    # The test image has no ffmpeg. 6.1 fails on a stream without packets, which ends the job
+    # in an error; a build that exits 0 with no samples is the case the marker must survive.
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=b""))
     opened = []
+
+    def no_speech(audio, **_options):
+        return iter(()), SimpleNamespace(duration=len(audio) / 16000, language="pt", language_probability=0.0)
 
     class Transcriber:
         device = "cpu"
@@ -164,7 +177,7 @@ def decoders(world, monkeypatch):  # noqa: F811
             opened.append(path.read_bytes()[:5])
             if self.provider == "whisperx":
                 return runtime.transcribe(path, options, on_progress=on_progress)
-            return whisper_core.transcribe(None, path, options, model_name="turbo", on_progress=on_progress)
+            return whisper_core.transcribe(SimpleNamespace(transcribe=no_speech), path, options, model_name="turbo", on_progress=on_progress)
 
     monkeypatch.setattr(factory, "get_audio_transcriber", lambda force_provider=None: Transcriber(force_provider))
     monkeypatch.setattr(tasks, "get_es_client", lambda: None)
@@ -200,23 +213,47 @@ def test_a_pdf_declared_as_audio_is_never_marked(world, writes, decoders, monkey
     assert marker(world, job_id) is None and writes == []
 
 
-def test_a_document_named_flac_is_never_marked(world, writes, tmp_path, monkeypatch):  # noqa: F811
-    """The real decoder accepts it and returns no samples; the model then has nothing to say"""
-    pytest.importorskip("av")
-    item, usage_id = place_remote(world)
-    path = tmp_path / "contrato.flac"
+def rule(world, job_id):  # noqa: F811
+    """What the authorization rule answers for the job, in Python and in SQL"""
+    with world.Session() as db:
+        job, mark = db.query(Job, IS_TRANSCRIPTION).filter(Job.id == job_id).one()
+        sql = db.query(Job.id).filter(Job.id == job_id, transcription_jobs_clause()).count() == 1
+        assert is_transcription_job(job, mark) is sql
+        return sql
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("where", ["local", "remote"])
+def test_a_document_named_flac_never_becomes_a_transcription(world, decoders, monkeypatch, provider, where):  # noqa: F811
+    """The decoder opens it and finds no samples; the job completes, and the rule still refuses it"""
+    minio = MagicMock(bucket_audio="audio")
+    es = MagicMock()
+    es.store_job_result.return_value = True
+    monkeypatch.setattr(pipeline, "get_minio_client", lambda: minio)
+    monkeypatch.setattr(tasks, "get_es_client", lambda: es)
+    if where == "remote":
+        item, usage_id = place_remote(world)
+    else:
+        item = world.add_item()
+    job_id = as_upload(world, item, provider)
+    path = world.tmp / "audio" / job_id / "contrato.flac"
     path.write_bytes(PDF)
-    lengths = []
 
-    def model_transcribe(audio, **_options):
-        lengths.append(len(audio))
-        return iter(()), SimpleNamespace(duration=len(audio) / 16000, language="pt", language_probability=0.0)
+    if where == "remote":  # what the container answers for this file
+        result = factory.get_audio_transcriber(force_provider=provider).transcribe(path, {"language": "pt"})
+        assert result["duration"] == 0
+        usage = response_for(None)["usage"]
+        world.fake.account(TOKEN_ID).behaviour = lambda request: (0, protocol.build_response(result, usage))
+        assert remote.run(usage_id, session_factory=world.Session, celery=world.celery, redis_client=world.redis,
+                          es_client=es) == "succeeded"
+    else:
+        kwargs = dict(world.item(item).payload["kwargs"], job_id=job_id, source=str(path))
+        tasks.process_conversion.run(**kwargs)
 
-    result = whisper_core.transcribe(SimpleNamespace(transcribe=model_transcribe), path, {}, model_name="turbo")
-    assert lengths == [0]
-    job_id = world.item(item).job_id
-    assert transcription_marker.mark_finished(job_id, result, session_factory=world.Session) is False
-    assert marker(world, job_id) is None and writes == []
+    job = world.job(job_id)
+    assert decoders == [b"%PDF-"] and job.status == JobStatus.COMPLETED
+    assert bool(job.transcript_attempt_id) is (provider == "whisperx")
+    assert marker(world, job_id) == 0 and rule(world, job_id) is False
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)

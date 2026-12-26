@@ -152,14 +152,24 @@ def test_audio_without_speech_is_marked_before_completed_is_published(world, pro
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
-def test_a_file_that_decodes_to_nothing_completes_without_a_marker(world, provider):
+def test_a_file_that_decodes_to_nothing_is_marked_false(world, provider):
     """Text named .flac opens and yields zero samples: an empty transcription, not proof of media"""
+    seen = []
+    world.es.store_job_result.side_effect = lambda **_kwargs: seen.append(world.marker()) or True
+
     def body(on_progress):
         on_progress(0.0, 0.0)
         on_progress(0.0, 0.0, SEGMENT)  # a model may still invent text over no audio
 
-    world.run(provider, body, duration=0, **NO_SPEECH)
+    diarization = {"diarization": {"status": "disabled", "speaker_count": None, "turns": []}, "speakers": []}
+    world.run(provider, body, duration=0, **NO_SPEECH, **(diarization if provider == "whisperx" else {}))
     assert world.status() == JobStatus.COMPLETED
+    assert world.marker() == 0 and len(world.writes) == 1 and seen == [0]  # before COMPLETED
+
+
+@pytest.mark.parametrize("missing", [{}, {"duration": None}], ids=["absent", "none"])
+def test_an_unknown_duration_leaves_the_marker_as_it_is(world, missing):
+    assert transcription_marker.mark_finished(JOB_ID, missing, session_factory=world.Session) is False
     assert world.marker() is None and world.writes == []
 
 

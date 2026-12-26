@@ -97,8 +97,10 @@ class OpenAIWhisperTranscriber(AudioTranscriber):
         try:
             # Transcribe audio
             # Decoded here, with the duration limit, rather than by whisper's unbounded ffmpeg read
+            audio = whisper_core.load_bounded_audio(audio_path, self.max_audio_seconds)
+            duration = len(audio) / whisper_core.SAMPLE_RATE  # of the whole file, speech or not
             result = self.model.transcribe(
-                whisper_core.load_bounded_audio(audio_path, self.max_audio_seconds),
+                audio,
                 language=language,
                 word_timestamps=include_word_timestamps,
                 temperature=temperature,
@@ -135,11 +137,6 @@ class OpenAIWhisperTranscriber(AudioTranscriber):
             # Calculate statistics
             word_count = len(full_text.split())
             char_count = len(full_text)
-
-            # Get audio duration (calculate from last segment or use audio file)
-            duration = 0.0
-            if formatted_segments:
-                duration = formatted_segments[-1]['end']
 
             # Get detected language
             detected_language = result.get('language', 'unknown')

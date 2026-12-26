@@ -456,7 +456,7 @@ def _transcribe_audio(job_id: str, file_path: Path, options: dict, redis_client,
     logger.info(
         f"[MAIN JOB {job_id}] Transcription complete with {transcriber.__class__.__name__} "
         f"on {result.get('device')}: {result['word_count']} words, "
-        f"{result['duration']:.2f}s, language={result['language']}"
+        f"{result['duration'] or 0:.2f}s, language={result['language']}"
     )
     if strict:
         if not with_transcription_attempt(job_id, options,

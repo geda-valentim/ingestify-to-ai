@@ -221,7 +221,8 @@ def format_markdown(transcription: Dict[str, Any], include_timestamps: bool = Tr
     # Add metadata header
     lines.append(f"# Audio Transcription\n")
     lines.append(f"**Language:** {transcription.get('language', 'unknown')}")
-    lines.append(f"**Duration:** {transcription.get('duration', 0):.2f}s")
+    duration = transcription.get('duration')  # None: the provider did not say
+    lines.append(f"**Duration:** {'unknown' if duration is None else format(duration, '.2f') + 's'}")
     lines.append(f"**Word Count:** {transcription.get('word_count', 0)}")
     lines.append(f"\n---\n")
 

@@ -46,6 +46,8 @@ def test_python_and_sql_agree_on_every_combination(db):
     ("audio", None, None, JobStatus.PENDING, True),
     ("file", True, None, JobStatus.PROCESSING, True),
     ("file", None, "a", JobStatus.COMPLETED, True),
+    ("file", True, "a", JobStatus.COMPLETED, True),
+    ("file", False, "a", JobStatus.COMPLETED, False),  # the new worker found no audio in it
     ("file", None, "a", JobStatus.PROCESSING, False),  # set before the file is decoded
     ("file", None, "a", JobStatus.FAILED, False),
     ("file", None, None, JobStatus.COMPLETED, False),
