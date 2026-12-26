@@ -290,9 +290,15 @@ def test_the_0009_routes_are_in_the_inventory():
 
 # Scanned: api/ and workers/. Not scanned: shared/iam/ and shared/access/ (they
 # *are* the decision points), shared/schemas.py (/auth/me serialization) and
-# api/iam_deps.py (the dependencies of shared/iam/ itself).
+# api/iam_deps/ (the dependencies of shared/iam/ itself), file by file: a module
+# added there later is scanned until it is listed here.
 SCANNED = ("api", "workers")
-EXEMPT = {"api/iam_deps.py"}
+EXEMPT = {
+    "api/iam_deps/__init__.py",
+    "api/iam_deps/declaration.py",
+    "api/iam_deps/owned_resources.py",
+    "api/iam_deps/platform_access.py",
+}
 
 ADMIN_PATTERN = re.compile(r"\bis_effective_admin\b|\.is_admin\b")
 OWNER_PATTERN = re.compile(r"\buser_id\b\s*[!=]=|[!=]=\s*\S*\buser_id\b")

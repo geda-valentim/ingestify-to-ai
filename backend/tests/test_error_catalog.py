@@ -37,7 +37,10 @@ SCANNED = [
     "api/access_routes.py",
     "api/access_deps.py",
     "api/iam_routes.py",
-    "api/iam_deps.py",
+    "api/iam_deps/__init__.py",
+    "api/iam_deps/declaration.py",
+    "api/iam_deps/owned_resources.py",
+    "api/iam_deps/platform_access.py",
     # P-13 slice 1
     "api/deps.py",
     "shared/projects.py",
