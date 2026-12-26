@@ -110,6 +110,11 @@ _PT = {
         "transcrever. Envie um arquivo que tenha áudio.",
         ["fix_input"],
     ),
+    "AUDIO_CONTAINER_UNSUPPORTED": (
+        "Este formato de áudio ou vídeo não é aceito. Exporte a gravação como MP3, WAV, M4A ou MP4 "
+        "e envie a nova versão.",
+        ["fix_input"],
+    ),
     "FIGURES_FAILED": (
         "A conversão terminou, mas não foi possível concluir a etapa de descrição/OCR "
         "das figuras (describe_images / ocr_images) depois das novas tentativas "

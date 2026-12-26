@@ -674,12 +674,12 @@ def _local_transcription_units(result) -> dict:
     return {"units": units}
 
 
-# Mirrors whisper_core.AUDIO_REFUSAL_CODES (kept literal: this module must not import the decoder)
-_AUDIO_REFUSALS = ("AUDIO_DURATION_LIMIT_EXCEEDED", "AUDIO_SAMPLE_RATE_UNSUPPORTED", "AUDIO_STREAM_MISSING")
+# Mirrors whisper_core.AUDIO_REFUSAL_CODES (literal: this module must not import the decoder) + shared.media_containers
+_AUDIO_REFUSALS = ("AUDIO_DURATION_LIMIT_EXCEEDED", "AUDIO_SAMPLE_RATE_UNSUPPORTED", "AUDIO_STREAM_MISSING", "AUDIO_CONTAINER_UNSUPPORTED")
 
 
 def _is_duration_limit(exc: BaseException) -> bool:
-    """The audio itself is refused (too long, rate too low, no audio stream): the input's fault, retrying cannot help"""
+    """The audio itself is refused (too long, rate too low, no audio stream, wrong container): the input's fault, retrying cannot help"""
     return getattr(exc, "code", None) in _AUDIO_REFUSALS
 
 

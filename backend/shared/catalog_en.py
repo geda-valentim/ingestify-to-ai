@@ -40,6 +40,10 @@ EN = {
         "The file has no audio track (for example, a video without sound), so there is nothing "
         "to transcribe. Upload a file that has audio."
     ),
+    "AUDIO_CONTAINER_UNSUPPORTED": (
+        "This audio or video format is not accepted. Export the recording as MP3, WAV, M4A or MP4 "
+        "and upload the new version."
+    ),
     "FIGURES_FAILED": (
         "The conversion finished, but the figure description/OCR step (describe_images / "
         "ocr_images) could not be completed after the automatic retries. Upload the file "

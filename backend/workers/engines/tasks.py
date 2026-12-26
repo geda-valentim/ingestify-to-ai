@@ -19,9 +19,11 @@ from decimal import Decimal
 
 from celery.exceptions import SoftTimeLimitExceeded
 
+from shared import error_catalog
 from shared.config import get_settings
 from shared.engines import dispatch, ledger, routing
 from shared.engines.media import probe_duration
+from shared.media_containers import MediaContainerUnsupported
 from shared.models import Engine, JobDispatch
 from workers.celery_app import celery_app
 from workers.engines import dispatcher, sweeper
@@ -58,16 +60,16 @@ def probe(dispatch_id: int, *, session_factory=None, celery=None, redis_client=N
             seconds = measure((d.payload or {}).get("kwargs", {}).get("source"))
         except SoftTimeLimitExceeded:
             seconds = None
+        except MediaContainerUnsupported as refused:
+            # No engine takes it, local or remote: failing here beats waiting for one
+            logger.warning(f"[MAIN JOB {d.job_id}] {refused}")  # names the container found, never the file
+            return _fail(db, d, refused.code, error_catalog.describe(refused.code)[0], redis_client)
         media = Decimal(str(round(seconds, 3))) if seconds is not None else None
         route = routing.load_route(db, d.feature)
         now = datetime.utcnow()
         if route is not None and route.active and not would_any_step_accept(db, route, media):
-            change = ledger.fail_dispatch(db, d, "no_engine",
-                                          "no_engine: the media is longer than every engine of the route accepts",
-                                          now, from_states=("probing", "waiting"))
-            db.commit()
-            ledger.apply_job_change(redis_client or _redis(), change)
-            return "failed"
+            return _fail(db, d, "no_engine", "no_engine: the media is longer than every engine of the route accepts",
+                         redis_client)
         values = {"media_seconds": media} if media is not None else {}
         if d.state == "probing":
             ledger.cas_dispatch(db, d, ("probing",), now, state="waiting", **values)
@@ -78,6 +80,14 @@ def probe(dispatch_id: int, *, session_factory=None, celery=None, redis_client=N
         db.close()
     dispatch.kick(celery, redis_client)
     return "waiting"
+
+
+def _fail(db, d: JobDispatch, code: str, message: str, redis_client) -> str:
+    """Fail the item for good at the probe"""
+    change = ledger.fail_dispatch(db, d, code, message, datetime.utcnow(), from_states=("probing", "waiting"))
+    db.commit()
+    ledger.apply_job_change(redis_client or _redis(), change)
+    return "failed"
 
 
 def _redis():
