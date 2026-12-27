@@ -147,6 +147,9 @@ async def main():
         assert 'text/plain' in llms.headers['content-type']
         assert '/openapi.json' in await llms.text() and '/docs/datalakes' in await llms.text()
         page = await nojs.new_page()
+        for path in ('/docs/mcp','/pt/docs/mcp'):
+            await page.goto(URL+path,wait_until='load')
+            assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth'), path
         await page.goto(URL+'/docs/transcription',wait_until='load')
         assert await page.locator('#docs-content h1').is_visible()
         assert await page.locator('[data-docs-code-examples] pre').filter(has_text='import requests').is_visible()

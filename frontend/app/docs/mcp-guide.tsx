@@ -39,6 +39,11 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
           : "The Ingestify MCP server lets an AI client ask for the transcription of audio or video at a URL, follow the job and read the text, all from the conversation. It covers transcription only: documents, images and search stay in the API."}
       </P>
       <CodeBlock code={DOCS_MCP_URL} copyLabel={pt ? "Copiar endereço" : "Copy address"} />
+      <P small>
+        {pt
+          ? "Use uma key criada nesta mesma instalação. Se você usa outra instalação do Ingestify, troque o endereço pelo dela: nunca envie a key de uma para a outra."
+          : "Use a key created in this same installation. If you use another Ingestify installation, replace the address with its own: never send the key of one to the other."}
+      </P>
 
       <Subheading>{pt ? "Antes de começar" : "Before you start"}</Subheading>
       <P>
