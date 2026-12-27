@@ -10,7 +10,7 @@ const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, "../lib
 }).outputText;
 const scope = { exports: {} };
 vm.runInNewContext(compiled, scope);
-const { buildApiKeyRequest, expiryError, isProjectFound, isScopeIgnored, EMPTY_API_KEY_DRAFT } = scope.exports;
+const { buildApiKeyRequest, expiryError, isScopeIgnored, EMPTY_API_KEY_DRAFT } = scope.exports;
 const build = (fields) => {
   const request = buildApiKeyRequest({ ...EMPTY_API_KEY_DRAFT, name: "ci", ...fields });
   return request && { ...request };
@@ -44,12 +44,4 @@ assert.equal(isScopeIgnored("transcription", {}), true);
 assert.equal(isScopeIgnored("transcription", { scope: null }), true);
 assert.equal(isScopeIgnored(undefined, {}), false);
 assert.equal(isScopeIgnored(null, { scope: null }), false);
-
-// The project field finding the typed name is not an edit; any other change of project is
-const typed = { id: null, name: "reports" };
-assert.equal(isProjectFound(typed, { id: "p1", name: "Reports" }), true);
-assert.equal(isProjectFound(typed, { id: "p2", name: "Calls" }), false);
-assert.equal(isProjectFound({ id: "p1", name: "Reports" }, { id: "p2", name: "Reports" }), false);
-for (const after of [undefined, null, typed]) assert.equal(isProjectFound(typed, after), false);
-assert.equal(isProjectFound(null, { id: "p1", name: "Reports" }), false);
 console.log("api-key-create ok");

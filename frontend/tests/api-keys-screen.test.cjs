@@ -114,7 +114,7 @@ const page = fs.readFileSync(path.join(root, "app/api-keys/page.tsx"), "utf8");
 assert.match(page, /isScopeIgnored\(request\.scope, data\)/);
 assert.match(page, /\n\s*setDraft\(EMPTY_API_KEY_DRAFT\);/);
 assert.match(page, /if \(createMutation\.isError\) createMutation\.reset\(\);/);
-assert.match(page, /if \(!isProjectFound\(draft\.project, patch\.project\)\) clearCreateError\(\);/);
+assert.match(page, /if \(!projectFound\) clearCreateError\(\);/);
 assert.match(page, /setDraft\(\(current\) => \(\{ \.\.\.current, \.\.\.patch \}\)\);/);
 assert.equal(page.match(/ clearCreateError\(\);/g).length, 3, "the API error goes on edit, on Cancel and on the header button");
 assert.match(page, /disabled=\{createMutation\.isPending\}\s*>\s*<Plus/, "the header button cannot close the form while sending");

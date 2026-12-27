@@ -44,7 +44,7 @@ export function CreateApiKeyForm({
 }: {
   draft: ApiKeyDraft;
   /** Only the fields that changed: the project field may answer after another one was edited. */
-  onChange: (patch: Partial<ApiKeyDraft>) => void;
+  onChange: (patch: Partial<ApiKeyDraft>, projectFound?: boolean) => void;
   projects: Project[];
   pending: boolean;
   /** What the API answered to the last attempt, already formatted. */
@@ -121,7 +121,7 @@ export function CreateApiKeyForm({
             id="keyProject"
             projects={projects}
             value={draft.project}
-            onChange={(project) => onChange({ project })}
+            onChange={(project, found) => onChange({ project }, found)}
             disabled={pending}
           />
           <ApiKeyProjectHelp />

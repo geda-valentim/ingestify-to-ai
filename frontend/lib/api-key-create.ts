@@ -58,12 +58,3 @@ export function buildApiKeyRequest({ name, expiry, scope, project }: ApiKeyDraft
 export function isScopeIgnored(asked: APIKeyScope | null | undefined, created: { scope?: string | null }): boolean {
   return !!asked && created.scope !== asked;
 }
-
-/**
- * Whether the project field only found out that the new name typed already exists. The
- * user changed nothing, so what the form shows about the last attempt still holds.
- */
-export function isProjectFound(before: ApiKeyDraft["project"], after: ApiKeyDraft["project"] | undefined): boolean {
-  const same = (name: string) => name.trim().toLowerCase();
-  return !!before && !!after && before.id === null && after.id !== null && same(before.name) === same(after.name);
-}

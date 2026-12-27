@@ -19,7 +19,7 @@ export function ProjectCombobox({
 }: {
   projects: Project[];
   value: LocationChoice | null;
-  onChange: (value: LocationChoice | null) => void;
+  onChange: (value: LocationChoice | null, found?: boolean) => void;
   id?: string;
   allowCreate?: boolean;
   disabled?: boolean;
