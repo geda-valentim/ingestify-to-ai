@@ -53,7 +53,8 @@ async def caller(request: Request, user: User = Depends(get_current_active_user)
     if scope is not None:
         path = getattr(request.scope.get("route"), "path", None)
         if f"{request.method} {path}" not in ROUTES.get(scope, frozenset()):
-            logger.warning(f"[IAM] {request.method} {path} denied to an API key by its scope")
+            key_id = getattr(request.state.api_key, "id", None)  # which one to revoke, if it leaked
+            logger.warning(f"[IAM] {request.method} {path} denied by its scope to API key {key_id} of user {user.id}")
             raise scope_denied()
     return user
 
