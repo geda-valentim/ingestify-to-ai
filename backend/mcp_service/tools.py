@@ -25,8 +25,8 @@ NOT_READY = frozenset({"JOB_NOT_FINISHED", "TRANSCRIPT_NOT_PUBLISHED", "LIVE_SES
 ANSWER_AS: Literal["both", "text", "structured"] = "both"
 
 # True of any submission that ended in a server error, whether or not it left a job
-REPEATING = ("Call transcribe_url again with the same URL and options: if this submission left a job that did not "
-             "fail, you get that same job, not a second one.")
+REPEATING = ("Wait a minute, then call transcribe_url again with the same URL and options: if this submission left a "
+             "job that did not fail, you get that same job, not a second one.")
 
 INSTRUCTIONS = (
     "Transcribes audio and video from a URL with Ingestify. Call transcribe_url, then get_transcription_status every "

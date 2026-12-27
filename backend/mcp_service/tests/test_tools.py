@@ -146,10 +146,10 @@ async def test_a_refused_submission_keeps_the_code_of_the_api(said, code, messag
     # The API answers this one without a message
     (Answer(503, {"detail": {"code": "DIARIZATION_NOT_READY"}}), "with `diarize` set to false", "temporary"),
     (coded(503, "TRANSCRIPTION_DISABLED"), "will not help", "temporary"),
-    (coded(500, "JOB_CREATE_FAILED"), "that same job", "not help"),
-    (coded(503, "QUEUE_UNAVAILABLE"), "that same job", "not help"),
-    (coded(500, "SOME_NEW_CODE"), "that same job", "not help"),
-    (coded(503, "SOME_NEW_CODE"), "that same job", "not help"),
+    (coded(500, "JOB_CREATE_FAILED"), "Wait a minute, then call transcribe_url again", "not help"),
+    (coded(503, "QUEUE_UNAVAILABLE"), "Wait a minute, then call transcribe_url again", "not help"),
+    (coded(500, "SOME_NEW_CODE"), "Wait a minute, then call transcribe_url again", "not help"),
+    (coded(503, "SOME_NEW_CODE"), "Wait a minute, then call transcribe_url again", "not help"),
 ])
 async def test_the_advice_follows_the_code_before_the_status(said, advice, never, version, monkeypatch):
     api = FakeAPI()
