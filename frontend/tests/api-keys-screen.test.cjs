@@ -61,17 +61,24 @@ const SHARED = "Anyone who uses this key can read every transcription in your ac
 html = form({});
 assert.equal((html.match(/type="radio"/g)).length, 2);
 assert.ok(!html.includes(SHARED) && html.includes("Project (Optional)"));
+// The option marked is the scope that goes in the request
+const marked = (draft) => form(draft).match(/<input type="radio"[^>]*checked=""[^>]*\/><span[^>]*><span[^>]*>([^<]*)</)[1];
+assert.equal(marked({ scope: null }), "Full access");
+assert.equal(marked({ scope: "transcription" }), "Transcription only");
 html = form({ scope: "transcription" });
 assert.match(html, new RegExp(`<div role="status"><p[^>]*>${SHARED}[^<]*all of its members`));
 assert.match(form({}), /<div role="status"><\/div>/);
 assert.ok(html.includes("Project (Recommended)") && html.includes("We recommend a project"));
-assert.ok(!form({ scope: "transcription", project: { id: "p", name: "Calls" } }).includes("We recommend a project"));
+// Kept in place but hidden once there is a project, so that the button below does not move
+const hint = (project) => form({ project }).match(/<p class="([^"]*)">Without a project/)[1].split(" ").includes("invisible");
+assert.equal(hint(null), false);
+assert.equal(hint({ id: null, name: "Calls" }), true);
 
 // While sending, nothing changes and the form cannot be closed
 html = form({}, { pending: true });
 for (const tag of [button(html, "Creating..."), button(html, "Cancel"), input(html, "keyName"), input(html, "expires"), input(html, "keyProject"),
   html.match(/<fieldset[^>]*>/)[0]]) assert.ok(disabled(tag), tag);
-assert.match(form({}, { error: "Nope" }), /role="alert"[^>]*>Nope</);
+assert.match(form({}, { error: "Nope" }), />Cancel<\/button><\/div><p role="alert"[^>]*>Nope</);
 
 // Created: a key the API did not limit says so
 const created = (scopeIgnored) => render(CreatedApiKey, { apiKey: "sk", scopeIgnored, onDismiss: noop });
@@ -107,7 +114,9 @@ const page = fs.readFileSync(path.join(root, "app/api-keys/page.tsx"), "utf8");
 assert.match(page, /isScopeIgnored\(request\.scope, data\)/);
 assert.match(page, /\n\s*setDraft\(EMPTY_API_KEY_DRAFT\);/);
 assert.match(page, /if \(createMutation\.isError\) createMutation\.reset\(\);/);
-assert.equal(page.match(/\n\s*clearCreateError\(\);/g).length, 3, "the API error goes on edit, on Cancel and on the header button");
+assert.match(page, /if \(!isProjectFound\(draft\.project, patch\.project\)\) clearCreateError\(\);/);
+assert.match(page, /setDraft\(\(current\) => \(\{ \.\.\.current, \.\.\.patch \}\)\);/);
+assert.equal(page.match(/ clearCreateError\(\);/g).length, 3, "the API error goes on edit, on Cancel and on the header button");
 assert.match(page, /disabled=\{createMutation\.isPending\}\s*>\s*<Plus/, "the header button cannot close the form while sending");
 const formSource = fs.readFileSync(path.join(root, "components/api-keys/create-api-key-form.tsx"), "utf8");
 assert.match(formSource, /onBlur=\{\(\) => setAnnounced\(error \?\? ""\)\}/);

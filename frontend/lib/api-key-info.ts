@@ -1,5 +1,5 @@
 /** How an existing API key reads: its access and whether it still works. */
-import type { APIKeyInfo, APIKeyScope } from "@/types/api";
+import type { APIKeyInfo, APIKeyScope } from "@/types/api-key";
 
 export const API_KEY_SCOPE_LABELS: Record<APIKeyScope, string> = { transcription: "Transcription only" };
 

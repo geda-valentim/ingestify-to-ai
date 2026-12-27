@@ -2,7 +2,8 @@ import { formatDistanceToNow } from "date-fns";
 import { Trash2 } from "lucide-react";
 import { apiKeyScopeLabel, isExpired } from "@/lib/api-key-info";
 import { parseApiDate } from "@/lib/utils";
-import type { APIKeyInfo, Project } from "@/types/api";
+import type { Project } from "@/types/api";
+import type { APIKeyInfo } from "@/types/api-key";
 import { ApiKeyProject } from "@/components/projects/api-key-project";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,7 +28,7 @@ export function ApiKeyListItem({
       <div className="flex-1 min-w-0 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <p className="min-w-0 break-words font-medium">{apiKey.name}</p>
-          <Badge variant={apiKey.scope ? "secondary" : "outline"}>{apiKeyScopeLabel(apiKey.scope)}</Badge>
+          <Badge variant={apiKey.scope ? "secondary" : "outline"} className="min-w-0 break-all">{apiKeyScopeLabel(apiKey.scope)}</Badge>
           {expired && <Badge variant="destructive">Expired</Badge>}
         </div>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">

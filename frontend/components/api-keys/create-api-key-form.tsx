@@ -10,7 +10,8 @@ import {
   type ApiKeyDraft,
 } from "@/lib/api-key-create";
 import { cn } from "@/lib/utils";
-import type { APIKeyCreate, APIKeyScope, Project } from "@/types/api";
+import type { Project } from "@/types/api";
+import type { APIKeyCreate, APIKeyScope } from "@/types/api-key";
 import { ApiKeyProjectHelp } from "@/components/projects/api-key-project";
 import { ProjectCombobox } from "@/components/projects/project-combobox";
 import { Button } from "@/components/ui/button";
@@ -42,7 +43,8 @@ export function CreateApiKeyForm({
   onCancel,
 }: {
   draft: ApiKeyDraft;
-  onChange: (draft: ApiKeyDraft) => void;
+  /** Only the fields that changed: the project field may answer after another one was edited. */
+  onChange: (patch: Partial<ApiKeyDraft>) => void;
   projects: Project[];
   pending: boolean;
   /** What the API answered to the last attempt, already formatted. */
@@ -67,7 +69,7 @@ export function CreateApiKeyForm({
             placeholder="e.g., Production Server"
             maxLength={MAX_KEY_NAME_LENGTH}
             value={draft.name}
-            onChange={(e) => onChange({ ...draft, name: e.target.value })}
+            onChange={(e) => onChange({ name: e.target.value })}
             disabled={pending}
           />
         </div>
@@ -88,7 +90,7 @@ export function CreateApiKeyForm({
                   name="keyAccess"
                   className="mt-0.5 shrink-0 accent-primary"
                   checked={draft.scope === scope}
-                  onChange={() => onChange({ ...draft, scope })}
+                  onChange={() => onChange({ scope })}
                 />
                 <span className="min-w-0">
                   <span className="block text-sm font-medium">{label}</span>
@@ -110,7 +112,7 @@ export function CreateApiKeyForm({
         </fieldset>
         <ExpiryField
           value={draft.expiry}
-          onChange={(expiry) => onChange({ ...draft, expiry })}
+          onChange={(expiry) => onChange({ expiry })}
           disabled={pending}
         />
         <div className="space-y-2">
@@ -119,7 +121,7 @@ export function CreateApiKeyForm({
             id="keyProject"
             projects={projects}
             value={draft.project}
-            onChange={(project) => onChange({ ...draft, project })}
+            onChange={(project) => onChange({ project })}
             disabled={pending}
           />
           <ApiKeyProjectHelp />
@@ -128,19 +130,13 @@ export function CreateApiKeyForm({
               The project is only where new transcriptions are saved. It does not limit what the key can read.
             </p>
           )}
-          {!draft.project && (
-            <p className="text-xs text-amber-700 dark:text-amber-400">
-              {transcriptionOnly
-                ? "We recommend a project: without one, every new transcription must send a project that already exists, or it is rejected."
-                : "Without a project, every upload with this key must send one, or it is rejected."}
-            </p>
-          )}
-        </div>
-        {error && (
-          <p role="alert" className="text-sm text-destructive whitespace-pre-line">
-            {error}
+          {/* Hidden, not removed: leaving the project field for the button would move the button away */}
+          <p className={cn("text-xs text-amber-700 dark:text-amber-400", draft.project && "invisible")}>
+            {transcriptionOnly
+              ? "We recommend a project: without one, every new transcription must send a project that already exists, or it is rejected."
+              : "Without a project, every upload with this key must send one, or it is rejected."}
           </p>
-        )}
+        </div>
         <div className="flex gap-2">
           <Button onClick={() => request && onSubmit(request)} disabled={!request || pending}>
             {pending ? "Creating..." : "Create Key"}
@@ -149,6 +145,12 @@ export function CreateApiKeyForm({
             Cancel
           </Button>
         </div>
+        {/* Below the buttons: they stay in place when it goes away */}
+        {error && (
+          <p role="alert" className="text-sm text-destructive whitespace-pre-line">
+            {error}
+          </p>
+        )}
       </CardContent>
     </Card>
   );

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Key, Plus } from "lucide-react";
 import { API_URL, apiKeysApi } from "@/lib/api";
-import { EMPTY_API_KEY_DRAFT, isScopeIgnored, type ApiKeyDraft } from "@/lib/api-key-create";
+import { EMPTY_API_KEY_DRAFT, isProjectFound, isScopeIgnored, type ApiKeyDraft } from "@/lib/api-key-create";
 import { apiKeyCountLabel } from "@/lib/api-key-info";
 import { useAuthStore } from "@/lib/store/auth";
 import { loginUrl } from "@/lib/session";
@@ -20,7 +20,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import type { APIKeyCreate } from "@/types/api";
+import type { APIKeyCreate } from "@/types/api-key";
 import { ApiKeyListItem } from "@/components/api-keys/api-key-list-item";
 import { CreateApiKeyForm } from "@/components/api-keys/create-api-key-form";
 import { CreatedApiKey } from "@/components/api-keys/created-api-key";
@@ -138,9 +138,9 @@ export default function ApiKeysPage() {
           {showCreateForm && (
             <CreateApiKeyForm
               draft={draft}
-              onChange={(next) => {
-                clearCreateError();
-                setDraft(next);
+              onChange={(patch) => {
+                if (!isProjectFound(draft.project, patch.project)) clearCreateError();
+                setDraft((current) => ({ ...current, ...patch }));
               }}
               projects={projects}
               pending={createMutation.isPending}
