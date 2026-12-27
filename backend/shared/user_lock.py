@@ -74,7 +74,11 @@ def _has_named_locks(connection: Connection) -> bool:
 def _released(connection: Connection, name: str) -> bool:
     """The work is committed by now, so a failure here is not one of the caller"""
     try:
-        return connection.scalar(select(func.release_lock(name))) == 1
+        released = connection.scalar(select(func.release_lock(name))) == 1
+        connection.rollback()  # ends the transaction of that SELECT here, not where it would reach the caller
+        if not released:
+            logger.warning("The lock of a user was lost before its release")
+        return released
     except SQLAlchemyError as e:
         logger.warning(f"Connection closed to release the lock of a user: {type(e).__name__}")
         return False

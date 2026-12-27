@@ -72,9 +72,11 @@ def test_the_next_one_waits_and_sees_what_was_committed(Session, monkeypatch):  
     entered = threading.Event()
 
     def second():
-        with Session() as db, user_lock(db, SEND, ALICE) as session:
-            entered.set()
-            return session.query(Job).count()
+        with Session() as db:
+            assert db.query(Job).count() == 0  # an old read, which must not decide what the block sees
+            with user_lock(db, SEND, ALICE) as session:
+                entered.set()
+                return session.query(Job).count()
 
     with ThreadPoolExecutor(1) as pool, Session() as db:
         with user_lock(db, SEND, ALICE) as session:
