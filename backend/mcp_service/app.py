@@ -1,0 +1,52 @@
+"""The ASGI application: the SDK's stateless server behind the key gate, and a health route."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import httpx2
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import Response
+
+from mcp_service.api_client import IngestifyAPI
+from mcp_service.config import Settings
+from mcp_service.key_gate import MCP_PATH, KeyGate
+from mcp_service.tools import INSTRUCTIONS, add_tools
+
+HEALTH_PATH = "/healthz"
+
+
+def create_app(settings: Settings, api_transport: httpx2.AsyncBaseTransport | None = None) -> Starlette:
+    """`api_transport` replaces the network, for the tests."""
+    api = IngestifyAPI(settings.api_url, settings.limits, api_transport)
+
+    @asynccontextmanager
+    async def lifespan(_: MCPServer) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await api.aclose()
+
+    server = MCPServer(
+        "ingestify-transcription",
+        title="Ingestify transcription",
+        instructions=INSTRUCTIONS,
+        lifespan=lifespan,
+        log_level=None,       # logs.py configures logging; the SDK's own setup prints every message
+        subscriptions=False,  # a listen stream would outlive the time limit of a request
+    )
+    add_tools(server, api)
+
+    @server.custom_route(HEALTH_PATH, methods=["GET"])
+    async def health(_: Request) -> Response:
+        """This process answers. It says nothing about the API, which may pause without this service being at fault."""
+        return Response(status_code=204)
+
+    security = TransportSecuritySettings(
+        allowed_hosts=settings.allowed_hosts, allowed_origins=settings.allowed_origins)
+    app = server.streamable_http_app(
+        streamable_http_path=MCP_PATH, stateless_http=True, json_response=True, transport_security=security)
+    app.add_middleware(KeyGate, api=api, security=security, limits=settings.limits)
+    return app
