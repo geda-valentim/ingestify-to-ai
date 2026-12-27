@@ -106,7 +106,7 @@ class TimeLimit(BaseException):
 
 
 @pytest.mark.parametrize("error", [SQLAlchemyError, TimeLimit])
-@pytest.mark.parametrize("step", ["get_lock", "after get_lock", "inside", "release_lock"])
+@pytest.mark.parametrize("step", ["get_lock", "after get_lock", "inside", "release_lock", "after release_lock"])
 def test_a_connection_that_may_have_the_lock_is_closed(Session, server, monkeypatch, step, error):
     real, engine, held, closed = module.select, Session.kw["bind"], [], []
 
@@ -117,8 +117,9 @@ def test_a_connection_that_may_have_the_lock_is_closed(Session, server, monkeypa
         return real(function)
 
     def rolled_back(connection):
-        if step == "after get_lock" and server.holders:
-            raise error("lost")
+        if step in ("after get_lock", "after release_lock") and server.calls:
+            if server.calls.pop()[0] == step.removeprefix("after ").removesuffix("_lock"):
+                raise error("lost")
 
     event.listen(engine, "checkout", lambda connection, *a: held.append(connection))
     event.listen(engine, "close", lambda connection, record: closed.append(connection))
@@ -132,12 +133,20 @@ def test_a_connection_that_may_have_the_lock_is_closed(Session, server, monkeypa
                 raise error("lost")
             session.commit()
     except error:
-        assert step != "release_lock" or error is TimeLimit
+        assert "release_lock" not in step or error is TimeLimit
     else:
-        assert step == "release_lock" and error is SQLAlchemyError  # the work was committed
+        assert "release_lock" in step and error is SQLAlchemyError  # the work was committed
     assert server.holders == {} and closed == held[-1:]
     monkeypatch.undo()
-    assert _rows(Session) == (step == "release_lock")
+    assert _rows(Session) == ("release_lock" in step)
+
+
+def test_a_lock_lost_before_its_release_is_logged(Session, server, caplog):
+    with Session() as db, user_lock(db, "send", "u1") as session:
+        _insert(session)
+        session.commit()
+        server.holders.clear()
+    assert "lost before its release" in caplog.text and _rows(Session) == 1
 
 
 def test_the_name_separates_purposes_and_users_and_fits(Session, server):
