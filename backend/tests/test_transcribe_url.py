@@ -34,8 +34,9 @@ def api(world, monkeypatch, fake_redis):  # noqa: F811
                         lambda name, **message: published.append((name, message)))
 
     def ask(headers=PLAIN, **body):
-        return world.request("POST", "/transcribe/url", headers=headers,
-                             json={"url": URL, "project_id": "proj", **body})
+        # json.dumps escapes half of an emoji; the client's own encoder refuses it
+        return world.request("POST", "/transcribe/url", headers={**headers, "Content-Type": "application/json"},
+                             content=json.dumps({"url": URL, "project_id": "proj", **body}))
 
     def created(**kw):
         answer = ask(**kw)
@@ -155,7 +156,8 @@ def test_a_refused_option_does_not_create_the_project(api, body, expected):
 
 
 @pytest.mark.parametrize("body", [
-    {"unknown": 1}, {"min_speakers": 0}, {"name": "x" * 1001}, {"diarize": {"a": 1}}, {"url": [URL]},
+    {"unknown": 1}, {"tags": ["\ud83d"]}, {"output_format": "\ud83d"}, {"name": "a\ud83d"},
+    {"min_speakers": 0}, {"name": "x" * 1001}, {"diarize": {"a": 1}}, {"url": [URL]},
 ])
 def test_a_validation_error_does_not_repeat_the_body(api, body, caplog):
     with caplog.at_level(logging.DEBUG):
@@ -281,6 +283,22 @@ def test_the_same_request_gets_the_job_back_untouched(api, headers, asked):
 def test_a_request_for_something_else_gets_its_own_job(api, other):
     job_id = api.created()
     assert api.created(**other) != job_id
+
+
+def test_the_name_the_folder_and_the_tier_do_not_make_another_request(api, monkeypatch):
+    monkeypatch.setattr(get_settings(), "engine_service_tiers_enabled", True)
+    with api.world.Session() as db:
+        db.add(Folder(id="new-folder", project_id="proj", user_id=OWNER, name="N", name_key="n"))
+        db.commit()
+    job_id = api.created(service_tier="flex", folder_id="new-folder", name="Primeiro")
+    job = _job(api, job_id)
+    assert (job.service_tier, job.folder_id, job.name) == ("flex", "new-folder", "Primeiro")
+
+    answer = api.ask(name="Segundo", service_tier="standard").json()
+
+    assert (answer["job_id"], answer["duplicate"]) == (job_id, True)
+    job = _job(api, job_id)
+    assert (job.service_tier, job.folder_id, job.name) == ("flex", "new-folder", "Primeiro")
 
 
 def test_a_request_that_keeps_the_original_is_not_answered_by_a_job_that_deletes_it(api):

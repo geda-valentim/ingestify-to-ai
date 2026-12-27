@@ -2,10 +2,8 @@
 The job of `POST /transcribe/url` in the database: the one a repeated request gets back, or
 a new one (spec 0029).
 
-Two equal requests at the same time create one job. Each locks the user's row first and
-looks for the other's job only then: InnoDB takes the snapshot of a transaction at its first
-plain read, so a read before the lock would not show what was committed during the wait.
-The jobs themselves are read without a lock, which a worker may be holding.
+Two equal requests at the same time create one job: `find_repeated` and `create` run inside
+`shared.user_lock.user_lock`, where the requests of a user pass one at a time.
 """
 
 from datetime import datetime, timedelta
@@ -16,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from shared.job_configuration import configuration_fingerprint, save_configuration
 from shared.job_source import OUTPUT_FORMAT_OPTION, PURGE_OPTION, purge_requested, requested_output_format
-from shared.models import Job, JobStatus, User
+from shared.models import Job, JobStatus
 from shared.tags import set_job_tags
 
 OPERATION = "transcribe_url"
@@ -48,12 +46,6 @@ class Wanted(NamedTuple):
             "include_timestamps": self.include_timestamps})
 
 
-def lock_user(db: Session, user_id: str) -> None:
-    """Start a transaction that holds the user's row: the next equal request waits here"""
-    db.rollback()
-    db.get(User, user_id, with_for_update=True)
-
-
 def _already_has(job: Job, wanted: Wanted) -> bool:
     """Whether answering with `job` gives everything asked without changing it"""
     if wanted.purge_source:
@@ -69,7 +61,7 @@ def _already_has(job: Job, wanted: Wanted) -> bool:
 
 
 def find_repeated(db: Session, wanted: Wanted) -> Optional[Job]:
-    """The latest job that answers the request. Call it with the user locked."""
+    """The latest job that answers the request. Call it inside `user_lock`."""
     jobs = db.query(Job).filter_by(user_id=wanted.user_id).filter(
         Job.project_id == wanted.project_id,
         Job.operation_key == wanted.operation_key,

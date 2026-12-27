@@ -16,7 +16,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException  # FastAPI's is a subclass, and a bad body raises this one
@@ -32,7 +32,6 @@ from api.projects_api import (
 )
 from api.tag_routes import parse_tags_or_422
 from api.transcription_options import admission
-from shared import service_tiers
 from shared.config import get_settings
 from shared.database import get_db
 from shared.error_catalog import render
@@ -42,6 +41,7 @@ from shared.media_url import drop_media_url, save_media_url
 from shared.models import User
 from shared.redis_client import get_redis_client
 from shared.schemas import JobCreatedResponse
+from shared.user_lock import user_lock
 from shared.utils import sanitize_upload_filename
 
 logger = logging.getLogger(__name__)
@@ -106,7 +106,8 @@ class TranscribeUrlRequest(BaseModel):
 
     url: str = Field(..., description=(
         f"URL http(s) pública do arquivo de áudio ou vídeo, até {MAX_MEDIA_URL_LENGTH} caracteres. Tem de entregar o "
-        "próprio arquivo, não uma página com player"))
+        "próprio arquivo, não uma página com player. A query e o fragmento não são gravados no job; o resto da URL "
+        "é, inclusive um token que esteja no caminho"))
     name: Optional[str] = Field(None, max_length=MAX_NAME_LENGTH,
                                 description="Nome de identificação (padrão: nome do arquivo na URL)")
     tags: Optional[List[str]] = Field(None, description="Tags do job. Viram minúsculas")
@@ -122,11 +123,22 @@ class TranscribeUrlRequest(BaseModel):
     diarize: Optional[bool] = Field(None, description="Identificar falantes; omitido usa o padrão do servidor")
     min_speakers: Optional[int] = Field(None, ge=1, le=20)
     max_speakers: Optional[int] = Field(None, ge=1, le=20)
-    service_tier: Optional[str] = Field("auto", description=service_tiers.DESCRIPTION)
+    service_tier: Optional[str] = Field("auto", description=(
+        "Nível de serviço: `auto` (padrão: o da API key, senão `standard`), `standard`, `priority` ou `flex`. "
+        "`priority` exige permissão (403 `SERVICE_TIER_NOT_ALLOWED`). A resposta diz o aplicado"))
     project: Optional[str] = Field(None, description=PROJECT_FORM_DESCRIPTION)
     project_id: Optional[str] = Field(None, description=PROJECT_ID_FORM_DESCRIPTION)
     folder: Optional[str] = Field(None, description=FOLDER_FORM_DESCRIPTION)
     folder_id: Optional[str] = Field(None, description=FOLDER_ID_FORM_DESCRIPTION)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _is_text(cls, value):
+        """JSON can carry half of an emoji, which no answer and no column can"""
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, str) and any("\ud800" <= c <= "\udfff" for c in item):
+                raise ValueError("invalid character")
+        return value
 
 
 def _checked_media_url(value: str) -> str:
@@ -208,13 +220,14 @@ def transcribe_media_url(
 
     ## Pedido repetido
     O mesmo pedido (URL, projeto e opções) devolve o job que já existe, sem mudá-lo, com
-    `duplicate: true`, enquanto ele não termina ou se foi criado há menos de 10 minutos. Um
-    job que falhou ou foi cancelado não conta: o reenvio cria outro.
+    `duplicate: true`, enquanto ele não termina ou se foi criado há menos de 10 minutos. `name`,
+    pasta e `service_tier` não contam: valem os do job que já existe. Um job que falhou ou foi
+    cancelado não conta: o reenvio cria outro.
 
     ## Erros
     Toda recusa traz um `code`. Um campo desconhecido responde 422.
     """
-    settings = get_settings()
+    settings, user_id = get_settings(), current_user.id
     if not settings.enable_audio_transcription:
         raise api_error(503, "TRANSCRIPTION_DISABLED")
 
@@ -236,7 +249,6 @@ def transcribe_media_url(
     fields = LocationFields(project=body.project, project_id=body.project_id, folder=body.folder,
                             folder_id=body.folder_id)
     plan = only_existing_for_scoped_key(db, request, prepare_upload_location(db, current_user, request, fields))
-    user_id = current_user.id
     location = resolve_upload_location(db, current_user, plan, request.url.path)
 
     filename = _filename_of(url)
@@ -247,18 +259,16 @@ def transcribe_media_url(
         callback_url=callback_url, purge_source=body.purge_source, service_tier=tier.applied)
     job_id, created_at = str(uuid4()), datetime.utcnow()
     try:
-        url_jobs.lock_user(db, user_id)
-        repeated = url_jobs.find_repeated(db, wanted)
-        if repeated is not None:
-            answer = JobCreatedResponse(
-                job_id=repeated.id, status="queued", created_at=repeated.created_at, duplicate=True,
-                message=render("DUPLICATE_MEDIA_URL", job_id=repeated.id), source_available=source_available(repeated),
-                **existing_job_location(db, repeated, location), **job_routes._tier_fields(tier, repeated))
-            db.rollback()  # the lock goes now, not when the answer has been sent
-            return answer
-        url_jobs.create(db, job_id, wanted, created_at)
-    except SQLAlchemyError as e:  # the wait for the lock too: another request of the user holds it
-        db.rollback()
+        with user_lock(db, url_jobs.OPERATION, user_id) as session:
+            repeated = url_jobs.find_repeated(session, wanted)
+            if repeated is not None:
+                return JobCreatedResponse(
+                    job_id=repeated.id, status="queued", created_at=repeated.created_at, duplicate=True,
+                    message=render("DUPLICATE_MEDIA_URL", job_id=repeated.id),
+                    source_available=source_available(repeated),
+                    **existing_job_location(session, repeated, location), **job_routes._tier_fields(tier, repeated))
+            url_jobs.create(session, job_id, wanted, created_at)
+    except SQLAlchemyError as e:  # UserLockUnavailable too
         logger.error(f"Transcription job of a URL could not be created: {type(e).__name__}")
         raise api_error(503, "DATABASE_UNAVAILABLE") from None
 
