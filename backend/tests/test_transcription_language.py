@@ -77,6 +77,11 @@ def test_a_route_refuses_an_unknown_language_before_creating_anything(env, endpo
     refused(env, post(env, endpoint, language=value))
 
 
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_the_kind_is_read_from_the_name_that_is_stored(env, endpoint):  # noqa: F811
+    refused(env, post(env, endpoint, "aula.mp3 ", b"ID3", "application/octet-stream", language="klingon"))
+
+
 @pytest.mark.parametrize("endpoint", ["/upload", "/convert"])
 def test_a_document_ignores_the_language(env, endpoint):  # noqa: F811
     response = post(env, endpoint, "notes.pdf", b"%PDF-test", "application/pdf", language="pt-BR")
@@ -277,14 +282,16 @@ def test_a_downloaded_recording_with_a_refused_language_fails_before_the_engine(
     assert engine_states(world) == before
 
 
-def test_a_downloaded_recording_with_a_refused_language_never_joins_the_backlog(world, no_engine, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_downloaded_recording_with_a_refused_language_never_joins_the_backlog(  # noqa: F811
+        world, no_engine, monkeypatch, provider):
     """With a route it would wait for an engine, and hold budget, only to be refused"""
     downloads(monkeypatch, "episode.mp3", b"ID3" + b"\0" * 64)
     world.set_route(["eng-local"])
     world.dispatcher_alive()
     job_id = world.add_job()
     result = tasks.process_conversion.run(job_id=job_id, source_type="url", source="https://example.com/a",
-                                          options={"language": REFUSED})
+                                          options={"language": REFUSED, "transcriber_provider": provider})
     assert result["status"] == "failed"
     failed_for_good(world, None, job_id)
     with world.Session() as db_:
