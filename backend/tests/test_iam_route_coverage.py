@@ -320,7 +320,7 @@ ADMIN_ALLOWLIST = {
 OWNER_ALLOWLIST = {
     # Non-authorizing uses (permanent while the code stays as it is).
     ("api/auth_routes.py", "user = db.query(User).filter(User.id == user_id).first()"): (1, "token subject lookup, not an ownership check"),
-    ("api/projects_api.py", "Job.user_id == user_id,"): (1, "upload idempotency: duplicate detection within the user's own jobs"),
+    ("api/repeated_files.py", "Job.user_id == user_id,"): (1, "upload idempotency: duplicate detection within the user's own jobs"),
     # Authorizing comparisons still inline: a key's project binding. Tracked as 0015
     # work (0014 §3 CA2 note): 0015 changes what a key may act on, so the binding
     # check moves with it; until then it is the unchanged legacy rule.

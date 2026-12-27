@@ -82,6 +82,8 @@ from shared.transcription import is_media_filename
 from api.transcription_options import admission as transcription_admission, media_input_kind
 from api.openapi_docs import API_VERSION, job_creation_responses
 from api.tag_routes import TAGS_FORM_DESCRIPTION, add_tags_to_existing_job, parse_tags_or_422
+from api import transcribe_duplicates
+from api.existing_location import only_existing_for_scoped_key
 from api.projects_api import (
     LocationFields,
     existing_job_location,
@@ -963,7 +965,7 @@ async def transcribe_audio(
     max_size_mb = settings.max_video_file_size_mb if is_video else settings.max_audio_file_size_mb
 
     # Where the job goes, decided before anything is written (422/404 here leave no file behind)
-    plan = prepare_upload_location(db, current_user, request, location)
+    plan = only_existing_for_scoped_key(db, request, prepare_upload_location(db, current_user, request, location))
 
     # Stream the upload to disk in chunks (size limit + checksum) instead of
     # holding up to max_size_mb in memory
@@ -978,20 +980,18 @@ async def transcribe_audio(
         upload_location = resolve_upload_location(db, current_user, plan, _request_path(request))
 
         # Check if file already processed by this user in this project
-        existing_job, reprocess_note = find_duplicate_job(
-            db, current_user.id, file_checksum, upload_location,
-            transcription_profile_hash=transcription_profile_hash,
-            purge_source=purge_source is True)
+        repeat = transcribe_duplicates.resolve(
+            request, db, redis_client, find_duplicate_job, user_id=current_user.id, checksum=file_checksum,
+            location=upload_location, profile_hash=transcription_profile_hash,
+            asked=transcribe_duplicates.Asked(output_format, tag_list, purge_source is True, callback_url))
+        reprocess_note = repeat.note
 
-        if existing_job:
-            logger.info(f"Duplicate audio file detected! Returning existing job: {existing_job.id}")
-            add_tags_to_existing_job(db, existing_job, tag_list)
-            # The latest request decides the default result format of the reused job
-            redis_client.set_job_output_format(str(existing_job.id), output_format)
+        if repeat.job:
+            logger.info(f"Duplicate audio file detected! Returning existing job: {repeat.job.id}")
             return _duplicate_response(
-                db, existing_job, upload_location,
-                render("DUPLICATE_AUDIO", job_id=existing_job.id),
-                purge_source, callback_url, tier)
+                db, repeat.job, upload_location,
+                render("DUPLICATE_AUDIO", job_id=repeat.job.id),
+                repeat.purge_source, repeat.callback_url, tier)
 
         # Generate job ID for new file
         job_id = uuid4()

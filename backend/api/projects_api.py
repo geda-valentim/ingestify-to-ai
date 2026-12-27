@@ -57,6 +57,7 @@ from shared.projects import (
     name_key,
     validate_name,
 )
+from api.repeated_files import same_file_jobs
 from shared.schemas import ProjectRef, UploadFolderInfo, UploadProjectInfo
 
 logger = logging.getLogger(__name__)
@@ -375,24 +376,7 @@ def find_duplicate_job(db: Session, user_id: str, checksum: str, location: Uploa
     """
     from shared.job_source import reusable_for
 
-    base = db.query(Job).filter(
-        Job.user_id == user_id,
-        Job.file_checksum == checksum,
-        Job.job_type == "MAIN",
-        # A failed job must not swallow a resubmission: sending the file again is the retry
-        Job.status.notin_([DBJobStatus.FAILED, DBJobStatus.PARTIAL]),
-        # Vision jobs (describe, OCR, analyze, faces) are other operations on the same bytes
-        or_(Job.source_type.is_(None), Job.source_type != "image"),
-    )
-    # Media results are reusable only with the same durable processing profile.
-    # A legacy NULL profile must not swallow a new request for speaker labels.
-    if transcription_profile_hash is not None:
-        base = base.filter(Job.transcription_profile_hash == transcription_profile_hash,
-                           Job.status != DBJobStatus.CANCELLED)
-    else:
-        # A document conversion is never answered by a transcription of the same file
-        base = base.filter(Job.transcription_profile_hash.is_(None))
-
+    base = same_file_jobs(db, user_id, checksum, transcription_profile_hash)
     plain = not assets_requested
 
     def same_operation(job: Job) -> bool:

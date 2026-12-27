@@ -449,8 +449,8 @@ def test_alembic_has_a_single_head_after_the_0018_revision():
     # the service-tier columns and indexes (spec 0025) follow it.
     # the per-user statistics rollup (index on jobs + user_stats_* tables) follows it.
     # jobs.is_transcription (spec 0028) follows it as the single head.
-    assert scripts.get_heads() == ["e6f50028b7d1"]
-    assert scripts.get_revision("e6f50028b7d1").down_revision == "d4a30031b2c3"
+    assert scripts.get_heads() == ["f7a60028c8e2"]
+    assert scripts.get_revision("f7a60028c8e2").down_revision == "e6f50028b7d1"
     assert scripts.get_revision("c3f30030a1b2").down_revision == "b2e20029d0a6"
     assert scripts.get_revision("b2e20029d0a6").down_revision == "a1e20028c9f5"
     assert scripts.get_revision("a1e20028c9f5").down_revision == "a8e20028c9f5"

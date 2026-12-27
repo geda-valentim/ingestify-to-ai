@@ -101,6 +101,9 @@ class User(Base):
 class APIKey(Base):
     """API Key model for token-based authentication"""
     __tablename__ = "api_keys"
+    # What the key may do (spec 0028, shared/api_key_scope.py). Not mapped, as below.
+    __table_args__ = (Column("scope", String(32), nullable=True),)
+    __mapper_args__ = {"exclude_properties": ["scope"]}
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
