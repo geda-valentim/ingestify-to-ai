@@ -2,7 +2,7 @@
 
 Gerado do OpenAPI da aplicação por `scripts/generate_api_docs.py`. Não edite este arquivo à mão.
 
-API `1.26.0`: **154 operações HTTP** e **1 WebSocket(s)**.
+API `1.26.0`: **155 operações HTTP** e **1 WebSocket(s)**.
 
 Base pública de desenvolvimento: `https://dev.ingestify.ai/api`. Os caminhos abaixo são relativos à base.
 
@@ -128,6 +128,7 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | POST | `/admin/access/installation-principals` | JWT | Criar principal da instalação |
 | PUT | `/admin/access/installation-principals/{id}` | JWT | Alterar estado de principal da instalação |
 | PUT | `/admin/access/subjects/{id}/state` | JWT | Alterar estado de sujeito de acesso |
+| POST | `/transcribe/url` | JWT ou API key | Transcrever áudio ou vídeo de uma URL |
 | GET | `/iam/permissions` | JWT ou API key | Catálogo de permissões e papéis gerenciados |
 | POST | `/iam/check` | JWT ou API key | Verificar permissões de plataforma do chamador |
 | GET | `/admin/iam/bindings` | Administrador (JWT ou API key) | Listar vínculos de plataforma e de engines |
@@ -475,6 +476,69 @@ Respostas declaradas:
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 200 | application/json | [SigningSecretResponse](#model-signingsecretresponse) | Successful Response |
+
+### POST /transcribe/url
+
+Transcrever áudio ou vídeo de uma URL
+
+Autorização: **JWT ou API key**. Operation ID: `transcribe_media_url_transcribe_url_post`.
+
+Transcrever o áudio ou vídeo que uma URL pública entrega.
+
+A resposta traz o `job_id` na hora; o servidor baixa o arquivo depois. Acompanhe em
+`GET /jobs/{job_id}` e leia o texto em `GET /jobs/{job_id}/result`, como num job do
+`POST /transcribe`. Um arquivo que não pôde ser baixado, que passa do limite de tamanho
+ou que não é áudio nem vídeo faz o job terminar `failed`, com o motivo em `error`.
+
+## URL
+Tem de entregar o arquivo de mídia. Páginas com player (YouTube, Drive, Dropbox) não
+funcionam, nem endereços que não são públicos. Uma URL assinada é aceita: a query não é
+gravada com o job nem aparece nas respostas.
+
+## Pedido repetido
+O mesmo pedido (URL, projeto e opções) devolve o job que já existe, sem mudá-lo, com
+`duplicate: true`, enquanto ele não termina ou se foi criado há menos de 10 minutos. Um
+job que falhou ou foi cancelado não conta: o reenvio cria outro.
+
+## Erros
+Toda recusa traz um `code`. Um campo desconhecido responde 422.
+
+Corpo obrigatório: sim.
+
+Content-Type: `application/json`. Esquema: [TranscribeUrlRequest](#model-transcribeurlrequest).
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `url` | sim | string |  | URL http(s) pública do arquivo de áudio ou vídeo, até 2048 caracteres. Tem de entregar o próprio arquivo, não uma página com player |
+| `name` | não | string / null |  | Nome de identificação (padrão: nome do arquivo na URL) |
+| `tags` | não | array de string / null |  | Tags do job. Viram minúsculas |
+| `language` | não | string / null |  | Código do idioma (ex.: 'pt'). Omitido: detecta |
+| `include_timestamps` | não | boolean | default=true | Incluir marcadores de tempo na transcrição |
+| `include_word_timestamps` | não | boolean | default=false | Incluir o tempo de cada palavra |
+| `output_format` | não | string | default="markdown" | Formato padrão do resultado: markdown, vtt, srt, txt ou json |
+| `purge_source` | não | boolean | default=false | Apagar o arquivo baixado quando a transcrição terminar |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina, só com metadados. Hosts locais, redes privadas e credenciais na URL são recusados. Um pedido repetido com outra URL cria outro job. Detalhes: docs/features/webhooks.md |
+| `diarize` | não | boolean / null |  | Identificar falantes; omitido usa o padrão do servidor |
+| `min_speakers` | não | integer / null |  |  |
+| `max_speakers` | não | integer / null |  |  |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
+| `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
+| `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
+| `folder_id` | não | string / null |  | ID de uma pasta existente do projeto (alternativa a 'folder'). |
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | [JobCreatedResponse](#model-jobcreatedresponse) | Successful Response |
+| 400 | — | objeto livre | `{"detail": {"code", "message"}}`. `code`: `USER_INACTIVE`, `VALIDATION_ERROR` |
+| 401 | — | objeto livre | `{"detail": {"code", "message"}}`. `code`: `NOT_AUTHENTICATED` |
+| 403 | — | objeto livre | `{"detail": {"code", "message"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED`, `API_KEY_SCOPE_DENIED` |
+| 404 | — | objeto livre | `{"detail": {"code", "message"}}`. `code`: `PROJECT_NOT_FOUND`, `FOLDER_NOT_FOUND` |
+| 422 | — | objeto livre | `{"detail": {"code", "message"}}`. `code`: `INVALID_MEDIA_URL`, `INVALID_OUTPUT_FORMAT`, `INVALID_TAGS`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `PROJECT_LIMIT`, `FOLDER_LIMIT`, `INVALID_LOCATION`, `AUDIO_LANGUAGE_INVALID`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `SERVICE_TIER_INVALID`. Corpo inválido: `{"detail": [...], "code": "VALIDATION_ERROR"}` |
+| 429 | — | objeto livre | `{"detail": {"code", "message"}}`. `code`: `REQUEST_RATE_LIMITED` |
+| 503 | — | objeto livre | `{"detail": {"code", "message"}}`. `code`: `TRANSCRIPTION_DISABLED`, `DIARIZATION_NOT_READY`, `QUEUE_UNAVAILABLE`, `DATABASE_UNAVAILABLE` |
 
 ### POST /upload
 
@@ -2458,9 +2522,10 @@ does not use the binding.
 
 ## Scope:
 Without `scope` the key can do everything you can. With `scope=transcription` it only
-calls `POST /transcribe`, `GET /jobs`, `GET /jobs/{job_id}` (and `/result`,
+calls `POST /transcribe`, `POST /transcribe/url`, `GET /jobs`, `GET /jobs/{job_id}` (and `/result`,
 `/transcript/partial`), `GET /tags` and `GET /api-keys/current`, and reads every
-transcription of the account, nothing else (403 `API_KEY_SCOPE_DENIED`). It uses only
+transcription of the account, nothing else (403 `API_KEY_SCOPE_DENIED`). Audio sent through
+`POST /upload` or `POST /convert` before 1.25.0 may answer 404. It uses only
 projects and folders that exist, and its requests are limited (429, `Retry-After`).
 The scope cannot be changed later.
 
@@ -2488,7 +2553,7 @@ Content-Type: `application/json`. Esquema: [APIKeyCreate](#model-apikeycreate).
 | `project` | não | string / null |  | Projeto vinculado, por nome (criado se não existir). Exclusivo com project_id. |
 | `project_id` | não | string / null |  | Projeto vinculado, por ID. Exclusivo com project. |
 | `default_service_tier` | não | string / null |  | Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`. |
-| `scope` | não | string / null |  | What the key may do. Omitted or null: everything its owner can. `transcription`: create transcriptions and read the account's transcription jobs, nothing else. It cannot be changed later. |
+| `scope` | não | string / null |  | What the key may do. Omitted or null: everything its owner can. `transcription`: create transcriptions and read the account's transcription jobs, nothing else; audio sent through `POST /upload` or `POST /convert` before 1.25.0 may answer 404. It cannot be changed later. |
 
 Respostas declaradas:
 
@@ -4766,7 +4831,7 @@ Schema for creating API key
 | `project` | não | string / null |  | Projeto vinculado, por nome (criado se não existir). Exclusivo com project_id. |
 | `project_id` | não | string / null |  | Projeto vinculado, por ID. Exclusivo com project. |
 | `default_service_tier` | não | string / null |  | Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`. |
-| `scope` | não | string / null |  | What the key may do. Omitted or null: everything its owner can. `transcription`: create transcriptions and read the account's transcription jobs, nothing else. It cannot be changed later. |
+| `scope` | não | string / null |  | What the key may do. Omitted or null: everything its owner can. `transcription`: create transcriptions and read the account's transcription jobs, nothing else; audio sent through `POST /upload` or `POST /convert` before 1.25.0 may answer 404. It cannot be changed later. |
 
 Esquema JSON completo:
 
@@ -4841,7 +4906,7 @@ Esquema JSON completo:
         }
       ],
       "title": "Scope",
-      "description": "What the key may do. Omitted or null: everything its owner can. `transcription`: create transcriptions and read the account's transcription jobs, nothing else. It cannot be changed later."
+      "description": "What the key may do. Omitted or null: everything its owner can. `transcription`: create transcriptions and read the account's transcription jobs, nothing else; audio sent through `POST /upload` or `POST /convert` before 1.25.0 may answer 404. It cannot be changed later."
     }
   },
   "type": "object",
@@ -18403,6 +18468,225 @@ Esquema JSON completo:
   ],
   "title": "Token",
   "description": "Schema for JWT token response"
+}
+```
+
+<a id="model-transcribeurlrequest"></a>
+
+### TranscribeUrlRequest
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `url` | sim | string |  | URL http(s) pública do arquivo de áudio ou vídeo, até 2048 caracteres. Tem de entregar o próprio arquivo, não uma página com player |
+| `name` | não | string / null |  | Nome de identificação (padrão: nome do arquivo na URL) |
+| `tags` | não | array de string / null |  | Tags do job. Viram minúsculas |
+| `language` | não | string / null |  | Código do idioma (ex.: 'pt'). Omitido: detecta |
+| `include_timestamps` | não | boolean | default=true | Incluir marcadores de tempo na transcrição |
+| `include_word_timestamps` | não | boolean | default=false | Incluir o tempo de cada palavra |
+| `output_format` | não | string | default="markdown" | Formato padrão do resultado: markdown, vtt, srt, txt ou json |
+| `purge_source` | não | boolean | default=false | Apagar o arquivo baixado quando a transcrição terminar |
+| `callback_url` | não | string / null |  | URL https que recebe um POST assinado quando o job termina, só com metadados. Hosts locais, redes privadas e credenciais na URL são recusados. Um pedido repetido com outra URL cria outro job. Detalhes: docs/features/webhooks.md |
+| `diarize` | não | boolean / null |  | Identificar falantes; omitido usa o padrão do servidor |
+| `min_speakers` | não | integer / null |  |  |
+| `max_speakers` | não | integer / null |  |  |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
+| `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
+| `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
+| `folder_id` | não | string / null |  | ID de uma pasta existente do projeto (alternativa a 'folder'). |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "url": {
+      "type": "string",
+      "title": "Url",
+      "description": "URL http(s) pública do arquivo de áudio ou vídeo, até 2048 caracteres. Tem de entregar o próprio arquivo, não uma página com player"
+    },
+    "name": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 1000
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Name",
+      "description": "Nome de identificação (padrão: nome do arquivo na URL)"
+    },
+    "tags": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Tags",
+      "description": "Tags do job. Viram minúsculas"
+    },
+    "language": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Language",
+      "description": "Código do idioma (ex.: 'pt'). Omitido: detecta"
+    },
+    "include_timestamps": {
+      "type": "boolean",
+      "title": "Include Timestamps",
+      "description": "Incluir marcadores de tempo na transcrição",
+      "default": true
+    },
+    "include_word_timestamps": {
+      "type": "boolean",
+      "title": "Include Word Timestamps",
+      "description": "Incluir o tempo de cada palavra",
+      "default": false
+    },
+    "output_format": {
+      "type": "string",
+      "title": "Output Format",
+      "description": "Formato padrão do resultado: markdown, vtt, srt, txt ou json",
+      "default": "markdown"
+    },
+    "purge_source": {
+      "type": "boolean",
+      "title": "Purge Source",
+      "description": "Apagar o arquivo baixado quando a transcrição terminar",
+      "default": false
+    },
+    "callback_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Callback Url",
+      "description": "URL https que recebe um POST assinado quando o job termina, só com metadados. Hosts locais, redes privadas e credenciais na URL são recusados. Um pedido repetido com outra URL cria outro job. Detalhes: docs/features/webhooks.md"
+    },
+    "diarize": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Diarize",
+      "description": "Identificar falantes; omitido usa o padrão do servidor"
+    },
+    "min_speakers": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "maximum": 20.0,
+          "minimum": 1.0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Min Speakers"
+    },
+    "max_speakers": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "maximum": 20.0,
+          "minimum": 1.0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Max Speakers"
+    },
+    "service_tier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Service Tier",
+      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "default": "auto"
+    },
+    "project": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Project",
+      "description": "Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto."
+    },
+    "project_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Project Id",
+      "description": "ID de um projeto existente (alternativa a 'project'; nunca cria)."
+    },
+    "folder": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Folder",
+      "description": "Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/')."
+    },
+    "folder_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Folder Id",
+      "description": "ID de uma pasta existente do projeto (alternativa a 'folder')."
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "url"
+  ],
+  "title": "TranscribeUrlRequest"
 }
 ```
 
