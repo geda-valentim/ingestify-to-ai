@@ -1,3 +1,5 @@
+// Behind UTC: an API timestamp read as local time would keep a key alive for 3 more hours
+process.env.TZ = "America/Sao_Paulo";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const Module = require("node:module");
@@ -51,6 +53,7 @@ for (const expiry of ["", "0", "366", "1.5"]) {
   assert.match(html, new RegExp(`id="expires-hint"[^>]*>${ERROR}<`));
   assert.match(input(html, "expires"), /aria-invalid="true"/);
   assert.doesNotMatch(html, /role="alert"/, "not announced at each key typed");
+  assert.match(html, /<span role="status"[^>]*><\/span>/, "announced on leaving the field, not before");
 }
 
 // Access: full by default; transcription only warns who can read what and recommends a project
@@ -59,13 +62,14 @@ html = form({});
 assert.equal((html.match(/type="radio"/g)).length, 2);
 assert.ok(!html.includes(SHARED) && html.includes("Project (Optional)"));
 html = form({ scope: "transcription" });
-assert.ok(html.includes(SHARED) && html.includes("includes all of its members"));
+assert.match(html, new RegExp(`<div role="status"><p[^>]*>${SHARED}[^<]*all of its members`));
+assert.match(form({}), /<div role="status"><\/div>/);
 assert.ok(html.includes("Project (Recommended)") && html.includes("We recommend a project"));
 assert.ok(!form({ scope: "transcription", project: { id: "p", name: "Calls" } }).includes("We recommend a project"));
 
 // While sending, nothing changes and the form cannot be closed
 html = form({}, { pending: true });
-for (const tag of [button(html, "Creating..."), button(html, "Cancel"), input(html, "keyName"), input(html, "expires"),
+for (const tag of [button(html, "Creating..."), button(html, "Cancel"), input(html, "keyName"), input(html, "expires"), input(html, "keyProject"),
   html.match(/<fieldset[^>]*>/)[0]]) assert.ok(disabled(tag), tag);
 assert.match(form({}, { error: "Nope" }), /role="alert"[^>]*>Nope</);
 
@@ -86,6 +90,7 @@ assert.equal(apiKeyScopeLabel("search"), "Scope: search");
 assert.equal(apiKeyScopeLabel(""), "Scope: ");
 assert.match(item({}), />Never expires</);
 assert.match(item({ expires_at: at(5) }), />Expires in [45] days</);
+assert.match(item({ expires_at: at(-1 / 24) }), />Expired<.*>Expired about 1 hour ago</);
 assert.match(item({ expires_at: at(-2) }), />Expired<.*>Expired 2 days ago</);
 
 const now = new Date("2026-01-10T00:00:00Z");
@@ -101,4 +106,9 @@ assert.equal(
 const page = fs.readFileSync(path.join(root, "app/api-keys/page.tsx"), "utf8");
 assert.match(page, /isScopeIgnored\(request\.scope, data\)/);
 assert.match(page, /\n\s*setDraft\(EMPTY_API_KEY_DRAFT\);/);
+assert.match(page, /if \(createMutation\.isError\) createMutation\.reset\(\);/);
+assert.equal(page.match(/\n\s*clearCreateError\(\);/g).length, 3, "the API error goes on edit, on Cancel and on the header button");
+assert.match(page, /disabled=\{createMutation\.isPending\}\s*>\s*<Plus/, "the header button cannot close the form while sending");
+const formSource = fs.readFileSync(path.join(root, "components/api-keys/create-api-key-form.tsx"), "utf8");
+assert.match(formSource, /onBlur=\{\(\) => setAnnounced\(error \?\? ""\)\}/);
 console.log("api-keys-screen ok");

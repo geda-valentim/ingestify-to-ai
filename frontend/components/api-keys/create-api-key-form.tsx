@@ -98,12 +98,15 @@ export function CreateApiKeyForm({
             ))}
           </div>
           <p className="text-xs text-muted-foreground">The access cannot be changed after the key is created.</p>
-          {transcriptionOnly && (
-            <p className="rounded-md border border-amber-500/50 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-400">
-              Anyone who uses this key can read every transcription in your account. If you share it with an
-              organization, that includes all of its members.
-            </p>
-          )}
+          {/* Always mounted, so a screen reader hears the warning when it appears */}
+          <div role="status">
+            {transcriptionOnly && (
+              <p className="rounded-md border border-amber-500/50 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-400">
+                Anyone who uses this key can read every transcription in your account. If you share it with an
+                organization, that includes all of its members.
+              </p>
+            )}
+          </div>
         </fieldset>
         <ExpiryField
           value={draft.expiry}
@@ -128,7 +131,7 @@ export function CreateApiKeyForm({
           {!draft.project && (
             <p className="text-xs text-amber-700 dark:text-amber-400">
               {transcriptionOnly
-                ? "We recommend a project: without one, every request must send a project that already exists, or it is rejected."
+                ? "We recommend a project: without one, every new transcription must send a project that already exists, or it is rejected."
                 : "Without a project, every upload with this key must send one, or it is rejected."}
             </p>
           )}

@@ -207,7 +207,7 @@ export default function ApiKeysPage() {
               </div>
               <div className="text-muted-foreground">
                 <p>• A full-access key provides the same access as your user account</p>
-                <p>• A transcription-only key sends audio and video to <code>/transcribe</code>, not <code>/upload</code>, and reads only transcriptions</p>
+                <p>• A transcription-only key sends audio and video to <code>/transcribe</code>, not <code>/upload</code>, and reads only transcriptions. The project it sends must already exist</p>
                 <p>• Every upload needs a project: send <code>project</code> (a name, created if new) or <code>project_id</code>, or bind the key to a project above</p>
                 <p>• Keep your API keys secret and never commit them to version control</p>
                 <p>• Revoke any keys that may have been compromised</p>
