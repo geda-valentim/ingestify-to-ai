@@ -67,6 +67,19 @@ def test_an_invalid_scope_is_a_422_and_creates_nothing(world, scope):  # noqa: F
         assert (db.query(APIKey).count(), db.query(Project).count()) == (2, 1)
 
 
+@pytest.mark.parametrize("name", ["scopes", "Scope", "SCOPE", "Scopes"])
+def test_a_misspelt_scope_does_not_create_a_full_key(world, name):  # noqa: F811
+    for extra in ({}, {"scope": "transcription"}):
+        refused = create(world, project="New", **{name: "transcription"}, **extra)
+        assert refused.status_code == 422 and "called `scope`" in refused.text
+    with world.Session() as db:
+        assert (db.query(APIKey).count(), db.query(Project).count()) == (2, 1)
+
+
+def test_any_other_unknown_field_is_still_ignored(world):  # noqa: F811
+    assert create(world, scop="transcription", note="x").status_code == 201
+
+
 def test_the_scope_cannot_be_changed(world):  # noqa: F811
     for key_id in (KEY_ID, PLAIN_ID):
         for scope in (None, "transcription"):
@@ -127,6 +140,13 @@ def test_a_key_describes_itself_without_its_secret(world):  # noqa: F811
                               "project": {"id": "proj", "name": "P"}, "expires_at": None}
     plain = world.get("/api-keys/current", PLAIN).json()
     assert (plain["id"], plain["scope"], plain["project"]) == (PLAIN_ID, None, None)
+
+
+def test_a_key_says_when_it_expires(world):  # noqa: F811
+    created = create(world, scope="transcription", expires_in_days=3).json()
+    current = world.get("/api-keys/current", {"X-API-Key": created["api_key"]}).json()
+    assert current["id"] == created["id"]
+    assert current["expires_at"] == created["expires_at"] is not None
 
 
 def test_a_session_has_no_current_key(world):  # noqa: F811

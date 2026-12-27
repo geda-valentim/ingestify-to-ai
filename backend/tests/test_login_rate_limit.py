@@ -151,6 +151,15 @@ def test_per_ip_limit(redis, credentials, monkeypatch):
     assert status_of("alice", "right", ip="198.51.100.1") == 200  # other IPs unaffected
 
 
+@pytest.mark.parametrize("ttl,expected", [(40, "40"), (0, "1"), (-2, "1"), (-1, "3600"), (None, "3600")])
+def test_retry_after_at_the_end_of_the_window(redis, monkeypatch, ttl, expected):
+    monkeypatch.setattr(redis, "ttl", lambda key: ttl)
+    rate_limit.hit("b", "i", 1, 3600)
+    with pytest.raises(HTTPException) as exc:
+        rate_limit.hit("b", "i", 1, 3600)
+    assert (exc.value.status_code, exc.value.headers["Retry-After"]) == (429, expected)
+
+
 def test_429_has_retry_after(redis, credentials):
     for _ in range(3):
         status_of("alice", "wrong")

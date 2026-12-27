@@ -174,7 +174,7 @@ def test_an_empty_batch_of_captions_marks_nothing(monkeypatch):
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
-def test_a_resumed_remote_attempt_marks_again_from_its_own_captions(world, writes, provider):  # noqa: F811
+def test_a_resumed_remote_attempt_marks_from_its_own_captions(world, writes, provider):  # noqa: F811
     """A worker died before any caption arrived: the one that resumes the call writes the marker"""
     item, usage_id = place_remote(world)
     job_id = as_upload(world, item, provider)

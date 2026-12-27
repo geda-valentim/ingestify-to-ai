@@ -201,7 +201,10 @@ def test_the_list_names_real_routes_whose_permission_the_scope_holds():
     for scope, listed in key_scope.ROUTES.items():
         assert not listed - set(inventory), "routes that do not exist"
         for key in listed:
-            assert [d.permission is None or key_scopes.permits(scope, d.permission) for d in inventory[key]] == [True], key
+            if key == "GET /api-keys/current":  # describes the key to itself: no permission to hold
+                assert [d.permission for d in inventory[key]] == [None]
+                continue
+            assert [key_scopes.permits(scope, d.permission) for d in inventory[key]] == [True], key
 
 
 def test_scope_permissions_are_in_the_catalog():

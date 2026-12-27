@@ -129,6 +129,7 @@ async def create_api_key(
     - 403 `SERVICE_TIER_NOT_ALLOWED`: `default_service_tier=priority` without the
       `engines.service_tier.priority` permission, or in a key with a scope
     - 422 `SERVICE_TIER_INVALID`: `default_service_tier` is not standard, priority or flex
+    - 422: `scope` is not `transcription`, or came as `scopes` or in another case
     - 503 `DATABASE_UNAVAILABLE`: scopes are not available on this server yet
     """
     # Checked before anything is written (the project get-or-add below commits)
@@ -229,7 +230,11 @@ async def list_api_keys(
     return [_key_info(key, _bound_project(db, key, projects), scopes.get(key.id)) for key in keys]
 
 
-@router.get("/current", summary="A API key deste pedido", response_model=CurrentAPIKey)
+@router.get("/current", summary="A API key deste pedido", response_model=CurrentAPIKey, responses={
+    400: {"description": "`API_KEY_REQUIRED`: the request used a login session, not an API key"},
+    403: {"description": "`API_KEY_SCOPE_DENIED`: this server does not know the scope of the key"},
+    429: {"description": "`REQUEST_RATE_LIMITED`: the key has a scope and is past its limit; see `Retry-After`"},
+})
 def current_api_key(
     request: Request,
     _user: User = Depends(authenticated()),
@@ -240,7 +245,6 @@ def current_api_key(
     The key itself is not returned.
 
     ## Errors:
-    - 400 `API_KEY_REQUIRED`: the request used a login session, not an API key
     - 401: Not authenticated
     """
     key = request.state.api_key

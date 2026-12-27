@@ -288,7 +288,7 @@ OPENAPI_TAGS = [
     {"name": "Live transcription", "description": "Sessões de transcrição ao vivo: criar (ticket do WebSocket), consultar e cancelar."},
     {"name": "Tags", "description": "Tags do usuário e tags de cada job."},
     {"name": "Datalakes", "description": "Conexões S3/MinIO de destino, buckets, prévia de particionamento e entrega do resultado de um job."},
-    {"name": "API Keys", "description": "Criar, listar, vincular a um projeto e revogar API keys (requer JWT)."},
+    {"name": "API Keys", "description": "Criar, listar, vincular a um projeto e revogar API keys, e descrever a key do pedido."},
     {"name": "IAM", "description": "Catálogo de permissões, verificação das permissões do chamador e vínculos (bindings) de papéis de plataforma e de engines."},
     {"name": "Admin & Monitoring", "description": "Administração da plataforma: estatísticas, jobs travados, retry em massa, limpeza e saúde do broker e do monitoramento."},
     {"name": "Admin - Users", "description": "Visão dos usuários para o administrador da plataforma (`platform.users.read`): uso, gasto remoto do período, projetos, API keys e bindings de cada um. A única escrita é o teto mensal de gasto remoto do usuário (`platform.users.update`, auditada)."},

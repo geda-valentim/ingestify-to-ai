@@ -37,6 +37,14 @@ class APIKeyCreate(BaseModel):
     default_service_tier: Optional[str] = Field(None, description=API_KEY_SERVICE_TIER_DESCRIPTION)
     scope: Optional[Literal["transcription"]] = Field(None, description=API_KEY_SCOPE_DESCRIPTION)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _scope_is_not_misspelt(cls, data):
+        """Any other unknown field is ignored, but this one would answer with a full key"""
+        if isinstance(data, dict) and any(str(k).lower() in ("scope", "scopes") and k != "scope" for k in data):
+            raise ValueError("the field is called `scope`")
+        return data
+
     _default_service_tier_as_sent = field_validator("default_service_tier", mode="before")(_tier_as_sent)
 
 
@@ -79,7 +87,7 @@ class APIKeyResponse(BaseModel):
     created_at: datetime
     project: Optional[ProjectRef] = None
     default_service_tier: Optional[str] = None
-    scope: Optional[str] = Field(None, description=API_KEY_SCOPE_ANSWER)
+    scope: Optional[str] = Field(None, description="null: the key can do everything its owner can")
 
     class Config:
         from_attributes = True

@@ -61,7 +61,8 @@ def hit(bucket: str, identity: str, limit: int, window_seconds: int, *, required
         count = _increment(redis, key, window_seconds)
         if count > limit:
             ttl = redis.ttl(key)
-            raise _too_many(ttl if ttl and ttl > 0 else window_seconds, "REQUEST_RATE_LIMITED")
+            # 0 or -2: the window is ending, and _too_many answers 1; only -1 says nothing
+            raise _too_many(window_seconds if ttl in (None, -1) else ttl, "REQUEST_RATE_LIMITED")
     except HTTPException:
         raise
     except Exception as e:

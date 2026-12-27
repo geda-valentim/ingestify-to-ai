@@ -501,8 +501,8 @@ class Settings(BaseSettings):
     max_projects_per_user: int = 200
     # 10000: a client that makes one folder per source link (the Radar) hit 500
     max_folders_per_project: int = 10000
-    # Emergency valve, EMPTY by default (= project is mandatory): where an upload without a
-    # project goes (get-or-add, with a WARNING log) instead of answering 422.
+    # Emergency valve, EMPTY by default (= project is mandatory): where an upload that names no
+    # project, with a key bound to none, goes (get-or-add, WARNING log) instead of answering 422.
     upload_fallback_project: str = ""
 
     # Rate Limiting
