@@ -110,31 +110,44 @@ docker compose up -d --no-build --no-deps --force-recreate --scale worker-faces=
 
 Se for gerenciado, siga "Serviços gerenciados: re-registrar".
 
-- Sem o `worker-media`, os jobs por URL ficam na fila, e os que passam de 6 h falham com
-  `MEDIA_URL_UNAVAILABLE`: a URL não é guardada por mais tempo que isso.
+- Sem o `worker-media`, os jobs por URL ficam na fila, em `pending`, sem prazo. Quando ele volta, falham
+  os que esperaram demais: mais de 6 h na fila (`MEDIA_URL_UNAVAILABLE`: a URL não é guardada por mais
+  tempo), ou já a partir de 2 h os que ainda precisem esperar a vez (`QUEUE_UNAVAILABLE`).
 - Parar, reiniciar ou recriar o serviço, num deploy ou à mão, espera até 60 s pelo download em
-  andamento. O que não termina nesse prazo se perde: o job falha uns 30 min depois e precisa ser
-  reenviado. Reenvie só depois que ele falhar: até lá, o mesmo pedido devolve esse job, sem criar
-  outro. O deploy avisa (`worker-media has ACTIVE tasks`) mas não espera por ele. Para reduzir a
-  perda, confira logo antes se há download ativo (um que comece depois ainda pode ser cortado):
+  andamento. O deploy avisa (`worker-media has ACTIVE tasks`) mas não espera mais que isso. O que
+  acontece com cada job interrompido:
+  - **baixando**: o job falha uns 30 min depois e precisa ser reenviado. Reenvie só depois que ele
+    falhar: até lá, o mesmo pedido devolve esse job, sem criar outro;
+  - **com o arquivo já guardado**: não se perde. Retoma quando a mensagem volta à fila, sem baixar de
+    novo, se o job não falhou antes;
+  - **esperando a vez** (cada usuário baixa um por vez): fica em `pending`, parado até a mensagem voltar
+    à fila.
+
+  A mensagem volta sozinha só depois de 4 h. Um admin pode devolvê-la antes, com
+  `POST /admin/broker/unacked/{delivery_tag}/requeue`, quando ela aparecer em `last_check.orphans` de
+  `GET /admin/broker/unacked`, uns 15 a 20 min depois da parada; antes disso a resposta é 409. Se o job
+  que baixava ainda não falhou, o download recomeça.
+
+  Para reduzir a perda, confira logo antes se há download ativo (um que comece depois ainda pode ser
+  cortado):
 
   ```bash
   docker compose exec worker-media sh -c \
     'celery -A workers.celery_app inspect active -d "ingestify-media@$(hostname)"'
   ```
-
-  A mensagem do download interrompido só volta à fila sozinha depois de 4 h. Um admin pode devolvê-la
-  antes, quando ela aparecer em `GET /admin/broker/unacked` (uns 10 min depois, em duas checagens):
-  `POST /admin/broker/unacked/{delivery_tag}/requeue`. Se o job ainda não falhou, o download recomeça. Um
-  job interrompido depois de guardar o arquivo não se perde: fica em `pending` e retoma quando a mensagem
-  volta, sem baixar de novo.
 - `MEDIA_QUEUE` e `MEDIA_DOWNLOAD_TIMEOUT_SECONDS` precisam ter o mesmo valor na `api` e nele. O tempo vai
   no máximo a 480: acima disso nenhum dos dois sobe. Para mudar um deles, edite o `.env` e siga esta
   ordem, sem juntar os comandos:
   1. `docker compose up -d --no-build --no-deps api`: ela passa a publicar com o valor novo;
-  2. se mudou o nome da fila, espere a antiga esvaziar (`LLEN <fila antiga>` igual a 0 no Redis do
-     broker) e os downloads ativos terminarem (comando acima), ainda com o `worker-media` antigo;
-  3. `docker compose up -d --no-build --no-deps worker-media`.
+  2. se mudou o nome da fila, espere, ainda com o `worker-media` antigo, até que as duas condições valham:
+     `LLEN <fila antiga>` igual a 0 no Redis do broker, e nenhuma mensagem de
+     `GET /admin/broker/unacked` com `queue` igual à fila antiga. A segunda cobre os downloads ativos e os
+     que esperam a vez, que não aparecem no `inspect active`;
+  3. `docker compose up -d --no-build --no-deps worker-media`;
+  4. se mudou o nome da fila, confira o `LLEN` da antiga de novo. Se sobrou algo, ninguém o atende e o job
+     fica em `pending` sem prazo. Volte só o `worker-media` ao nome antigo, com
+     `MEDIA_QUEUE=<fila antiga> docker compose up -d --no-build --no-deps worker-media`, e repita os passos
+     2 a 4. Os jobs novos esperam na fila nova enquanto isso.
 - Mantenha uma réplica só: a tarefa reserva disco para dois downloads ao mesmo tempo, os dois dela.
 
 ## worker-live
@@ -320,7 +333,7 @@ de preferência sem download ativo (seção "worker-media"). O alvo antigo não 
 ficaria rodando sobre o código antigo. Quando o código novo voltar, construa-o e suba-o de novo, como
 na primeira vez (seção "worker-media"), e repita também o passo do `worker-faces`: o deploy de volta usa
 o script antigo e não faz nenhum dos dois. Os jobs por URL esperam na fila até lá,
-com o mesmo limite de 6 h.
+com os mesmos limites de 6 h e 2 h.
 
 **Alvo suportado.** `make deploy DEPLOY_REF=...` só vale para alvos que já contêm
 `scripts/deploy.sh`, isto é, o merge do PR #107 (`22dd189`) ou posterior. Confira com
