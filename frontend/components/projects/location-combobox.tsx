@@ -54,7 +54,8 @@ export function LocationCombobox({
 }: {
   id?: string;
   value: LocationChoice | null;
-  onChange: (value: LocationChoice | null) => void;
+  /** `found`: not an edit; the new name already typed turned out to exist. */
+  onChange: (value: LocationChoice | null, found?: boolean) => void;
   options: LocationOption[];
   resolve: (name: string) => Promise<NameResolveResponse>;
   /** react-query key prefix for `resolve` (the typed name is appended). */
@@ -105,7 +106,7 @@ export function LocationCombobox({
   // project/folder, so the "new" badge never lies.
   useEffect(() => {
     if (value && value.id === null && fresh?.valid && fresh.match && debounced === value.name.trim()) {
-      onChange({ id: fresh.match.id, name: fresh.match.name });
+      onChange({ id: fresh.match.id, name: fresh.match.name }, true);
     }
   }, [fresh, value, debounced, onChange]);
 

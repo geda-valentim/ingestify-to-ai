@@ -9,10 +9,6 @@ import type {
   UserLogin,
   UserResponse,
   Token,
-  APIKeyCreate,
-  APIKeyResponse,
-  APIKeyInfo,
-  APIKeyUpdate,
   ProjectsListResponse,
   NameResolveResponse,
   UploadLocation,
@@ -33,6 +29,7 @@ import type {
   SearchParams,
   SearchResponse,
 } from "@/types/api";
+import type { APIKeyCreate, APIKeyInfo, APIKeyResponse, APIKeyUpdate } from "@/types/api-key";
 import type { AdapterDescriptor, Engine, EnginesStatus, FeatureRoute, GpusResponse } from "@/types/compute";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";

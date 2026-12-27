@@ -7,7 +7,8 @@ import { apiKeysApi } from "@/lib/api";
 import { formatApiError } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
-import type { APIKeyInfo, Project } from "@/types/api";
+import type { Project } from "@/types/api";
+import type { APIKeyInfo } from "@/types/api-key";
 import type { LocationChoice } from "./location-combobox";
 import { ProjectCombobox } from "./project-combobox";
 
