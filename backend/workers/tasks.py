@@ -1016,8 +1016,8 @@ def process_conversion(
 
     except Exception as exc:
         if _is_duration_limit(exc):
-            # Coded rejection, never retried: the same file is as long the next time
-            error_msg = _audio_refusal_message(exc)
+            # Never retried: the same file is as long the next time. Stored as a routed refusal is
+            error_msg = f"{exc.code}: {_audio_refusal_message(exc)}"
             logger.warning(f"[MAIN JOB {job_id}] {exc}")
             if _strict_audio_task(options):
                 changed = _fail_transcription_attempt(job_id, options, redis_client, error_msg, retry=False)
