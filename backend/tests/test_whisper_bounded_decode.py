@@ -14,6 +14,7 @@ av = pytest.importorskip("av")
 pytest.importorskip("faster_whisper")
 
 from shared.media_containers import MediaContainerUnsupported  # noqa: E402
+from shared.transcription_language import TranscriptionLanguageInvalid  # noqa: E402
 from workers.engines import whisper_core  # noqa: E402
 
 RATE = 44100
@@ -290,8 +291,9 @@ def test_every_audio_refusal_shares_the_base_class_and_is_never_retried():
         assert isinstance(exc, whisper_core.AudioInputRejected)
         assert exc.code in whisper_core.AUDIO_REFUSAL_CODES
         assert tasks._is_duration_limit(exc)
-    # The container's code is declared in shared.media_containers
-    assert set(tasks._AUDIO_REFUSALS) == {*whisper_core.AUDIO_REFUSAL_CODES, MediaContainerUnsupported.code}
+    # Declared in shared.media_containers and shared.transcription_language
+    assert set(tasks._AUDIO_REFUSALS) == {*whisper_core.AUDIO_REFUSAL_CODES, MediaContainerUnsupported.code,
+                                          TranscriptionLanguageInvalid.code}
 
 
 def test_the_no_audio_code_is_in_the_catalog_in_both_languages():

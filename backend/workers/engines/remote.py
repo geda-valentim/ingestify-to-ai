@@ -61,7 +61,8 @@ from shared.engines import alerts, budget, budget_watch, dispatch, feature_healt
 from shared.engines.capacity import Binding, bindings, deploy_state
 from shared.engines.redact import redact, register_secret
 from shared.models import Engine, EngineUsage, Job, JobDispatch, JobStatus
-from workers.engines import remote_docling, remote_faces, remote_vision, transcription_marker
+from shared.transcription_language import TranscriptionLanguageInvalid
+from workers.engines import remote_docling, remote_faces, remote_transcription, remote_vision, transcription_marker
 from workers.engines.base import EngineError, ErrorCode, ExecutionContext
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,7 @@ ERROR_POLICY: Dict[str, Tuple[bool, bool, Optional[int]]] = {
     ErrorCode.TIMEOUT: (True, False, None),
     ErrorCode.INTERNAL: (True, False, 15),
     ErrorCode.INPUT_REJECTED: (False, True, None),
+    TranscriptionLanguageInvalid.code: (False, True, None),
 }
 UNHEALTHY_AFTER_FAILURES = 3
 UNHEALTHY_MINUTES = 10
@@ -321,10 +323,7 @@ class TranscriptionRemote(RemoteFeature):
         ctx.on_segments = _live_captions(a.redis_client, a.job_id)
 
     def with_job(self, a: Attempt, ctx: ExecutionContext, job_row: Job) -> None:
-        job_id, options = a.job_id, a.options
-        if isinstance(getattr(job_row, 'transcription_profile', None), dict):
-            from shared.transcription import options_from_profile
-            options = options_from_profile(job_row.transcription_profile, options)
+        job_id, options = a.job_id, remote_transcription.options_of(job_row, a.options)
         if options.get('transcriber_provider') == 'whisperx':
             from workers.engines.pipeline import begin_transcription_attempt, with_transcription_attempt
             options = dict(options, _usage_id=a.usage_id, _usage_holder=a.holder)

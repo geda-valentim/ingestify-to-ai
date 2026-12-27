@@ -854,7 +854,7 @@ async def transcribe_audio(
     - `file`: Arquivo de áudio ou vídeo para transcrição
     - `name`: Nome de identificação opcional
     - `tags`: Tags do job, separadas por vírgula (ex: `focus,aula`)
-    - `language`: Código de idioma ISO 639-1 (ex: 'en', 'pt', 'es'). Auto-detecta se não fornecido
+    - `language`: Código de idioma (ex: 'en', 'pt', 'es'); outro valor: 422 `AUDIO_LANGUAGE_INVALID`. Auto-detecta se não fornecido
     - `include_timestamps`: Adicionar marcadores de tempo [MM:SS] na transcrição
     - `include_word_timestamps`: Adicionar timestamps em cada palavra (mais detalhado)
     - `output_format`: Formato padrão do resultado (`markdown`, `vtt`, `srt`, `txt`, `json`)
