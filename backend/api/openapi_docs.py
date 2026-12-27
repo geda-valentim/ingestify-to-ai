@@ -117,7 +117,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 #   video; engine errors classified by type; #187 #188 #190 #191 #192)
 # 1.25.1: patch (a lost connection while waiting for a remote engine asks the same call again; internal
 #   groundwork for API keys with a scope, which cannot be created yet; #189 #194)
-API_VERSION = "1.25.1"
+# 1.26.0: minor (API keys with a scope: `scope` on /api-keys, GET /api-keys/current, API_KEY_SCOPE_DENIED,
+#   API_KEY_REQUIRED and a request limit per scoped key; URLs without query in logs; #196 #197 #198 #200)
+API_VERSION = "1.26.0"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,

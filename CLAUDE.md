@@ -313,6 +313,8 @@ engines:backlog_alert:{feature}:{tier} # Same dedup for the priority / flex back
 docling:coldstart:{YYYYMMDDHH}:{hostname} # HASH per UTC hour and worker: cold:{reason}, seconds:{reason}, processes_started/stopped, rss_kb_max, conversions (48h TTL; observability only, may be absent)
 job:{job_id}:assets:slots     # HASH slot -> bytes: per-job image-asset budget shared by a split PDF's pages (24h TTL; fast path, the merge is the authority)
 job:{job_id}:assets:bytes     # Bytes reserved in that budget (24h TTL)
+ratelimit:apikey:req:{key_id}  # Requests of a scoped API key in the current minute (60s TTL; Redis down = allowed, except where a job is created)
+ratelimit:apikey:jobs:{key_id} # POST /transcribe requests of a scoped API key in the current hour, refused and repeated ones included (3600s TTL; Redis down = 503)
 assets:expiry:lock            # One asset-expiry sweep per minute across processes (60s TTL)
 job:{job_id}:figures:results  # HASH sha256 -> caption/OCR outcome of the describe stage (describe_images / ocr_images; 24h TTL)
 job:{job_id}:figures:total    # Unique figures sent to vision (24h TTL)

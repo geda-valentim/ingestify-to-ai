@@ -62,7 +62,7 @@ Ver também a seção "Redis Key Structure" do [CLAUDE.md](../../CLAUDE.md).
 | `job:{id}:output_format`, `job:{id}:transcript:partial` | Transcrição | ver doc de transcrição |
 | `job:{id}:source_token` | Token do provedor (Drive/Dropbox) entregue ao worker fora da mensagem do Celery (S-01); apagado após o download | 6 h |
 | `vision:worker:heartbeat` | Capacidades do worker de visão | 45 s |
-| `ratelimit:<bucket>:<identidade>` | Contadores de login/registro | janela da regra |
+| `ratelimit:<bucket>:<identidade>` | Contadores de login, registro e uso de API key com escopo | janela da regra |
 
 Não existe chave por página (`job:{id}:page:{n}`): cada página é um job próprio. O Redis
 também serve de broker (`CELERY_BROKER_URL`, db 0) e result backend do Celery
