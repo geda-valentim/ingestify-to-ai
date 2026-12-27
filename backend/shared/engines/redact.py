@@ -20,17 +20,28 @@ MASK = "[REDACTED]"
 
 # Where a word starts, also right after a character that repr() or JSON escaped ("\nsk-...")
 _START = r"(?:\b|(?<=\\[abfnrtv])|(?<=\\x[0-9a-fA-F]{2})|(?<=\\u[0-9a-fA-F]{4}))"
+_QUOTES = r"""(?:\\*["'])?+(?:\\+u0022){0,2}+"""  # before a value, as they are or escaped
+_NAME = r"(?:token|secret|api[_-]?key|password)"
+_NAME_END = r"""(?:\\*["']|\\+(?:u002|x2)[27]|%2[27]|&quot;|&#3[49];){0,2}+\s*+[:=]\s*+"""
+_NAMED = _NAME + _NAME_END + _QUOTES + r"(?:bearer\s++)?"
 # A value ends before a quote, and before the backslashes that escape one: JSON stays JSON
-_VALUE = r"""(?:[^\s"',}\\]|\\+(?!["'\\]|u0022)){6,}+"""
+_CHAR = r"""(?:[^\s"',}\\]|\\+(?!["'\\]|u0022))"""
+# Short, only next to an escaped quote, and not the punctuation between two strings of JSON
+_ENOUGH = rf"""(?={_CHAR}{{6}}|(?![\[\]{{:]){_CHAR}{{1,5}}\\+(?:["']|u0022)|(?<=u0022)(?![\[\]{{:]){_CHAR})"""
+# Another name (or "Bearer") inside it takes its own value along, unless a quote ends that name: a key of JSON
+_KEY = _NAME + r"""(?:\\*["']|\\+u0022)++\s*+[:=]"""
+_VALUE = rf"{_ENOUGH}(?:(?!{_KEY})(?:(?:{_NAMED}|bearer\s++){_ENOUGH}|{_CHAR}))++"
+_BEARER = "[A-Za-z0-9._~+/=-]"
 _PATTERNS = [
-    re.compile(_START + r"(?:ak|as|wk|ws)-[A-Za-z0-9]{10,}"),  # Modal token id / secret
-    re.compile(_START + r"sk-[A-Za-z0-9_-]{16,}"),  # OpenAI-style API keys
-    re.compile(_START + r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),  # JWT
-    re.compile(r"(?i)(" + _START + r"bearer\s+)[A-Za-z0-9._~+/=-]{12,}"),
+    re.compile(rf"(?i)({_NAMED}){_VALUE}"),
+    re.compile(rf"(?i)({_START}bearer\s+)(?={_BEARER}{{12}})(?:bearer\s++(?={_BEARER}{{6}})|{_BEARER})++"),
     # A signed parameter of a path logged without its host
     re.compile(r"(?i)((?:[?&]|\\u0026)(?:[a-z-]*(?:signature|credential)|sig)=)[^\s&\"'<>\\]{6,}"),
-    re.compile(r"(?i)((?:token|secret|api[_-]?key|password)(?:\\*[\"'])?+\s*+[:=]\s*+(?:\\*[\"'])?+)" + _VALUE),
+    re.compile(_START + r"(?:ak|as|wk|ws)-[A-Za-z0-9]{10,}"),  # Modal token id / secret
+    re.compile(_START + r"sk-[A-Za-z0-9_-]{16,}"),  # OpenAI-style API keys
 ]
+# A JWT, or (without group 1) a word that only starts like one, taken whole so that it is read once
+_JWT = re.compile(_START + r"eyJ[A-Za-z0-9_-]{8,}+(\.[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}+)?+")
 
 # A whole http(s) URL, so every character is read once however many URLs a line holds. It
 # ends at a space, a double quote or a control character; at an apostrophe unless the URL
@@ -65,7 +76,7 @@ def _mask_credentials(text: str) -> str:
             text = pattern.sub(lambda m: m.group(1) + MASK, text)
         else:
             text = pattern.sub(MASK, text)
-    return text
+    return _JWT.sub(lambda m: MASK if m.group(1) else m.group(), text)
 
 
 def redact(text) -> str:

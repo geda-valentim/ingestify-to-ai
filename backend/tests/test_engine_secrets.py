@@ -8,6 +8,7 @@ a log line, a traceback or the CLI's output.
 """
 
 import io
+import itertools
 import json
 import logging
 import re
@@ -148,6 +149,10 @@ def test_a_url_loses_its_query_and_its_userinfo(url, kept):
         assert redact.redact(expected) == expected  # an error is redacted again when it is stored
 
 
+def test_a_name_inside_a_signed_parameter_keeps_its_own_value_masked():
+    assert redact.redact('/k?sig=token:"0123456789"') == '/k?sig=[REDACTED]"[REDACTED]"'
+
+
 def test_json_that_holds_a_url_is_still_json():
     record = {"url": "https://b.example/k?sig=0123456789", "note": 'see "https://b.example/?a=1"\nthen', "n": 2}
     for text in (json.dumps(record), json.dumps(record, separators=(",", ":"))):
@@ -170,6 +175,8 @@ _SHAPES = [
     f"password: {_SECRET}", f'token="{_SECRET}"', f"token='{_SECRET}'", f'"api_key": "{_SECRET}"',
     f"secret=ab\\{_SECRET}",
     f"token=ab<{_SECRET}>", f"token=ab\\xc3\\xa7{_SECRET}", f"token=ab\\/{_SECRET}",
+    f"token=\\u0022{_SECRET}\\u0022", f"password: \\\\u0022{_SECRET}", f'"password": "\\u0022{_SECRET}"',
+    f'token=\\"password:{_SECRET}', f"token=(Bearer {_SECRET})", f"Bearer abcdefgh.Bearer {_SECRET}",
 ]
 _AROUND = ["%s", "https://b.example/k?%s", "https://b.example/k?a=1&%s", "https://b.example/%s",
            "http://u:p@b.example/?%s",
@@ -203,6 +210,44 @@ def test_what_was_masked_before_the_urls_were_stays_masked(shape, around):
         for template, args in (("%s", (text,)), ("%r", (text,)), ("%r", (RuntimeError(text),)), ("%s", ({"a": text},)),
                                ("%s %.1f", (RuntimeError(text), Decimal("1.5"))), ("%(a)r", ({"a": text},))):
             assert _SECRET[-10:] not in logged(template, *args), logged(template, *args)
+
+
+_QUOTES = ["", '"', "'", '\\"', "\\'", '\\\\"', "\\u0022", "\\\\u0022", "\\u0027", "\\x22", "\\x27",
+           "%22", "%27", "&quot;", "&#39;"]
+
+
+@pytest.mark.parametrize("quote", _QUOTES)
+@pytest.mark.parametrize("secret", [_SECRET, "Zz123"])
+def test_no_form_of_a_quote_shows_what_was_masked(secret, quote):
+    for name_end, start, end in itertools.product(_QUOTES, [quote], _QUOTES):
+        text = '{"m":"token' + f'{name_end}:{start}{secret}{end} x"}}'
+        masked = redact.redact(text)
+        assert secret not in masked or secret in _as_before(text) and secret != _SECRET, masked
+        try:
+            json.loads(text)
+        except ValueError:
+            continue
+        json.loads(masked)
+
+
+@pytest.mark.parametrize("key", ["password", "Password:", "secret:db_password", "token:password", "token="])
+@pytest.mark.parametrize("value", [
+    ["This field is required."], {"name": "x"}, [], ["[", [":"]], "", "12345", _SECRET, f"token={_SECRET}",
+    [_SECRET, "a, b"],
+])
+@pytest.mark.parametrize("separators", [(",", ":"), None])
+def test_nested_json_stays_json_whatever_a_credential_key_holds(separators, value, key):
+    text, levels = json.dumps({key: value, "n": "abcdefgh"}, separators=separators), 3
+    for level in range(levels):
+        masked = redact.redact(text)
+        for _ in range(level):
+            masked = json.loads(masked)["body"]
+        assert json.loads(masked)["n"] == "abcdefgh"
+        text = json.dumps({"body": text}, separators=separators)
+
+
+def test_an_empty_quoted_value_leaves_what_follows():
+    assert redact.redact('password="";host=db1;port=5432 failed') == 'password="";host=db1;port=5432 failed'
 
 
 @pytest.mark.parametrize("value", ["it's-my-pass", "a b 0123456789", "12345"])
@@ -255,8 +300,11 @@ def test_a_signed_path_without_its_host_loses_the_signature():
 
 @pytest.mark.parametrize("start, piece", [
     ("", "http://"), ("", "http://a@"), ("", "http://a?"), ("", "http://a:b@c/?x "), ("", "https://?http://@"),
-    ("", "h"), ("", "://"), ("", "x://a"), ("", "http://a'"), ("", "http://" + "\\" * 3), ("", "?a-"), ("", "http://'(."),
-    ("", "password=\\"), ("", r"\n"), ("", "bearer "), ("password=", "\\"), ("token", " "), ("http://a?", "'"),
+    ("", "h"), ("", "://"), ("", "x://a"), ("", "http://a'"), ("", "http://" + "\\" * 3),
+    ("", "?a-"), ("", "http://'(."),
+    ("", "password=\\"), ("", r"\n"), ("", "bearer "), ("password=", "\\"), ("token", " "),
+    ("", "eyJ-"), ("", "token="),
+    ("", "token&quot;"), ("", "token=abcdefbearer "), ("http://a?", "'"),
 ])
 def test_a_long_line_is_redacted_in_linear_time(start, piece):
     def seconds(size):
