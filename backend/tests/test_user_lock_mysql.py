@@ -2,12 +2,14 @@
 The named lock of a user on MariaDB. Opt-in: set ENGINE_CONTROL_TEST_DATABASE_URL to a
 disposable database.
 """
+import signal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from shared import user_lock as module
 from shared.models import Job, JobStatus
@@ -21,6 +23,23 @@ SEND, DOWNLOAD = "send", "download"
 def _is_free(engine, purpose=SEND, user_id=ALICE):  # noqa: F811
     with engine.connect() as connection:
         return connection.scalar(text("SELECT IS_FREE_LOCK(:name)"), {"name": f"{purpose}:{user_id}"}) == 1
+
+
+def _becomes_free(engine, seconds=5):  # noqa: F811
+    """The server frees the lock of a closed connection when it notices"""
+    deadline = time.monotonic() + seconds
+    while not _is_free(engine) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return _is_free(engine)
+
+
+def _pooled(engine):  # noqa: F811
+    connections = [engine.connect() for _ in range(engine.pool.checkedin())]
+    try:
+        return [c.scalar(text("SELECT CONNECTION_ID()")) for c in connections]
+    finally:
+        for connection in connections:
+            connection.close()
 
 
 def _new_job(db, number):
@@ -73,22 +92,26 @@ def test_another_purpose_and_another_user_do_not_wait(Session):  # noqa: F811
             assert time.monotonic() - started < 3
 
 
-@pytest.mark.parametrize("end", ["commit", "nothing", "error", "database error"])
-def test_the_lock_is_free_with_the_connection_back_in_the_pool(Session, engine, end):  # noqa: F811
-    try:
-        with Session() as db, user_lock(db, SEND, ALICE) as session:
-            assert not _is_free(engine)
-            _new_job(session, 1)
-            if end == "commit":
-                session.commit()
-            elif end == "error":
-                raise KeyError(end)
-            elif end == "database error":
-                session.execute(text("SELECT * FROM no_such_table"))
-    except Exception:
-        assert end.endswith("error")
-    assert engine.pool.checkedin() > 0 and _is_free(engine)
+@pytest.mark.parametrize("end", ["commit", "nothing"])
+def test_the_lock_is_free_with_its_connection_back_in_the_pool(Session, engine, end):  # noqa: F811
+    with Session() as db, user_lock(db, SEND, ALICE) as session:
+        used = session.scalar(text("SELECT CONNECTION_ID()"))
+        assert not _is_free(engine)
+        _new_job(session, 1)
+        if end == "commit":
+            session.commit()
+    assert _is_free(engine) and used in _pooled(engine)
     assert _count(Session) == (end == "commit")
+
+
+@pytest.mark.parametrize("statement, error", [("SELECT * FROM no_such_table", ProgrammingError), (None, KeyError)])
+def test_an_error_frees_the_lock_and_writes_nothing(Session, engine, statement, error):  # noqa: F811
+    with pytest.raises(error), Session() as db, user_lock(db, SEND, ALICE) as session:
+        _new_job(session, 1)
+        if statement:
+            session.execute(text(statement))
+        raise KeyError("x")
+    assert _becomes_free(engine) and _count(Session) == 0
 
 
 def test_a_wait_that_ends_leaves_nothing_behind(Session, engine, monkeypatch):  # noqa: F811
@@ -101,12 +124,26 @@ def test_a_wait_that_ends_leaves_nothing_behind(Session, engine, monkeypatch):  
 
 
 def test_a_connection_lost_inside_frees_the_lock(Session, engine):  # noqa: F811
-    with pytest.raises(Exception), Session() as db, user_lock(db, SEND, ALICE) as session:
-        lost = session.scalar(text("SELECT CONNECTION_ID()"))
+    with Session() as db, pytest.raises(DBAPIError) as lost, user_lock(db, SEND, ALICE) as session:
+        used = int(session.scalar(text("SELECT CONNECTION_ID()")))
         with engine.connect() as other:
-            other.execute(text(f"KILL {int(lost)}"))
+            other.execute(text(f"KILL {used}"))
         session.execute(text("SELECT 1"))
-    deadline = time.monotonic() + 5
-    while not _is_free(engine) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert _is_free(engine)
+        pytest.fail("the connection was not lost")
+    assert lost.value.connection_invalidated and _becomes_free(engine)
+
+
+def test_a_time_limit_in_a_query_is_not_replaced_and_frees_the_lock(Session, engine):  # noqa: F811
+    """Celery raises it from a signal, wherever the task is"""
+    def limit(*args):
+        raise TimeoutError("time limit")
+
+    before = signal.signal(signal.SIGALRM, limit)
+    try:
+        with pytest.raises(TimeoutError, match="time limit"), Session() as db, user_lock(db, SEND, ALICE) as session:
+            signal.alarm(1)
+            session.execute(text("SELECT SLEEP(5)"))
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+    assert _becomes_free(engine, 8)
