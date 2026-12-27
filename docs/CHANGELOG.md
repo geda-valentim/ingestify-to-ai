@@ -2,6 +2,41 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: API key só de transcrição (API 1.26.0)
+
+**Por que é minor:** campo opcional, rota e códigos de erro novos. Chaves e sessões atuais não mudam.
+
+**Novo**
+- `scope` em `POST /api-keys` (#198, #200): com `"scope": "transcription"`, a chave só cria transcrições e só
+  lê as transcrições da conta. Qualquer outra rota responde 403 `API_KEY_SCOPE_DENIED`, mesmo se o dono for
+  administrador. Sem `scope`, a chave continua com o acesso completo do dono. O escopo não muda depois.
+- `GET /api-keys` e as respostas de criação e edição trazem `scope` (nulo = acesso completo).
+- `GET /api-keys/current` descreve a chave do próprio pedido. Com sessão de login, responde 400
+  `API_KEY_REQUIRED`.
+- Limite por chave com escopo: 120 pedidos por minuto e 60 jobs criados por hora. Passado o limite, 429
+  `REQUEST_RATE_LIMITED` com `Retry-After`. As chaves sem escopo não têm esse limite.
+- Tela `/api-keys` (#196): escolha entre acesso completo e só transcrição, e o acesso de cada chave na lista.
+
+**Como a chave com escopo usa o `/transcribe`**
+- Projeto e pasta precisam existir: um nome desconhecido responde 404, e nada é criado.
+- Um arquivo repetido só devolve um job existente se ele já tem tudo o que o pedido pede. O job existente
+  nunca é alterado; se algo difere, um job novo é criado.
+
+**Mudança de comportamento**
+- `POST /api-keys` responde 422 se receber `scopes`, ou `scope` em outra caixa (`Scope`): o nome do campo é
+  `scope`. Outros campos desconhecidos continuam ignorados.
+
+**Segurança (#197)**
+- Os logs e as mensagens de erro que passam pela máscara perdem a query das URLs `http(s)` e o usuário e a
+  senha de qualquer URL. O host e o caminho continuam.
+
+**Implantação:** uma coluna nova, `api_keys.scope` (nula, sem backfill), criada na subida da API ou pela
+migration `f7a60028c8e2`. Duas variáveis opcionais na API: `API_KEY_REQUESTS_PER_MINUTE` (120) e
+`API_KEY_JOBS_PER_HOUR` (60). Rebuild das imagens do backend, incluindo `worker-live`, e do frontend;
+recriação da API e de todos os workers antes de criar a primeira chave com escopo. Numa volta à versão
+anterior, as chaves com escopo são recusadas (401) e nunca viram chaves completas. Sem redeploy dos motores
+no Modal.
+
 ## 2026-12: queda de conexão com o motor remoto (API 1.25.1)
 
 **Por que é patch:** correção interna; nenhuma rota, campo ou código muda para o cliente.

@@ -56,8 +56,9 @@ nem logout no servidor (o JWT vale até expirar).
 
 | Método e caminho | Descrição |
 |---|---|
-| `POST /api-keys/` | JSON `{name, expires_in_days?}`. Devolve `api_key` **uma única vez**. |
-| `GET /api-keys/` | Lista as chaves do usuário (sem o valor): `id, name, last_used_at, expires_at, is_active, created_at`. |
+| `POST /api-keys/` | JSON `{name, expires_in_days?, scope?}`. Devolve `api_key` **uma única vez**. |
+| `GET /api-keys/` | Lista as chaves do usuário (sem o valor): `id, name, scope, last_used_at, expires_at, is_active, created_at`. |
+| `GET /api-keys/current` | Descreve a chave do próprio pedido (`id, name, scope, project, expires_at`). Com sessão de login: `400 API_KEY_REQUIRED`. |
 | `DELETE /api-keys/{key_id}` | Apaga a chave (`204`; `404` se não for do usuário). |
 
 ```bash
@@ -68,6 +69,21 @@ curl -X POST http://localhost:8000/api-keys/ -H "Authorization: Bearer $TOKEN" \
 A chave tem o formato `doc2md_sk_<aleatório>`; só o SHA-256 é guardado
 (`api_keys.key_hash`). Cada uso atualiza `last_used_at`. Chaves expiradas ou
 `is_active=false` são recusadas. A página `/api-keys` do frontend usa estes endpoints.
+
+#### Chave só de transcrição (`scope`)
+
+Sem `scope`, a chave faz tudo o que o dono faz. Com `scope: "transcription"`, ela só chama estas rotas:
+`POST /transcribe`, `GET /jobs`, `GET /jobs/{job_id}`, `/jobs/{job_id}/result`,
+`/jobs/{job_id}/transcript/partial`, `GET /tags` e `GET /api-keys/current`. O resto responde
+`403 API_KEY_SCOPE_DENIED`, mesmo se o dono for administrador.
+
+- **Leitura:** todas as transcrições da conta, inclusive as criadas de outra forma. Qualquer outro job
+  responde `404`. O projeto vinculado é só o destino padrão do envio; não limita a leitura.
+- **Escrita:** só cria jobs. Usa projeto e pasta que já existem (`404` por nome desconhecido) e nunca altera
+  um job existente.
+- **O escopo não muda** depois da criação. Para trocar, crie outra chave e apague a antiga.
+- **`scope: "unknown"`** na lista: o escopo não pôde ser lido, e a chave é recusada (`401`). Se continuar
+  assim depois de recarregar, crie outra.
 
 ## Rate limiting e bloqueio de login
 
@@ -80,11 +96,14 @@ Redis (`ratelimit:<bucket>:<identidade>`), janela fixa:
 | Falhas por conta antes do bloqueio | `LOGIN_MAX_FAILED_ATTEMPTS` | `5` |
 | Duração do bloqueio (desde a 1ª falha) | `LOGIN_LOCKOUT_SECONDS` | `900` |
 | Registros por IP por hora | `REGISTER_LIMIT_PER_HOUR` | `5` |
+| Pedidos por minuto de cada chave com escopo | `API_KEY_REQUESTS_PER_MINUTE` | `120` |
+| Jobs criados por hora por chave com escopo | `API_KEY_JOBS_PER_HOUR` | `60` |
 
 Excedido, a resposta é `429` com `Retry-After`. O IP considerado é o do peer direto
 (`X-Forwarded-For` é ignorado — atrás de proxy, todos compartilham o IP do proxy). Username
 e e-mail da mesma conta compartilham o contador de falhas. Se o Redis cair, o limitador
-**falha aberto** (deixa passar e loga um aviso).
+**falha aberto** (deixa passar e loga um aviso). A exceção é criar job com uma chave com escopo, que
+responde `503 QUEUE_UNAVAILABLE`. Sessões e chaves sem escopo não têm limite por chave.
 
 ## Autorização de recursos
 
@@ -161,7 +180,7 @@ O texto de `message` segue `Accept-Language` (inglês por padrão, `pt-BR` sob p
 
 - Um usuário desativado (`is_active=false`) recebe `400` com `{"code": "USER_INACTIVE", "message": ...}` (a mensagem segue `Accept-Language`), não `401/403`.
 - Revogar uma API key a apaga (não há "desativar"); o campo `is_active` não tem endpoint.
-- Não há escopos configuráveis por chave nas APIs de jobs. Controle, biblioteca e IAM
+- O único escopo de chave é `transcription`; não há escopos montados pelo usuário. Controle, biblioteca e IAM
   humano exigem sessão JWT; bindings de engines não autorizam essas rotas por API key.
 - O header `Authorization` colide com o token de provedor exigido por Google Drive/Dropbox
   (ver [sources.md](sources.md#limites-e-lacunas-conhecidas)).
