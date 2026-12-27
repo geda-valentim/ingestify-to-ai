@@ -12,7 +12,12 @@ _CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 TEMPORARY = frozenset({502, 503, 504})
 
-HINTS = {
+# By code, before the status: the API uses 503 also for what waiting does not solve. Its catalog knows the next
+# step of each code, but the routes called here answer with the code and the message only.
+ADVICE = {
+    # Not "without `diarize`": left out, it takes the server's default, which may be to identify speakers
+    "DIARIZATION_NOT_READY": "This server cannot identify speakers now: call again with `diarize` set to false.",
+    "TRANSCRIPTION_DISABLED": "Transcription is turned off on this server: trying again will not help.",
     "PROJECT_REQUIRED": "Pass `project` with the name of an existing project, or link a default project to this "
                         "API key on the API keys page of Ingestify.",
     "INTERNAL_ERROR": "Try again in a minute.",
@@ -67,12 +72,17 @@ def tool_error(code: str, message: str, advice: str) -> ToolError:
     return ToolError(f"{code}: {message} {advice}")
 
 
-def refusal(response: httpx2.Response, not_found: str = "NOT_FOUND") -> ToolError:
+def refusal(response: httpx2.Response, not_found: str = "NOT_FOUND", if_server_error: str | None = None) -> ToolError:
+    """`if_server_error` is the advice for a 5xx whose code has none of its own."""
     code, message = error_of(response, not_found)
-    if response.status_code == 429:
+    if code in ADVICE:
+        advice = ADVICE[code]
+    elif response.status_code == 429:
         advice = f"Try again in {retry_after(response)} seconds."
+    elif response.status_code >= 500 and if_server_error:
+        advice = if_server_error
     elif response.status_code in TEMPORARY:
         advice = "This is temporary: try again in a few seconds."
     else:
-        advice = HINTS.get(code, "Trying again with the same input will not help.")
+        advice = "Trying again with the same input will not help."
     return tool_error(code, message, advice)

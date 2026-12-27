@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from mcp_service import tools
 from mcp_service.tests.connection import VERSIONS, call, sdk_client, serving, text_of
 from mcp_service.tests.fake_api import JOB, MEDIA_URL, Answer, FakeAPI, coded, job
 
@@ -48,6 +49,31 @@ async def test_create_follow_and_read(version, monkeypatch):
 
     assert submitted_body(api) == {
         "url": MEDIA_URL, "language": "pt", "name": "Aula 3", "project": "Aulas", "diarize": False}
+
+
+async def test_the_agent_is_told_when_to_stop_waiting(version, monkeypatch):
+    async with serving(FakeAPI()) as app, sdk_client(app, version, monkeypatch) as client:
+        assert "completed, failed or cancelled" in client.instructions
+        [result] = [tool for tool in (await client.list_tools()).tools if tool.name == RESULT]
+    assert "cancelled means there will be no text" in result.description
+
+
+@pytest.mark.parametrize("form", ["both", "text", "structured"])
+async def test_one_constant_chooses_how_answers_are_sent(form, version, monkeypatch):
+    assert tools.ANSWER_AS == "both"
+    monkeypatch.setattr(tools, "ANSWER_AS", form)
+    api = FakeAPI()
+    async with serving(api) as app, sdk_client(app, version, monkeypatch) as client:
+        schemas = [tool.output_schema is not None for tool in (await client.list_tools()).tools]
+        api.job = job("completed", 100)
+        results = [await client.call_tool(SUBMIT, {"url": MEDIA_URL}), await client.call_tool(STATUS, {"job_id": JOB}),
+                   await client.call_tool(RESULT, {"job_id": JOB, "format": "txt"})]
+    assert schemas == [form != "text"] * 3
+    for result in results:
+        assert not result.is_error
+        assert (result.structured_content is not None) == (form != "text")
+        assert bool(result.content) == (form != "structured")
+        assert "status" in (result.structured_content or json.loads(text_of(result)))
 
 
 async def test_options_left_out_are_not_sent(version, monkeypatch):
@@ -100,7 +126,7 @@ async def test_the_size_of_a_part(version, monkeypatch):
     (coded(422, "PROJECT_REQUIRED"), "PROJECT_REQUIRED", "link a default project"),
     (coded(403, "API_KEY_SCOPE_DENIED"), "API_KEY_SCOPE_DENIED", "not help"),
     (coded(429, "REQUEST_RATE_LIMITED", retry_after="90"), "REQUEST_RATE_LIMITED", "in 90 seconds"),
-    (coded(503, "QUEUE_UNAVAILABLE"), "QUEUE_UNAVAILABLE", "try again"),
+    (coded(503, "QUEUE_UNAVAILABLE"), "QUEUE_UNAVAILABLE", "again"),
     (Answer(422, {"code": "VALIDATION_ERROR", "detail": [
         {"type": "string_type", "loc": ["body", "language"], "msg": "Input should be a valid string",
          "input": MEDIA_URL}]}), "VALIDATION_ERROR", "body.language: Input should be a valid string"),
@@ -113,6 +139,26 @@ async def test_a_refused_submission_keeps_the_code_of_the_api(said, code, messag
     assert result.is_error
     assert f"{code}: " in text_of(result) and message in text_of(result)
     assert MEDIA_URL not in text_of(result)
+    assert api.called("POST /transcribe/url") == 1
+
+
+@pytest.mark.parametrize("said, advice, never", [
+    # The API answers this one without a message
+    (Answer(503, {"detail": {"code": "DIARIZATION_NOT_READY"}}), "with `diarize` set to false", "temporary"),
+    (coded(503, "TRANSCRIPTION_DISABLED"), "will not help", "temporary"),
+    (coded(500, "JOB_CREATE_FAILED"), "that same job", "not help"),
+    (coded(503, "QUEUE_UNAVAILABLE"), "that same job", "not help"),
+    (coded(500, "SOME_NEW_CODE"), "that same job", "not help"),
+    (coded(503, "SOME_NEW_CODE"), "that same job", "not help"),
+])
+async def test_the_advice_follows_the_code_before_the_status(said, advice, never, version, monkeypatch):
+    api = FakeAPI()
+    api.answers["POST /transcribe/url"] = [said]
+    async with serving(api) as app:
+        result = await call(app, version, monkeypatch, SUBMIT, {"url": MEDIA_URL})
+    text = text_of(result)
+    assert f"{said.body['detail']['code']}: " in text
+    assert advice in text and never not in text and "No job" not in text
     assert api.called("POST /transcribe/url") == 1
 
 
@@ -142,11 +188,12 @@ async def test_a_job_id_that_is_not_a_uuid_never_reaches_a_path(tool, arguments,
     assert {sent.path for sent in api.calls} == {"/api-keys/current"}
 
 
+@pytest.mark.parametrize("code", ["TRANSCRIPT_NOT_PUBLISHED", "JOB_NOT_FINISHED", "LIVE_SESSION_NOT_COMPLETED"])
 @pytest.mark.parametrize("state, expected", [
     ("queued", "queued"), ("pending", "pending"), ("cancelled", "cancelled"), ("completed", "processing")])
-async def test_a_result_that_is_not_ready_is_not_an_error(state, expected, version, monkeypatch):
+async def test_a_result_that_is_not_ready_is_not_an_error(state, expected, code, version, monkeypatch):
     api = FakeAPI()
-    api.answers[f"GET /jobs/{JOB}/result"] = [coded(400, "TRANSCRIPT_NOT_PUBLISHED")]
+    api.answers[f"GET /jobs/{JOB}/result"] = [coded(400, code)]
     api.job = job(state, 0)
     async with serving(api) as app:
         result = await call(app, version, monkeypatch, RESULT, {"job_id": JOB, "format": "txt"})

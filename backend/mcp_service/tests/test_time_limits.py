@@ -6,7 +6,7 @@ import pytest
 
 from mcp_service.config import TimeLimits
 from mcp_service.tests.connection import (
-    ENDPOINT, FAST, HEADERS, HOST, TOOLS_LIST, VERSIONS, call, http_to, sdk_client, serving, text_of,
+    ENDPOINT, FAST, HEADERS, HOST, TOOLS_LIST, VERSIONS, call, http_to, listening, sdk_client, serving, text_of,
 )
 from mcp_service.tests.fake_api import JOB, MEDIA_URL, Answer, FakeAPI, coded, created
 
@@ -118,7 +118,7 @@ async def test_an_unconfirmed_submission_is_sent_once_and_says_that_repeating_is
         result = await call(app, version, monkeypatch, "transcribe_url", {"url": MEDIA_URL})
     assert result.is_error
     assert "SUBMISSION_UNCONFIRMED: " in text_of(result)
-    assert "same URL" in text_of(result) and "the same one" in text_of(result)
+    assert "same URL" in text_of(result) and "that same job" in text_of(result)
     assert api.called(SUBMIT) == 1
 
 
@@ -137,6 +137,24 @@ async def test_a_submission_is_not_sent_with_too_little_time_left(monkeypatch):
         result = await client.call_tool("transcribe_url", {"url": MEDIA_URL})
     assert result.is_error and "No job was created" in text_of(result)
     assert api.called(SUBMIT) == 0
+
+
+async def test_an_answer_that_arrives_in_drips_does_not_outlive_the_limits(monkeypatch):
+    # Over a socket: each piece comes well inside any limit between two reads, the whole body far outside
+    api = FakeAPI()
+    async with listening(api, lifespan="off", access_log=False) as host, serving(f"http://{host}") as app:
+        api.answers[STATUS] = [Answer(body=api.job, drip=0.1)]
+        started = anyio.current_time()
+        result = await call(app, "2025-06-18", monkeypatch, "get_transcription_status", {"job_id": JOB})
+        assert result.is_error and "API_UNAVAILABLE: " in text_of(result)
+        assert api.called(STATUS) == 2
+        assert anyio.current_time() - started < FAST.answer + SLACK
+
+        api.answers[CURRENT] = [Answer(body={"scope": "transcription", "name": "x" * 100}, drip=0.1)]
+        started = anyio.current_time()
+        async with http_to(app) as http:
+            assert (await http.post(ENDPOINT, json=TOOLS_LIST)).status_code == 503
+        assert anyio.current_time() - started < FAST.answer + SLACK
 
 
 async def test_a_request_body_that_never_ends_is_answered_in_time():
