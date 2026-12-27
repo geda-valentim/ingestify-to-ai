@@ -79,6 +79,55 @@ Os arquivos ficam em `git rev-parse --git-path <nome>` (`.git/` do checkout).
   pode quebrar o import, então não há restart.
 - O `deploy-last-success` só é gravado depois de um health que confere a versão.
 
+## worker-media
+
+O `worker-media` baixa a mídia pedida por URL (fila `ingestify-media`). Está no compose base, e o
+deploy o trata como os outros serviços de código.
+
+**Na primeira vez**, construa-o e suba-o à mão, logo depois do `make deploy` que o traz e **antes** de
+divulgar ou usar `POST /transcribe/url`:
+
+```bash
+docker compose up -d --build --no-deps worker-media
+docker compose logs --tail 20 worker-media    # espere "ingestify-media@… ready"
+```
+
+O deploy nunca sobe serviço parado e, no deploy que traz o `worker-media`, também não constrói a
+imagem dele: o script em execução é o do checkout anterior, com a lista de serviços antiga. Pelo mesmo
+motivo, esse deploy não atualiza o `worker-faces`, que entrou na lista junto. Se ele estiver em
+execução, construa a imagem:
+
+```bash
+docker compose build worker-faces
+```
+
+Depois, se ele não for gerenciado, recrie-o com o número de réplicas que já rodam:
+
+```bash
+n=$(docker compose ps --status running -q worker-faces | wc -l)
+docker compose up -d --no-build --no-deps --force-recreate --scale worker-faces=$n worker-faces
+```
+
+Se for gerenciado, siga "Serviços gerenciados: re-registrar".
+
+- Sem o `worker-media`, os jobs por URL ficam na fila, e os que passam de 6 h falham com
+  `MEDIA_URL_UNAVAILABLE`: a URL não é guardada por mais tempo que isso.
+- Parar, reiniciar ou recriar o serviço, num deploy ou à mão, espera até 60 s pelo download em
+  andamento. O que não termina nesse prazo se perde: o job falha uns 30 min depois e precisa ser
+  reenviado. O deploy avisa (`worker-media has ACTIVE tasks`) mas não espera. Para não perder nenhum,
+  confira antes que não há download ativo:
+
+  ```bash
+  docker compose exec worker-media sh -c \
+    'celery -A workers.celery_app inspect active -d "ingestify-media@$(hostname)"'
+  ```
+- `MEDIA_QUEUE` e `MEDIA_DOWNLOAD_TIMEOUT_SECONDS` precisam ter o mesmo valor na `api` e nele. Para mudar
+  um deles, edite o `.env` e siga esta ordem, sem juntar os comandos:
+  1. `docker compose up -d --no-build --no-deps api`: ela passa a publicar com o valor novo;
+  2. se mudou o nome da fila, espere a antiga esvaziar, ainda com o `worker-media` antigo;
+  3. `docker compose up -d --no-build --no-deps worker-media`.
+- Mantenha uma réplica só: a tarefa reserva disco para dois downloads ao mesmo tempo, os dois dela.
+
 ## worker-live
 
 O `worker-live` leva `backend/shared` e `backend/workers` dentro da imagem (sem bind mount).
@@ -256,6 +305,12 @@ continuam valendo. Antes do rollback, confira que a soma das capacidades remotas
 (`scripts/engines.py routes show`) cabe em 22; senão reduza as capacidades ou exporte
 `REMOTE_WORKER_CONCURRENCY=32` no ambiente do deploy. Itens que um código antigo devolve à fila
 com `priority=0` são corrigidos pelo sweeper depois que o código novo volta (2/4/6 pelo nível).
+
+**Alvo anterior ao `worker-media`.** Pare-o antes do rollback (`docker compose stop worker-media`),
+de preferência sem download ativo (seção "worker-media"). O alvo antigo não o tem no compose nem no script, e o container
+ficaria rodando sobre o código antigo. Quando o código novo voltar, construa-o e suba-o de novo, como
+na primeira vez (seção "worker-media"): o deploy não faz isso. Os jobs por URL esperam na fila até lá,
+com o mesmo limite de 6 h.
 
 **Alvo suportado.** `make deploy DEPLOY_REF=...` só vale para alvos que já contêm
 `scripts/deploy.sh`, isto é, o merge do PR #107 (`22dd189`) ou posterior. Confira com
