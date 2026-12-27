@@ -136,6 +136,7 @@ _ADDED_COLUMNS = {
     },
     "api_keys": {
         "default_service_tier": "VARCHAR(16) NULL",  # alembic c3f30030a1b2 (spec 0025)
+        "scope": "VARCHAR(32) NULL",  # alembic f7a60028c8e2 (spec 0028); not mapped on APIKey
     },
     "engine_feature_state": {
         "workers_seen_at": "DATETIME(6) NULL",  # alembic 5d2e8f1a6c47 (spec 0003, slice 3b)
