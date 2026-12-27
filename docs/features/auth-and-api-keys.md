@@ -59,6 +59,7 @@ nem logout no servidor (o JWT vale até expirar).
 | `POST /api-keys/` | JSON `{name, expires_in_days?, scope?}`. Devolve `api_key` **uma única vez**. |
 | `GET /api-keys/` | Lista as chaves do usuário (sem o valor): `id, name, scope, last_used_at, expires_at, is_active, created_at`. |
 | `GET /api-keys/current` | Descreve a chave do próprio pedido (`id, name, scope, project, expires_at`). Com sessão de login: `400 API_KEY_REQUIRED`. |
+| `PATCH /api-keys/{key_id}` | Vincula a chave a um projeto (`project_id`; `null` desvincula) ou muda o nível de serviço padrão (`default_service_tier`). Não aceita `scope` (`422`). |
 | `DELETE /api-keys/{key_id}` | Apaga a chave (`204`; `404` se não for do usuário). |
 
 ```bash
@@ -77,8 +78,9 @@ Sem `scope`, a chave faz tudo o que o dono faz. Com `scope: "transcription"`, el
 `/jobs/{job_id}/transcript/partial`, `GET /tags` e `GET /api-keys/current`. O resto responde
 `403 API_KEY_SCOPE_DENIED`, mesmo se o dono for administrador.
 
-- **Leitura:** todas as transcrições da conta, inclusive as criadas de outra forma. Qualquer outro job
-  responde `404`. O projeto vinculado é só o destino padrão do envio; não limita a leitura.
+- **Leitura:** as transcrições da conta, não só as criadas com a chave. Qualquer outro job responde `404`,
+  e também pode responder `404` um áudio enviado por `/upload` ou `/convert` antes da versão 1.25.0. O projeto
+  vinculado é só o destino padrão do envio; não limita a leitura.
 - **Escrita:** só cria jobs. Usa projeto e pasta que já existem (`404` por nome desconhecido) e nunca altera
   um job existente.
 - **O escopo não muda** depois da criação. Para trocar, crie outra chave e apague a antiga.
@@ -97,7 +99,7 @@ Redis (`ratelimit:<bucket>:<identidade>`), janela fixa:
 | Duração do bloqueio (desde a 1ª falha) | `LOGIN_LOCKOUT_SECONDS` | `900` |
 | Registros por IP por hora | `REGISTER_LIMIT_PER_HOUR` | `5` |
 | Pedidos por minuto de cada chave com escopo | `API_KEY_REQUESTS_PER_MINUTE` | `120` |
-| Jobs criados por hora por chave com escopo | `API_KEY_JOBS_PER_HOUR` | `60` |
+| Envios ao `/transcribe` por hora de cada chave com escopo (contam os recusados e os repetidos) | `API_KEY_JOBS_PER_HOUR` | `60` |
 
 Excedido, a resposta é `429` com `Retry-After`. O IP considerado é o do peer direto
 (`X-Forwarded-For` é ignorado — atrás de proxy, todos compartilham o IP do proxy). Username

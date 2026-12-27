@@ -8,13 +8,14 @@
 
 **Novo**
 - `scope` em `POST /api-keys` (#198, #200): com `"scope": "transcription"`, a chave só cria transcrições e só
-  lê as transcrições da conta. Qualquer outra rota responde 403 `API_KEY_SCOPE_DENIED`, mesmo se o dono for
+  lê as transcrições da conta. Um áudio enviado por `/upload` ou `/convert` antes da 1.25.0 pode não aparecer
+  para ela (404). Qualquer outra rota responde 403 `API_KEY_SCOPE_DENIED`, mesmo se o dono for
   administrador. Sem `scope`, a chave continua com o acesso completo do dono. O escopo não muda depois.
 - `GET /api-keys` e as respostas de criação e edição trazem `scope` (nulo = acesso completo).
 - `GET /api-keys/current` descreve a chave do próprio pedido. Com sessão de login, responde 400
   `API_KEY_REQUIRED`.
-- Limite por chave com escopo: 120 pedidos por minuto e 60 jobs criados por hora. Passado o limite, 429
-  `REQUEST_RATE_LIMITED` com `Retry-After`. As chaves sem escopo não têm esse limite.
+- Limite por chave com escopo: 120 pedidos por minuto e 60 envios ao `/transcribe` por hora, contando os
+  recusados e os repetidos. Passado o limite, 429 `REQUEST_RATE_LIMITED` com `Retry-After`. As chaves sem escopo não têm esse limite.
 - Tela `/api-keys` (#196): escolha entre acesso completo e só transcrição, e o acesso de cada chave na lista.
 
 **Como a chave com escopo usa o `/transcribe`**
