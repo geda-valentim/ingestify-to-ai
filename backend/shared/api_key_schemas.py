@@ -10,7 +10,8 @@ from shared.schemas import ProjectRef, _tier_as_sent
 
 API_KEY_SCOPE_DESCRIPTION = (
     "What the key may do. Omitted or null: everything its owner can. `transcription`: create "
-    "transcriptions and read the account's transcription jobs, nothing else. It cannot be changed later."
+    "transcriptions and read the account's transcription jobs, nothing else; audio sent through "
+    "`POST /upload` or `POST /convert` before 1.25.0 may answer 404. It cannot be changed later."
 )
 
 API_KEY_SERVICE_TIER_DESCRIPTION = (
