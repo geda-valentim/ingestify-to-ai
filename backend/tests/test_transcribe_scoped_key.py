@@ -5,6 +5,8 @@ nothing that already exists. Same worlds as test_key_scope.py (SQLite and InnoDB
 
 import hashlib
 import json
+import shutil
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +15,7 @@ from sqlalchemy import select, text
 from api import routes
 from shared.config import get_settings
 from shared.database import Base
+from shared.job_source import purge_requested
 from shared.models import Folder, Job, JobStatus, Project
 from shared.tags import set_job_tags
 from tests.test_key_scope import (  # noqa: F401  (fixtures: engine, world)
@@ -29,12 +32,13 @@ FULL = {"output_format": "srt", "tags": "a,b", "callback_url": HOOK, "purge_sour
 def api(world, monkeypatch, tmp_path, fake_redis):  # noqa: F811
     minio = SimpleNamespace(bucket_audio="audio", calls=[])
     minio.upload_file = lambda **kw: minio.calls.append(("upload", kw["object_name"]))
-    minio.delete_file = lambda *a, **kw: minio.calls.append(("delete", a, kw))
+    minio.delete_file = lambda bucket, name: minio.calls.append(("delete", name)) or True
+    hooks = []
     monkeypatch.setattr(routes.settings, "temp_storage_path", str(tmp_path))
     monkeypatch.setattr(routes, "get_minio_client", lambda: minio)
     monkeypatch.setattr(routes, "SessionLocal", world.Session)
     monkeypatch.setattr(tasks.process_conversion, "apply_async", lambda **kw: None)
-    monkeypatch.setattr(webhook_tasks.deliver_webhook, "apply_async", lambda *a, **kw: None)
+    monkeypatch.setattr(webhook_tasks.deliver_webhook, "apply_async", lambda args, **kw: hooks.append(args))
 
     def ask(headers=SCOPED, location=None, **data):
         return world.request("POST", "/transcribe", headers=headers, data={**(location or {"project_id": "proj"}), **data},
@@ -67,9 +71,10 @@ def api(world, monkeypatch, tmp_path, fake_redis):  # noqa: F811
             kind = client.type(key)
             cache[key] = read[kind.decode() if isinstance(kind, bytes) else kind](key)
         files = sorted(str(p) for p in tmp_path.rglob("*") if p.is_file())
-        return rows, cache, list(minio.calls), files
+        return rows, cache, list(minio.calls), list(hooks), files
 
-    return SimpleNamespace(ask=ask, created=created, edit=edit, snapshot=snapshot, world=world, redis=fake_redis)
+    return SimpleNamespace(ask=ask, created=created, edit=edit, snapshot=snapshot, world=world, redis=fake_redis,
+                           minio=minio.calls, hooks=hooks, local=tmp_path / "audio")
 
 
 def test_the_key_creates_a_job_and_reads_it(api):
@@ -115,6 +120,27 @@ def test_the_same_request_again_returns_the_job_and_writes_nothing(api, status):
     assert api.snapshot() != before
 
 
+def test_the_same_request_from_any_other_key_updates_the_job(api):
+    """Each effect on its own: what a repeated file always did, for a session and an unscoped key"""
+    job_id = api.created(output_format="srt", tags="a", callback_url=HOOK)
+    api.edit(job_id, status=JobStatus.COMPLETED)
+    with api.world.Session() as db:
+        original = db.get(Job, job_id).minio_upload_path
+    assert original and list((api.local / job_id).iterdir())
+    api.hooks.clear()
+
+    asked = {"output_format": "vtt", "tags": "b", "callback_url": HOOK + "2", "purge_source": "true"}
+    assert api.ask(PLAIN, **asked).json()["job_id"] == job_id
+    with api.world.Session() as db:
+        job = db.get(Job, job_id)
+        assert set(job.tags) == {"a", "b"}
+        assert job.callback_url == HOOK + "2"
+        assert [(job_id, job.webhook_state["delivery_id"])] == api.hooks
+        assert job.minio_upload_path is None and job.source_deleted_at is not None
+    assert api.redis.get_job_output_format(job_id) == "vtt"
+    assert api.minio[-1] == ("delete", original) and not (api.local / job_id).exists()
+
+
 def test_a_plain_repetition_needs_only_what_it_asks_for(api):
     job_id = api.created(tags="a,b", callback_url=HOOK)
     for data in ({}, {"tags": "b"}, {"output_format": "markdown"}):
@@ -155,9 +181,20 @@ def test_an_unknown_format_counts_as_different(api):
     assert api.created() != job_id
 
 
-def test_a_job_that_lost_its_original_is_not_reused_to_keep_it(api):
+def test_a_job_asked_to_delete_its_original_is_not_reused_to_keep_it(api):
     gone = api.created(**FULL)
     answer = api.ask(output_format="srt").json()
+    assert answer["duplicate"] is False and gone in answer["message"]
+
+
+def test_a_job_that_lost_its_original_is_not_reused_to_keep_it(api):
+    """Deleted by DELETE /jobs/{id}/source: the job was never asked to delete it"""
+    gone = api.created()
+    shutil.rmtree(api.local / gone)
+    api.edit(gone, status=JobStatus.COMPLETED, minio_upload_path=None, source_deleted_at=datetime.utcnow())
+    with api.world.Session() as db:
+        assert not purge_requested(db.get(Job, gone))
+    answer = api.ask().json()
     assert answer["duplicate"] is False and gone in answer["message"]
 
 
