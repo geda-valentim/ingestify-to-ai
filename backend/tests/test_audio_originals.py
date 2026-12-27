@@ -5,11 +5,15 @@ worker stores it before recording `Job.minio_upload_path`, and may die in betwee
 The bucket is a dict, so the tests read what is left in it and not which calls were made.
 """
 
+import socket
+import time
 from datetime import datetime, timedelta
 
 import pytest
+from billiard.exceptions import SoftTimeLimitExceeded
 
 from api import routes
+from shared import audio_originals
 from shared.audio_originals import delete_audio_original
 from shared.job_source import SourceDeleteError
 from shared.models import Job, JobStatus
@@ -50,6 +54,7 @@ class Bucket(FakeMinio):
 def bucket(monkeypatch):
     stored = Bucket(ORIGINAL, f"transcripts/{JOB_ID}/transcript.txt")
     monkeypatch.setattr("shared.minio_client.get_minio_client", lambda: stored)
+    monkeypatch.setattr(audio_originals, "cleanup_client", lambda: stored)
     return stored
 
 
@@ -109,7 +114,8 @@ def test_an_original_stored_while_the_job_is_being_deleted_goes_too(client, buck
 
 
 @pytest.mark.parametrize("answer", [False, ConnectionError("minio down")])
-def test_a_storage_failure_neither_undoes_the_delete_nor_skips_the_transcripts(client, bucket, Session, answer):  # noqa: F811
+def test_a_storage_failure_neither_undoes_the_delete_nor_skips_the_transcripts(  # noqa: F811
+        client, bucket, Session, answer):
     add_job(Session, source_type="audio", status=JobStatus.COMPLETED, path=None)
     bucket.answers[f"audio/{JOB_ID}/"] = answer
 
@@ -120,8 +126,11 @@ def test_a_storage_failure_neither_undoes_the_delete_nor_skips_the_transcripts(c
     assert bucket.objects == OTHERS | {(AUDIO, ORIGINAL)}
 
 
-def test_the_objects_stay_when_the_delete_could_not_be_committed(api, client, bucket, Session, monkeypatch):  # noqa: F811
-    add_job(Session, source_type="audio", status=JobStatus.COMPLETED, path=None)
+@pytest.mark.parametrize("path, gone", [(None, set()), (ORIGINAL, {(AUDIO, ORIGINAL)})])
+def test_what_stays_when_the_delete_could_not_be_committed(  # noqa: F811
+        api, client, bucket, Session, monkeypatch, path, gone):
+    """A recorded original goes before the commit, and the row says so; the transcripts stay"""
+    add_job(Session, source_type="audio", status=JobStatus.COMPLETED, path=path)
     before = set(bucket.objects)
     commit = api.db.commit
 
@@ -135,7 +144,7 @@ def test_the_objects_stay_when_the_delete_could_not_be_committed(api, client, bu
 
     assert _delete(client).status_code == 500
 
-    assert bucket.objects == before
+    assert bucket.objects == before - gone
 
 
 def test_the_audio_bucket_is_left_alone_for_a_document(client, bucket, Session):  # noqa: F811
@@ -204,8 +213,6 @@ def test_a_recorded_original_and_other_kinds_of_job_are_left_alone(monitor, buck
 
 def test_the_monitor_deletes_under_the_row_lock(monitor, bucket, Session, monkeypatch):  # noqa: F811
     """So that no worker records the path of an object that is about to go"""
-    from shared import audio_originals
-
     _stuck(Session, source_type="audio", path=None)
     steps, lock_job = [], audio_originals.lock_job
 
@@ -222,36 +229,108 @@ def test_the_monitor_deletes_under_the_row_lock(monitor, bucket, Session, monkey
     assert steps == ["lock", f"audio/{JOB_ID}/", "release"]
 
 
-def test_a_job_that_did_not_fail_keeps_its_original(monitor, bucket, Session):  # noqa: F811
-    """The hook also runs for a job that a worker took again meanwhile"""
+def test_a_job_that_did_not_fail_keeps_its_original(bucket, Session):  # noqa: F811
+    """A worker may have taken the job again since the monitor failed it"""
     add_job(Session, source_type="audio", status=JobStatus.PROCESSING, path=None)
     before = set(bucket.objects)
 
-    monitor._purge_source_if_requested(JOB_ID)
+    audio_originals.delete_unrecorded_originals([JOB_ID, "gone"], Session)
 
     assert bucket.objects == before
 
 
 def test_an_orphaned_pending_job_with_no_path_recorded_loses_its_original(  # noqa: F811
-        monitor, bucket, Session, fake_redis, monkeypatch):
+        monitor, bucket, Session, monkeypatch):
     add_job(Session, source_type="audio", status=JobStatus.PENDING, path=None)
     with Session() as db:
-        db.get(Job, JOB_ID).updated_at = datetime.utcnow() - timedelta(hours=3)
+        db.get(Job, JOB_ID).updated_at = datetime.utcnow() - timedelta(hours=30)
         db.commit()
+    monkeypatch.setattr(monitoring, "_orphaned_pending_jobs", lambda: [JOB_ID])
     monkeypatch.setattr("shared.broker_unacked.broker_client", lambda: None)
     monkeypatch.setattr("shared.broker_unacked.job_ids_in_broker", lambda *a: set())
 
-    assert monitor._fail_orphaned_pending_job(JOB_ID, fake_redis, 120) is True
+    assert monitor.detect_stuck_jobs()["orphaned_pending_detected"] == 1
 
-    assert (AUDIO, ORIGINAL) not in bucket.objects
+    assert (AUDIO, ORIGINAL) not in bucket.objects and OTHERS < bucket.objects
 
 
-def test_a_storage_failure_does_not_stop_the_monitor(monitor, bucket, Session):  # noqa: F811
-    _stuck(Session, source_type="audio", path=None)
-    bucket.answers[f"audio/{JOB_ID}/"] = ConnectionError("minio down")
+# --- the monitor with the storage down ----------------------------------------------------
 
-    assert monitor.detect_stuck_jobs()["stuck_jobs_detected"] == 1
-    assert _status(Session) == JobStatus.FAILED
+
+@pytest.fixture
+def three_stuck_jobs(monitor, Session, monkeypatch):  # noqa: F811
+    """And what the round still has to do after failing them"""
+    ids = [f"{JOB_ID[:-1]}{n}" for n in "789"]
+    for job_id in ids:
+        add_job(Session, job_id=job_id, source_type="audio", status=JobStatus.PROCESSING, path=None)
+    with Session() as db:
+        db.query(Job).update({"started_at": datetime.utcnow() - timedelta(hours=3)})
+        db.commit()
+    later = []
+    monkeypatch.setattr("workers.figure_tasks.sweep", lambda **kw: later.append("figures"))
+    monkeypatch.setattr(monitoring, "get_stuck_pages", lambda **kw: later.append("pages") or [])
+    return later
+
+
+@pytest.mark.parametrize("answer", [False, ConnectionError("minio down"), RuntimeError("bucket not private")])
+def test_the_first_failure_ends_the_cleanup_after_the_rest_of_the_round(
+        monitor, bucket, Session, three_stuck_jobs, answer, caplog):  # noqa: F811
+    def refuse(prefix):
+        three_stuck_jobs.append(prefix)
+        bucket.answers[prefix] = answer
+
+    bucket.before_folder_delete = refuse
+    assert monitor.detect_stuck_jobs()["stuck_jobs_detected"] == 3
+
+    assert three_stuck_jobs[:2] == ["figures", "pages"] and len(three_stuck_jobs) == 3
+    with Session() as db:
+        assert {status for status, in db.query(Job.status)} == {JobStatus.FAILED}
+    assert "not checked for 3 failed jobs" in caplog.text
+
+
+def test_a_slow_storage_does_not_take_more_than_the_budget(monitor, bucket, three_stuck_jobs, monkeypatch):
+    clock = iter(range(0, 1000, 15))
+    monkeypatch.setattr(audio_originals.time, "monotonic", lambda: next(clock))
+    bucket.before_folder_delete = three_stuck_jobs.append
+
+    monitor.detect_stuck_jobs()
+
+    assert len([step for step in three_stuck_jobs if step.startswith("audio/")]) == 1
+
+
+def test_the_time_limit_of_the_task_is_not_taken_for_a_storage_failure(monitor, bucket, three_stuck_jobs):
+    def interrupt(prefix):
+        three_stuck_jobs.append(prefix)
+        raise SoftTimeLimitExceeded()
+
+    bucket.before_folder_delete = interrupt
+    with pytest.raises(SoftTimeLimitExceeded):
+        monitor.detect_stuck_jobs()
+    assert len(three_stuck_jobs) == 3  # figures, pages and one attempt
+
+
+@pytest.mark.parametrize("accepts", [True, False], ids=["mute", "refused"])
+def test_the_real_client_gives_up_in_seconds(Session, monkeypatch, accepts):  # noqa: F811
+    """Against a socket: the default client waits 300 s and repeats"""
+    add_job(Session, source_type="audio", status=JobStatus.FAILED, path=None)
+    server = socket.create_server(("127.0.0.1", 0))
+    if not accepts:
+        server.close()
+    else:
+        monkeypatch.setattr(audio_originals, "CLEANUP_TIMEOUT", audio_originals.urllib3.Timeout(connect=1, read=1))
+    port = server.getsockname()[1] if accepts else 9
+    monkeypatch.setattr(audio_originals.get_settings(), "minio_endpoint", f"127.0.0.1:{port}")
+    started = time.monotonic()
+
+    audio_originals.delete_unrecorded_originals([JOB_ID] * 3, Session)
+
+    assert time.monotonic() - started < 4
+    server.close()
+
+
+def test_the_real_client_waits_a_few_seconds_at_most():
+    timeout = audio_originals.CLEANUP_TIMEOUT
+    assert timeout.connect_timeout + timeout.read_timeout <= 10 and audio_originals.CLEANUP_BUDGET_SECONDS <= 30
 
 
 # --- the function the workers use ---------------------------------------------------------

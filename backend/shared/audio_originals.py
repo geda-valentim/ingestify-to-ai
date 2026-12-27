@@ -6,20 +6,36 @@ is recorded in `Job.minio_upload_path`. A job that is deleted or failed in betwe
 object that no row points to; these delete by the prefix, whether or not a path was recorded.
 """
 
+import functools
 import logging
-from typing import Callable
+import time
+from typing import Callable, Iterable, Optional
 
+import urllib3
+from billiard.exceptions import SoftTimeLimitExceeded
+from minio import Minio
+from sqlalchemy.exc import SQLAlchemyError
+
+from shared.config import get_settings
 from shared.job_source import SourceDeleteError, lock_job
+from shared.minio_client import MinIOClient
 from shared.models import JobStatus
 
 logger = logging.getLogger(__name__)
+
+# For a cleanup inside a periodic task, which has other work to do: the default client waits
+# minutes for a storage that does not answer, and tries again
+CLEANUP_TIMEOUT = urllib3.Timeout(connect=3, read=5)
+CLEANUP_BUDGET_SECONDS = 20
 
 
 def _delete_prefix(prefix: str, minio_factory: Callable) -> None:
     try:
         minio = minio_factory()
         deleted = minio.delete_folder(minio.bucket_audio, prefix)
-    except Exception as e:  # noqa: BLE001 - reported to the caller as one error
+    except SoftTimeLimitExceeded:  # the task is being told to stop: not a storage failure
+        raise
+    except Exception as e:  # noqa: BLE001
         raise SourceDeleteError(f"MinIO did not delete {prefix}: {type(e).__name__}") from e
     if not deleted:
         raise SourceDeleteError(f"MinIO did not delete {prefix}")
@@ -39,24 +55,51 @@ def delete_audio_of_deleted_job(job_id: str, minio_factory: Callable) -> None:
     for prefix in (f"audio/{job_id}/", f"transcripts/{job_id}/"):
         try:
             _delete_prefix(prefix, minio_factory)
-        except SourceDeleteError as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Audio objects of deleted job {job_id} were left behind: {e}")
 
 
-def delete_unrecorded_original(job_id: str, session_factory: Callable, minio_factory: Callable) -> None:
-    """
-    For whoever just failed a job: delete the original of a transcription that has no path
-    recorded. A recorded one stays, for purge_source to decide. Never raises.
+def cleanup_client() -> MinIOClient:
+    """A client that gives up in seconds, at the first attempt"""
+    settings = get_settings()
+    return MinIOClient(Minio(
+        endpoint=settings.minio_endpoint, access_key=settings.minio_access_key, secret_key=settings.minio_secret_key,
+        secure=settings.minio_secure, http_client=urllib3.PoolManager(timeout=CLEANUP_TIMEOUT, retries=False)))
 
-    Under the job's row lock until the object is gone, like `delete_source`: a path cannot be
-    recorded in between, for an object that is about to go.
+
+def _delete_if_unrecorded(job_id: str, session_factory: Callable, minio_factory: Callable) -> None:
     """
-    try:
-        with session_factory() as db:
-            job = lock_job(db, job_id)
-            if (job is not None and job.source_type == "audio" and job.status == JobStatus.FAILED
-                    and not job.minio_upload_path):
-                delete_audio_original(job_id, minio_factory)
-            db.rollback()
-    except Exception as e:  # noqa: BLE001 - the job is failed already
-        logger.warning(f"The unrecorded original of job {job_id} may have been left behind: {e}")
+    The job's row stays locked until the object is gone. Whoever stores an original locks it
+    too, and must read the status again before recording the path: the lock only makes it wait.
+    """
+    with session_factory() as db:
+        job = lock_job(db, job_id)
+        if (job is not None and job.source_type == "audio" and job.status == JobStatus.FAILED
+                and not job.minio_upload_path):
+            delete_audio_original(job_id, minio_factory)
+        db.rollback()
+
+
+def delete_unrecorded_originals(job_ids: Iterable[str], session_factory: Callable,
+                                minio_factory: Optional[Callable] = None) -> None:
+    """
+    For whoever just failed these jobs: delete the originals of the transcriptions that have no
+    path recorded. A recorded one stays, for purge_source to decide.
+
+    Best effort, in a bounded time: it stops at the first failure, since a storage that is
+    down is down for the next job too. Raises only what interrupts the task itself.
+    """
+    job_ids = list(job_ids)
+    minio_factory = functools.cache(minio_factory or cleanup_client)
+    started = time.monotonic()
+    for done, job_id in enumerate(job_ids):
+        reason = "out of time"
+        if time.monotonic() - started < CLEANUP_BUDGET_SECONDS:
+            try:
+                _delete_if_unrecorded(job_id, session_factory, minio_factory)
+                continue
+            except (SourceDeleteError, SQLAlchemyError) as e:
+                reason = str(e) if isinstance(e, SourceDeleteError) else type(e).__name__
+        logger.warning(f"Unrecorded originals not checked for {len(job_ids) - done} failed jobs, "
+                       f"from {job_id} on: {reason}")
+        return

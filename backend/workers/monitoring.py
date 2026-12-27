@@ -31,15 +31,10 @@ settings = get_settings()
 
 
 def _purge_source_if_requested(job_id: str) -> None:
-    """
-    The MAIN job settled: purge_source applies (same hook as the workers), and the audio
-    original no path was recorded for is deleted. Never raises.
-    """
-    from shared.audio_originals import delete_unrecorded_original
+    """The MAIN job settled: purge_source applies (same hook as the workers; never raises)."""
     from shared.job_source import purge_source_if_requested
     from shared.minio_client import get_minio_client
 
-    delete_unrecorded_original(job_id, SessionLocal, get_minio_client)
     purge_source_if_requested(job_id, session_factory=SessionLocal, minio_factory=get_minio_client)
 
 
@@ -302,8 +297,8 @@ def detect_stuck_jobs():
     logger.info(f"[MONITORING] Starting stuck job detection (threshold: {settings.monitoring_stuck_job_threshold_minutes}min)")
 
     redis_client = get_redis_client()
-    stuck_jobs_count = 0
-    stuck_pages_count = 0
+    stuck_jobs_count = stuck_pages_count = 0
+    failed_jobs = []
 
     # 1. Detect stuck JOBS
     stuck_jobs = get_stuck_jobs(
@@ -316,6 +311,7 @@ def detect_stuck_jobs():
         try:
             if _fail_stuck_job(job_id, redis_client):
                 stuck_jobs_count += 1
+                failed_jobs.append(job_id)
         except Exception as e:
             logger.error(f"[MONITORING] Error processing stuck job {job_id}: {e}")
 
@@ -325,6 +321,7 @@ def detect_stuck_jobs():
         try:
             if _fail_orphaned_pending_job(job_id, redis_client, settings.monitoring_pending_job_timeout_minutes):
                 orphaned_count += 1
+                failed_jobs.append(job_id)
         except Exception as e:
             logger.error(f"[MONITORING] Error processing orphaned pending job {job_id}: {e}")
 
@@ -353,6 +350,10 @@ def detect_stuck_jobs():
     logger.info(f"[MONITORING] Stuck job detection complete: {stuck_jobs_count} jobs, {stuck_pages_count} pages, "
                 f"{orphaned_count} orphaned pending jobs marked as failed")
 
+    # Last: with the storage down it only waits, and nothing above may wait with it
+    from shared.audio_originals import delete_unrecorded_originals
+
+    delete_unrecorded_originals(failed_jobs, SessionLocal)
     return {
         "stuck_jobs_detected": stuck_jobs_count,
         "stuck_pages_detected": stuck_pages_count,
