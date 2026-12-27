@@ -11,6 +11,13 @@
 
 :8080 {
 	# cloudflared is the only ingress; the host port is bound to loopback.
+	# Before @api. It serves /mcp and /mcp/ itself, without a redirect, which would lose the prefix.
+	@mcp path /api/mcp /api/mcp/*
+	handle @mcp {
+		uri strip_prefix /api
+		reverse_proxy mcp:8000
+	}
+
 	@api path /api /api/*
 	handle @api {
 		uri strip_prefix /api

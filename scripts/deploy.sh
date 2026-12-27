@@ -19,10 +19,12 @@ CODE_SERVICES="api beat worker worker-audio worker-control worker-control-watchd
 NO_SCALE=" api beat "
 
 # Files really copied into the images (docker/Dockerfile.*).
-IMAGE_RE='^(backend/requirements[^/]*\.(txt|lock)|docker/(Dockerfile\.(api|audio|live-whisperx|remote|worker)|entrypoint\.sh)|scripts/(make_admin|engines|seed_execution_profiles)\.py)$'
+IMAGE_RE='^(backend/requirements[^/]*\.(txt|lock)|docker/(Dockerfile\.(api|audio|live-whisperx|mcp|remote|worker)|entrypoint\.sh)|scripts/(make_admin|engines|seed_execution_profiles)\.py)$'
 CODE_RE='^backend/(api|shared|workers)/'
 COMPOSE_RE='^docker-compose[^/]*\.yml$'
 FRONTEND_RE='^(frontend/|docker/Dockerfile\.frontend$)'
+# Files only the mcp image has: hidden from the detection of the others, or they would recreate every worker.
+MCP_RE='^(backend/mcp_service/|backend/requirements-mcp\.txt$|docker/Dockerfile\.mcp$)'
 # worker-live bakes backend/shared and backend/workers into its image (no bind mount).
 LIVE_RE='^(backend/(shared|workers)/|backend/requirements[^/]*\.(txt|lock)|docker/(Dockerfile\.(worker|live-whisperx)|entrypoint\.sh))'
 
@@ -49,7 +51,7 @@ on_exit() {
     start|preconditions|fetch) what="nothing changed (no git or container action ran).";;
     pull) what="the merge/reset is atomic: HEAD is unchanged or fully moved; see 'git status'.";;
     inventory) what="code is at the new HEAD but no container was touched.";;
-    backend|worker-live|frontend) what="PARTIAL state: some services were built/recreated, others not.";;
+    backend|worker-live|frontend|mcp) what="PARTIAL state: some services were built/recreated, others not.";;
     health) what="all actions ran, but the API is unhealthy or on another version (logs: api).";;
     marker) what="deploy is healthy but the marker is missing: git rev-parse HEAD > \"$LAST_FILE\"";;
   esac
@@ -118,6 +120,13 @@ if [ "${#LOCAL[@]}" -gt 0 ]; then
 $CLASH"
   warn "tracked files with local changes (not touched by the pull, kept): ${LOCAL[*]}"
 fi
+# A rollback past the commit that brought an overlay deletes the file, and no compose command runs while .env lists it.
+IFS="${COMPOSE_PATH_SEPARATOR:-:}" read -ra OVERLAYS <<<"$(sed -n 's/^COMPOSE_FILE=//p' .env 2>/dev/null | tail -1 | tr -d "\"'" || true)"
+for f in "${OVERLAYS[@]}"; do
+  if git cat-file -e "HEAD:$f" 2>/dev/null && ! git cat-file -e "$NEWHEAD:$f" 2>/dev/null; then
+    die "COMPOSE_FILE in .env lists $f, which ${NEWHEAD:0:7} does not have: stop its services and take it out of COMPOSE_FILE first; nothing was changed"
+  fi
+done
 EXPECTED="$(git show "$NEWHEAD:backend/api/openapi_docs.py" | sed -n 's/^API_VERSION = "\([^"]*\)".*/\1/p' || true)"
 [ -n "$EXPECTED" ] || die "cannot read API_VERSION from backend/api/openapi_docs.py at ${NEWHEAD:0:7}"
 
@@ -127,13 +136,14 @@ CHANGED="$( { git diff --no-renames --name-only "$BASE" "$NEWHEAD"; git diff --n
   for c in "${PENDING[@]}"; do git diff --no-renames --name-only "$c" "$NEWHEAD"; done; } | sort -u)"
 match() { grep -qE "$1" <<<"$CHANGED"; }
 
-IMAGES=0; CODE=0; COMPOSE_CHG=0; FRONT=0; LIVE=0
+IMAGES=0; CODE=0; COMPOSE_CHG=0; FRONT=0; LIVE=0; MCP=0
+match "$MCP_RE" && MCP=1; CHANGED="$(grep -vE "$MCP_RE" <<<"$CHANGED" || true)"
 match "$IMAGE_RE" && IMAGES=1; match "$CODE_RE" && CODE=1; match "$COMPOSE_RE" && COMPOSE_CHG=1
 match "$FRONTEND_RE" && FRONT=1; match "$LIVE_RE" && LIVE=1
-if [ "$FORCE_REBUILD" = 1 ]; then IMAGES=1; CODE=1; FRONT=1; LIVE=1; fi
+if [ "$FORCE_REBUILD" = 1 ]; then IMAGES=1; CODE=1; FRONT=1; LIVE=1; MCP=1; fi
 [ "$UNKNOWN_BASE" = 0 ] || COMPOSE_CHG=1
 [ "$COMPOSE_CHG" = 0 ] || LIVE=1   # compose may change worker-live build args/Dockerfile: ask for the rebuild
-log "Target ${NEWHEAD:0:7} (API $EXPECTED); changes since ${BASE:0:7}: images=$IMAGES code=$CODE compose=$COMPOSE_CHG frontend=$FRONT live=$LIVE"
+log "Target ${NEWHEAD:0:7} (API $EXPECTED); changes since ${BASE:0:7}: images=$IMAGES code=$CODE compose=$COMPOSE_CHG frontend=$FRONT live=$LIVE mcp=$MCP"
 # ---------------------------------------------------------------- pull
 STAGE="pull"
 [ -n "$DEPLOY_REF" ] || [ "$NO_PULL" = 1 ] || git merge-base --is-ancestor HEAD "$NEWHEAD" || die "local main is ahead of ${NEWHEAD:0:7}; nothing changed"
@@ -189,7 +199,7 @@ else
 fi
 
 declare -A RUNNING=() IDS=()   # service -> running count (> 0 only) / running container ids
-for s in $CODE_SERVICES worker-live frontend; do
+for s in $CODE_SERVICES worker-live frontend mcp; do
   declared "$s" || continue
   ids="$(svc_compose "$s" ps --status running -q "$s")" || die "docker compose ps failed for $s; aborting (never guess replica counts)"
   n="$(printf '%s' "$ids" | grep -c . || true)"
@@ -296,19 +306,22 @@ if declared worker-live; then
     warn "worker-live inputs changed: its image is stale. Run with BUILD_LIVE=1 BEFORE re-registering, then apply_profile."
   fi
 fi
-# ---------------------------------------------------------------- frontend
-STAGE="frontend"
-if in_list frontend "$CONF" && { [ "$FRONT" = 1 ] || { [ "$COMPOSE_CHG" = 1 ] && [ -n "${RUNNING[frontend]:-}" ]; }; }; then
-  front_cfg="$(compose config frontend)" || die "compose config failed for: frontend"
-  has_build frontend "$front_cfg" || { NO_BUILD="$NO_BUILD frontend"
-    warn "no build: section for: frontend. compose build skips it: the frontend change is NOT deployed."; }
-  log "Rebuilding the frontend (cached if nothing changed)"; run compose build frontend
-  if [ -n "${RUNNING[frontend]:-}" ]; then
-    run compose up -d --no-build --no-deps frontend
+# ---------------------------------------------------------------- frontend and mcp
+deploy_image() {   # $1: service with its code in its own image; $2 = 1: its files changed. A stopped one is only built
+  STAGE="$1"
+  in_list "$1" "$CONF" && { [ "$2" = 1 ] || { [ "$COMPOSE_CHG" = 1 ] && [ -n "${RUNNING[$1]:-}" ]; }; } || return 0
+  local cfg; cfg="$(compose config "$1")" || die "compose config failed for: $1"
+  has_build "$1" "$cfg" || { NO_BUILD="$NO_BUILD $1"
+    warn "no build: section for: $1. compose build skips it: the $1 change is NOT deployed."; }
+  log "Rebuilding $1 (cached if nothing changed)"; run compose build "$1"
+  if [ -n "${RUNNING[$1]:-}" ]; then
+    run compose up -d --no-build --no-deps "$1"
   else
-    log "frontend is not running: built only, not started"
+    log "$1 is not running: built only, not started"
   fi
-fi
+}
+deploy_image frontend "$FRONT"
+deploy_image mcp "$MCP"
 # ---------------------------------------------------------------- managed notice
 NOTICE=""
 if [ "$IMAGES" = 1 ] || [ "$COMPOSE_CHG" = 1 ]; then NOTICE="$MANAGED_TOUCHED"; fi

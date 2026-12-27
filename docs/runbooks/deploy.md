@@ -45,7 +45,7 @@ Ao falhar, o script imprime `DEPLOY FAILED at stage: <estágio>`.
    inventário só na primeira execução do deploy e restaura o que uma execução interrompida
    deixou parado (ver "Deploy interrompido").
 5. **backend**:
-   - mudou imagem (`requirements*.txt`/`*.lock`, `docker/Dockerfile.*` exceto frontend,
+   - mudou imagem (`requirements*.txt`/`*.lock`, `docker/Dockerfile.*`, exceto os do frontend e do mcp,
      `docker/entrypoint.sh`, `scripts/{make_admin,engines,seed_execution_profiles}.py`) **ou**
      o compose: avisa de tarefas ativas, faz `build` de todos os serviços de código (os
      gerenciados só são construídos) e recria os **não gerenciados em execução** com
@@ -62,7 +62,10 @@ Ao falhar, o script imprime `DEPLOY FAILED at stage: <estágio>`.
    - se houver serviço a restaurar: `up -d --no-build --no-deps` sem recriar.
 6. **worker-live**: ver "worker-live" abaixo.
 7. **frontend**: `build` se mudou `frontend/` ou `Dockerfile.frontend`, ou se o compose mudou
-   e ele está rodando; `up` só se estiver rodando. Em seguida vem o aviso de gerenciados.
+   e ele está rodando; `up` só se estiver rodando.
+   **mcp** (com o `docker-compose.mcp.yml` no `COMPOSE_FILE`): a mesma regra, para
+   `backend/mcp_service/`, `requirements-mcp.txt` e `Dockerfile.mcp`. Esses arquivos não
+   reconstroem nem reiniciam os outros serviços. Em seguida vem o aviso de gerenciados.
 8. **health**: porta de `compose port api 8000`, `GET /health` com HTTP 200,
    `"status":"healthy"` e `"version"` igual ao `API_VERSION` do alvo (40 tentativas x 3 s).
 9. **marker**: só depois do health grava `deploy-last-success` com o HEAD e apaga
@@ -78,6 +81,31 @@ Os arquivos ficam em `git rev-parse --git-path <nome>` (`.git/` do checkout).
 - Com imagem nova, gerenciados só recebem `build` e o aviso. Código novo com imagem velha
   pode quebrar o import, então não há restart.
 - O `deploy-last-success` só é gravado depois de um health que confere a versão.
+
+## mcp
+
+O servidor MCP entra na stack pelo overlay `docker-compose.mcp.yml`, no `COMPOSE_FILE` depois do
+arquivo base e antes do túnel. Ele não publica porta: o `tunnel-proxy` o atende em `/api/mcp`.
+
+- Primeira vez, nesta ordem:
+  1. o deploy que traz o `docker-compose.mcp.yml` ao checkout;
+  2. o `MCP_ALLOWED_HOSTS` e o overlay no `.env`;
+  3. `docker compose up -d --build --no-deps mcp`.
+
+  Com o overlay no `.env` antes do arquivo existir, o deploy funciona (ele só chama o compose depois
+  do pull), mas qualquer outro comando do compose falha até lá, e o `DRY_RUN=1` também.
+- `MCP_ALLOWED_HOSTS` (o host público) é obrigatório: sem ele o `compose config` falha, e o deploy
+  para antes de tocar em qualquer container.
+- O health do deploy só olha a API. Depois de um deploy que mudou o `mcp`, confira
+  `docker compose ps mcp`. Um container que fica reiniciando não conta como em execução: o deploy
+  do conserto constrói a imagem, mas quem o sobe é o comando do passo 3.
+- O proxy usa `admin off`: uma mudança no `Caddyfile` só vale depois de reiniciar o `tunnel-proxy`.
+  Na primeira vez, confira o `mcp` por dentro **antes** disso, com `Host: <host público>`: sem API
+  key a resposta certa é 401; com outro `Host`, é 421.
+- `unhealthy` pode ser só excesso de conexões: no limite, o `/healthz` também responde 503.
+- Para tirar do ar, pare o `mcp` (`/api/mcp` passa a responder 502). A API não é afetada. Se há um
+  deploy interrompido, tire também o overlay do `COMPOSE_FILE`: a retentativa sobe de novo o que
+  rodava antes.
 
 ## worker-live
 
@@ -131,7 +159,7 @@ make deploy NO_PULL=1                 # sem fetch nem merge: faz deploy do HEAD 
 make deploy BUILD_LIVE=1              # constrói a imagem do worker-live (nunca sobe)
 ```
 
-- `FORCE_REBUILD=1` liga imagens, código, frontend e a detecção do `worker-live`, mas **não**
+- `FORCE_REBUILD=1` liga imagens, código, frontend, mcp e a detecção do `worker-live`, mas **não**
   implica `BUILD_LIVE`. Sem marcador, parte do HEAD atual e liga o aviso de compose.
 - `DEPLOY_REF` implica `NO_PULL` e exige commit ancestral de `origin/main`.
 - `DRY_RUN=1`: o `fetch`, o `merge`/`reset`, os `build`, `up` e `restart` só são impressos
@@ -201,7 +229,7 @@ mudou:
 | `start`, `preconditions`, `fetch` | nada mudou |
 | `pull` | o merge/reset é atômico: o HEAD não mudou ou mudou por inteiro (`git status`) |
 | `inventory` | código no HEAD novo, nenhum container tocado |
-| `backend`, `worker-live`, `frontend` | **parcial**: parte dos serviços foi construída ou recriada |
+| `backend`, `worker-live`, `frontend`, `mcp` | **parcial**: parte dos serviços foi construída ou recriada |
 | `health` | tudo rodou, mas a API está doente ou em outra versão (log do `api`) |
 | `marker` | saudável, sem marcador |
 
@@ -256,6 +284,11 @@ continuam valendo. Antes do rollback, confira que a soma das capacidades remotas
 (`scripts/engines.py routes show`) cabe em 22; senão reduza as capacidades ou exporte
 `REMOTE_WORKER_CONCURRENCY=32` no ambiente do deploy. Itens que um código antigo devolve à fila
 com `priority=0` são corrigidos pelo sweeper depois que o código novo volta (2/4/6 pelo nível).
+
+**Alvo anterior ao `docker-compose.mcp.yml`.** Se o `COMPOSE_FILE` do `.env` lista um overlay que o
+alvo não tem, o deploy para antes de mudar qualquer coisa: sem o arquivo, nenhum comando do compose
+funciona. Pare o `mcp` (`docker compose stop mcp`), tire o overlay do `COMPOSE_FILE` e repita. O
+`Caddyfile` volta junto: reinicie o `tunnel-proxy` depois.
 
 **Alvo suportado.** `make deploy DEPLOY_REF=...` só vale para alvos que já contêm
 `scripts/deploy.sh`, isto é, o merge do PR #107 (`22dd189`) ou posterior. Confira com
