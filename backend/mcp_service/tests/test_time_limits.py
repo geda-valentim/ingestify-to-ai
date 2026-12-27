@@ -4,6 +4,7 @@ import anyio
 import httpx2
 import pytest
 
+from mcp_service.__main__ import UVICORN
 from mcp_service.config import TimeLimits
 from mcp_service.tests.connection import (
     ENDPOINT, FAST, HEADERS, HOST, TOOLS_LIST, VERSIONS, call, http_to, listening, sdk_client, serving, text_of,
@@ -172,3 +173,7 @@ async def test_a_request_body_that_never_ends_is_answered_in_time():
             await app({"type": "http", "method": "POST", "path": "/mcp", "raw_path": b"/mcp", "query_string": b"",
                        "root_path": "", "scheme": "http", "headers": headers}, receive, send)
     assert sent[0]["status"] == 503
+
+
+async def test_a_request_in_progress_ends_before_the_server_does():
+    assert UVICORN["timeout_graceful_shutdown"] > TimeLimits().answer

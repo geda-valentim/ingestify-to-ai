@@ -1,0 +1,27 @@
+# The transcription MCP server (docker/Dockerfile.mcp), after the base file in COMPOSE_FILE.
+# It publishes no port: the tunnel proxy serves it at /api/mcp (deploy/cloudflare/Caddyfile).
+services:
+  mcp:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.mcp
+    container_name: ingestify-mcp
+    environment:
+      # Addresses only, never a credential: each request brings its own API key
+      INGESTIFY_API_URL: http://api:8000
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:?Set MCP_ALLOWED_HOSTS to the public host name of the MCP server}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      MCP_LOG_LEVEL: ${MCP_LOG_LEVEL:-INFO}
+    networks:
+      - ingestify-network
+    cpus: 0.5
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 128
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # Above the server's own wait for the requests in progress (mcp_service/__main__.py)
+    stop_grace_period: 35s
+    restart: unless-stopped

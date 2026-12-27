@@ -8,7 +8,13 @@ from mcp_service.logs import configure_logging, logger
 
 PORT = 8000
 # log_config=None keeps uvicorn from installing handlers that print its messages in full
-UVICORN = {"log_config": None, "access_log": False, "server_header": False}
+UVICORN = {
+    "log_config": None, "access_log": False, "server_header": False,
+    # Connections and requests at once; more get a 503. Each may hold a whole transcript in memory.
+    "limit_concurrency": 64,
+    # A submission in progress has its answer by then (TimeLimits.answer)
+    "timeout_graceful_shutdown": 30,
+}
 
 
 def main() -> None:
