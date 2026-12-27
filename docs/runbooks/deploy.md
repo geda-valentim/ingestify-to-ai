@@ -114,17 +114,19 @@ Se for gerenciado, siga "Serviços gerenciados: re-registrar".
   `MEDIA_URL_UNAVAILABLE`: a URL não é guardada por mais tempo que isso.
 - Parar, reiniciar ou recriar o serviço, num deploy ou à mão, espera até 60 s pelo download em
   andamento. O que não termina nesse prazo se perde: o job falha uns 30 min depois e precisa ser
-  reenviado. O deploy avisa (`worker-media has ACTIVE tasks`) mas não espera. Para não perder nenhum,
-  confira antes que não há download ativo:
+  reenviado. O deploy avisa (`worker-media has ACTIVE tasks`) mas não espera por ele. Para reduzir a
+  perda, confira logo antes se há download ativo (um que comece depois ainda pode ser cortado):
 
   ```bash
   docker compose exec worker-media sh -c \
     'celery -A workers.celery_app inspect active -d "ingestify-media@$(hostname)"'
   ```
-- `MEDIA_QUEUE` e `MEDIA_DOWNLOAD_TIMEOUT_SECONDS` precisam ter o mesmo valor na `api` e nele. Para mudar
-  um deles, edite o `.env` e siga esta ordem, sem juntar os comandos:
+- `MEDIA_QUEUE` e `MEDIA_DOWNLOAD_TIMEOUT_SECONDS` precisam ter o mesmo valor na `api` e nele. O tempo vai
+  no máximo a 480: acima disso nenhum dos dois sobe. Para mudar um deles, edite o `.env` e siga esta
+  ordem, sem juntar os comandos:
   1. `docker compose up -d --no-build --no-deps api`: ela passa a publicar com o valor novo;
-  2. se mudou o nome da fila, espere a antiga esvaziar, ainda com o `worker-media` antigo;
+  2. se mudou o nome da fila, espere a antiga esvaziar (`LLEN <fila antiga>` igual a 0 no Redis do
+     broker) e os downloads ativos terminarem (comando acima), ainda com o `worker-media` antigo;
   3. `docker compose up -d --no-build --no-deps worker-media`.
 - Mantenha uma réplica só: a tarefa reserva disco para dois downloads ao mesmo tempo, os dois dela.
 
@@ -309,7 +311,8 @@ com `priority=0` são corrigidos pelo sweeper depois que o código novo volta (2
 **Alvo anterior ao `worker-media`.** Pare-o antes do rollback (`docker compose stop worker-media`),
 de preferência sem download ativo (seção "worker-media"). O alvo antigo não o tem no compose nem no script, e o container
 ficaria rodando sobre o código antigo. Quando o código novo voltar, construa-o e suba-o de novo, como
-na primeira vez (seção "worker-media"): o deploy não faz isso. Os jobs por URL esperam na fila até lá,
+na primeira vez (seção "worker-media"), e repita também o passo do `worker-faces`: o deploy de volta usa
+o script antigo e não faz nenhum dos dois. Os jobs por URL esperam na fila até lá,
 com o mesmo limite de 6 h.
 
 **Alvo suportado.** `make deploy DEPLOY_REF=...` só vale para alvos que já contêm
