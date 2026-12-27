@@ -87,13 +87,18 @@ Os arquivos ficam em `git rev-parse --git-path <nome>` (`.git/` do checkout).
 O servidor MCP entra na stack pelo overlay `docker-compose.mcp.yml`, no `COMPOSE_FILE` depois do
 arquivo base e antes do túnel. Ele não publica porta: o `tunnel-proxy` o atende em `/api/mcp`.
 
+- Primeira vez, nesta ordem:
+  1. o deploy que traz o `docker-compose.mcp.yml` ao checkout;
+  2. o `MCP_ALLOWED_HOSTS` e o overlay no `.env`;
+  3. `docker compose up -d --build --no-deps mcp`.
+
+  Com o overlay no `.env` antes do arquivo existir, o deploy funciona (ele só chama o compose depois
+  do pull), mas qualquer outro comando do compose falha até lá, e o `DRY_RUN=1` também.
 - `MCP_ALLOWED_HOSTS` (o host público) é obrigatório: sem ele o `compose config` falha, e o deploy
   para antes de tocar em qualquer container.
-- Primeira vez, com o overlay já no `.env`: `docker compose up -d --build --no-deps mcp`. O deploy só
-  constrói a imagem de um serviço parado.
 - O health do deploy só olha a API. Depois de um deploy que mudou o `mcp`, confira
   `docker compose ps mcp`. Um container que fica reiniciando não conta como em execução: o deploy
-  do conserto constrói a imagem, mas quem o sobe é o comando da primeira vez.
+  do conserto constrói a imagem, mas quem o sobe é o comando do passo 3.
 - O proxy usa `admin off`: uma mudança no `Caddyfile` só vale depois de reiniciar o `tunnel-proxy`.
   Na primeira vez, confira o `mcp` por dentro **antes** disso, com `Host: <host público>`: sem API
   key a resposta certa é 401; com outro `Host`, é 421.

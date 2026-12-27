@@ -59,6 +59,22 @@ def test_a_stack_without_the_server_ignores_its_files(dep):  # noqa: F811
     assert p.returncode == 0 and mutating(calls) == [], p.stderr
 
 
+def test_the_deploy_that_brings_the_overlay_works_with_it_already_listed(dep):  # noqa: F811
+    """No compose command runs before the pull: each would fail without the file"""
+    stub = dep.tmp / "bin" / "docker"
+    stub.write_text(stub.read_text().replace(
+        "#!/bin/bash\n", '#!/bin/bash\n[ "$1" != compose ] || [ -f docker-compose.mcp.yml ] || exit 14\n', 1))
+    dep.publish("docker-compose.mcp.yml")
+    (dep.work / ".git" / "info" / "exclude").write_text(".env\n")
+    dep.write(".env", "COMPOSE_FILE=docker-compose.yml:docker-compose.mcp.yml\n")
+    assert not (dep.work / "docker-compose.mcp.yml").exists()
+
+    p, calls = dep.run(**WITH_MCP)
+
+    assert p.returncode == 0, p.stderr
+    assert not any("up" in c.split() and "mcp" in c.split() for c in calls)  # a stopped service is not started
+
+
 def test_a_forced_rebuild_includes_the_server(dep):  # noqa: F811
     p, calls = dep.run(running={**RUNNING, "mcp": "m1"}, FORCE_REBUILD="1", **WITH_MCP)
     assert p.returncode == 0 and "compose up -d --no-build --no-deps mcp" in calls, p.stderr
