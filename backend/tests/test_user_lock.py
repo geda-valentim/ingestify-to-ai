@@ -105,31 +105,39 @@ class TimeLimit(BaseException):
     pass
 
 
-@pytest.mark.parametrize("step", ["_acquire", "_release"])
 @pytest.mark.parametrize("error", [SQLAlchemyError, TimeLimit])
+@pytest.mark.parametrize("step", ["get_lock", "after get_lock", "inside", "release_lock"])
 def test_a_connection_that_may_have_the_lock_is_closed(Session, server, monkeypatch, step, error):
-    real, broken = module.select, "get_lock" if step == "_acquire" else "release_lock"
+    real, engine, held, closed = module.select, Session.kw["bind"], [], []
 
     def select(function):
-        if function.name != broken:
-            return real(function)
-        if step == "_acquire":  # it came, and then the answer was lost
-            server.holders["send:u1"] = held[0]
-        raise error("lost")
+        if function.name == step:
+            server.holders["send:u1"] = held[-1]  # it came, and then the answer was lost
+            raise error("lost")
+        return real(function)
 
-    held = []
-    event.listen(Session.kw["bind"], "checkout", lambda connection, *a: held.append(connection))
+    def rolled_back(connection):
+        if step == "after get_lock" and server.holders:
+            raise error("lost")
+
+    event.listen(engine, "checkout", lambda connection, *a: held.append(connection))
+    event.listen(engine, "close", lambda connection, record: closed.append(connection))
+    event.listen(engine, "rollback", rolled_back)
     monkeypatch.setattr(module, "select", select)
     try:
         with Session() as db, user_lock(db, "send", "u1") as session:
-            assert step == "_release"
+            assert "get_lock" not in step
             _insert(session)
+            if step == "inside":
+                raise error("lost")
             session.commit()
     except error:
-        assert step == "_acquire" or error is TimeLimit
-    assert server.holders == {}
+        assert step != "release_lock" or error is TimeLimit
+    else:
+        assert step == "release_lock" and error is SQLAlchemyError  # the work was committed
+    assert server.holders == {} and closed == held[-1:]
     monkeypatch.undo()
-    assert _rows(Session) == (step == "_release")
+    assert _rows(Session) == (step == "release_lock")
 
 
 def test_the_name_separates_purposes_and_users_and_fits(Session, server):
