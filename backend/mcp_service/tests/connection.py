@@ -71,9 +71,8 @@ async def sdk_client(app, version: str, monkeypatch, headers: dict[str, str] | N
             yield client
 
 
-async def call(app, version: str, monkeypatch, tool: str, arguments: dict[str, Any],
-               key: str = KEY):
-    async with sdk_client(app, version, monkeypatch, {"X-API-Key": key}) as client:
+async def call(app, version: str, monkeypatch, tool: str, arguments: dict[str, Any]):
+    async with sdk_client(app, version, monkeypatch) as client:
         return await client.call_tool(tool, arguments)
 
 

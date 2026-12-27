@@ -9,7 +9,7 @@ import pytest
 
 from mcp_service.key_gate import MAX_BODY_BYTES
 from mcp_service.tests.connection import (
-    ENDPOINT, HEADERS, HOST, TOOLS_LIST, VERSIONS, call, http_to, sdk_client, serving,
+    ENDPOINT, HEADERS, HOST, TOOLS_LIST, VERSIONS, http_to, sdk_client, serving,
 )
 from mcp_service.tests.fake_api import KEY, Answer, FakeAPI, coded, job
 
@@ -210,19 +210,24 @@ async def test_simultaneous_requests_never_swap_keys(version, monkeypatch):
     job_ids = {key: str(uuid4()) for key in api.keys}
     said = {}
 
-    async def ask(key):
-        result = await call(app, version, monkeypatch, "get_transcription_status", {"job_id": job_ids[key]}, key)
+    async def ask(client, key):
+        result = await client.call_tool("get_transcription_status", {"job_id": job_ids[key]})
         said[key] = result.structured_content["error"]
 
-    async with serving(api) as app, anyio.create_task_group() as tasks:
-        for key in api.keys:
-            tasks.start_soon(ask, key)
+    slow, quick = api.keys
+    async with (serving(api) as app,
+                sdk_client(app, version, monkeypatch, {"X-API-Key": slow}) as slow_client,
+                sdk_client(app, version, monkeypatch, {"X-API-Key": quick}) as quick_client):
+        for client in (slow_client, quick_client):
+            await client.list_tools()
+        api.calls.clear()
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(ask, slow_client, slow)
+            tasks.start_soon(ask, quick_client, quick)
+    # Both were being validated at once, and the first to arrive was the last to go on
+    assert [(sent.path.rpartition("/")[2], sent.headers["x-api-key"]) for sent in api.calls] == [
+        ("current", slow), ("current", quick), (job_ids[quick], quick), (job_ids[slow], slow)]
     assert said == {key: f"asked with {key}" for key in api.keys}
-    operations = [(sent.path, sent.headers["x-api-key"]) for sent in api.calls if sent.path.startswith("/jobs/")]
-    assert sorted(operations) == sorted((f"/jobs/{job_ids[key]}", key) for key in api.keys)
-    validations = [sent.headers["x-api-key"] for sent in api.calls if sent.path == "/api-keys/current"]
-    assert set(validations[:2]) == set(api.keys)  # they did overlap
-    assert validations.count("doc2md_sk_fake-slow") == validations.count("doc2md_sk_fake-quick")
 
 
 @pytest.mark.parametrize("path", ["/", "/mcp//", "/mcp/x", "/healthz/", "//mcp"])
