@@ -10,6 +10,7 @@ the job's row FOR UPDATE, which SQLite ignores.
 import subprocess
 import sys
 import threading
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -136,14 +137,67 @@ def test_a_remote_result_of_no_audio_is_marked_false(world, writes, provider):  
     assert marker(world, job_id) == 0 and len(writes) == 1
 
 
-def test_a_superseded_remote_attempt_marks_nothing(monkeypatch):
-    marked = []
-    monkeypatch.setattr(transcription_marker, "mark", lambda job_id, **_k: marked.append(job_id))
-    transcription_marker.on_segments("j", lambda segments: False)([{"text": "a"}])
-    transcription_marker.on_segments("j", lambda segments: None)([])
-    assert marked == []
-    transcription_marker.on_segments("j", lambda segments: None)([{"text": "a"}])
-    assert marked == ["j"]
+def push_captions(account, n):
+    account.queues.setdefault(protocol.live_partition(account.spawned[-1]["attempt_key"]), []).append(
+        protocol.live_batch([{"start": n, "end": n + 1, "text": f"live {n}"}]))
+
+
+def test_captions_of_a_superseded_remote_attempt_mark_nothing(world, writes):  # noqa: F811
+    """The real fence of whisperx: the job went to another attempt before the first captions"""
+    item, usage_id = place_remote(world)
+    job_id = as_upload(world, item, "whisperx")
+    account = world.fake.account(TOKEN_ID)
+    account.behaviour = lambda request: (20, response_for(request))
+    seen = []
+
+    def poll(call):
+        seen.append((marker(world, job_id), len(writes)))
+        if len(call.gets) == 5:
+            with world.Session() as db:
+                db.get(Job, job_id).transcript_attempt_id = "another"
+                db.commit()
+            push_captions(account, 5)
+
+    account.on_poll = poll
+    run(world, usage_id)
+    assert len(seen) > 6 and set(seen) == {(None, 0)}
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_resumed_remote_attempt_marks_again_from_its_own_captions(world, writes, provider):  # noqa: F811
+    """A worker died after its first captions, and its write was lost with it"""
+    item, usage_id = place_remote(world)
+    job_id = as_upload(world, item, provider)
+    account = world.fake.account(TOKEN_ID)
+    account.behaviour = lambda request: (20, response_for(request))
+
+    class Died(BaseException):
+        pass
+
+    def die(call):
+        raise Died()
+
+    account.on_poll = die
+    with pytest.raises(Died):
+        run(world, usage_id)
+    with world.Session() as db:
+        row = db.get(EngineUsage, usage_id)
+        assert (row.status, bool(row.provider_call_id)) == ("running", True)
+        row.heartbeat_at = datetime.utcnow() - timedelta(minutes=3)
+        row.deadline_at = datetime.utcnow() + timedelta(minutes=30)  # the fake clock lives in 1970
+        db.commit()
+    seen = []
+
+    def poll(call):
+        seen.append(len(writes))
+        if len(seen) == 2:
+            push_captions(account, 2)
+
+    account.on_poll = poll
+    assert run(world, usage_id) == "succeeded"
+    assert len(account.spawned) == 1  # resumed, not sent again
+    assert seen[1] == 0 and seen[-1] == 1  # at the captions, before the end
+    assert marker(world, job_id) == 1 and len(writes) == 2
 
 
 # --- a PDF sent as audio/mpeg ------------------------------------------------------------------

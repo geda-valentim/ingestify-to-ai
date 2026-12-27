@@ -26,11 +26,13 @@ import workers.audio as audio_pkg
 from shared.database import Base, _add_missing_columns
 from shared.models import Job, JobStatus, User
 from shared.redis_client import RedisClient
+from shared.transcription_jobs import is_transcription_row
 from tests.test_execution_profiles_migration import mysql_url
 from tests.test_finish_transcription import RESULT, FakeMinio
 from tests.test_purge_source_mysql import _drop_every_table
 from tests.test_whisperx_contract import sample
 from workers import tasks
+from workers.audio import factory
 from workers.engines import pipeline, transcription_marker
 
 JOB_ID = "11111111-2222-4333-8444-555555555555"
@@ -105,7 +107,8 @@ def world(engine, monkeypatch, tmp_path):
             body(on_progress)
             result = sample() if provider == "whisperx" else dict(RESULT)
             return {**result, **overrides}, SimpleNamespace(compute_type="int8")
-        monkeypatch.setattr(audio_pkg, "transcribe_with_gpu_fallback", fake)
+        if body is not None:  # None: the real one, over the transcriber the test installed
+            monkeypatch.setattr(audio_pkg, "transcribe_with_gpu_fallback", fake)
         return tasks.process_conversion.run(
             job_id=JOB_ID, source_type="file", source=str(audio),
             options={"is_audio": True, "media_kind": "audio", "transcriber_provider": provider})
@@ -173,6 +176,54 @@ def test_an_unknown_duration_leaves_the_marker_as_it_is(world, missing):
     assert world.marker() is None and world.writes == []
 
 
+def test_a_duration_that_is_not_a_number_never_fails_the_transcription(world):
+    assert transcription_marker.mark_finished(JOB_ID, {"duration": "12.5"}, session_factory=world.Session) is False
+    calls = []
+    wrapped = transcription_marker.on_progress(JOB_ID, lambda *args: calls.append(args), session_factory=world.Session)
+    for total in (None, "60"):
+        wrapped(1.0, total, SEGMENT)
+    assert len(calls) == 2 and world.marker() is None and world.writes == []
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_an_ending_without_audio_overrules_the_first_segment(world, provider):
+    diarization = {"diarization": {"status": "disabled", "speaker_count": None, "turns": []}, "speakers": []}
+    seen = []
+
+    def body(on_progress):
+        on_progress(1.0, 60.0, SEGMENT)
+        seen.append(world.marker())
+
+    world.run(provider, body, duration=0, **NO_SPEECH, **(diarization if provider == "whisperx" else {}))
+    assert seen == [1] and world.marker() == 0 and len(world.writes) == 2
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_fallback_to_the_cpu_is_the_same_attempt(world, monkeypatch, provider):
+    """The GPU fails after the first segment: the CPU run writes nothing until it ends"""
+    devices, seen = ["cuda", "cpu"], []
+
+    class Transcriber:
+        compute_type = "int8"
+
+        def __init__(self):
+            self.device = devices.pop(0)
+
+        def transcribe(self, _path, _options, on_progress=None):
+            on_progress(1.0, 60.0, SEGMENT)
+            seen.append((self.device, world.marker(), len(world.writes)))
+            if self.device == "cuda":
+                raise RuntimeError("CUDA out of memory")
+            return sample() if provider == "whisperx" else dict(RESULT)
+
+    monkeypatch.setattr(factory, "get_audio_transcriber", lambda force_provider=None: Transcriber())
+    for name in ("mark_gpu_unavailable", "reset_audio_transcriber"):
+        monkeypatch.setattr(factory, name, lambda *args: None)
+    world.run(provider, None)
+    assert seen == [("cuda", 1, 1), ("cpu", 1, 1)]
+    assert world.status() == JobStatus.COMPLETED and world.marker() == 1 and len(world.writes) == 2
+
+
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_a_failure_before_any_segment_leaves_no_marker(world, provider):
     def body(on_progress):
@@ -182,6 +233,23 @@ def test_a_failure_before_any_segment_leaves_no_marker(world, provider):
     with pytest.raises(RuntimeError, match="RETRY"):
         world.run(provider, body)
     assert world.marker() is None and world.writes == []
+
+
+def test_a_document_sent_with_an_audio_type_is_converted_and_never_marked(world, monkeypatch, tmp_path):
+    """Without a route the worker goes by the name: contrato.pdf reaches the document converter"""
+    path = tmp_path / "uploads" / JOB_ID / "contrato.pdf"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"%PDF-1.4")
+    converted = []
+    monkeypatch.setattr(tasks, "should_split_pdf", lambda *a, **k: False)
+    monkeypatch.setattr(tasks, "_converter_for", lambda *a, **k: None)
+    monkeypatch.setattr(tasks, "_convert", lambda _c, file_path, *a: converted.append(file_path.name) or {
+        "markdown": "the contract", "metadata": {"format": "pdf", "size_bytes": 8, "words": 2}})
+    tasks.process_conversion.run(job_id=JOB_ID, source_type="file", source=str(path), options={})
+    assert converted == ["contrato.pdf"] and world.status() == JobStatus.COMPLETED
+    assert world.marker() is None and world.writes == []
+    with world.Session() as db:  # its declared type is audio/mpeg (see `world`)
+        assert not is_transcription_row(db, db.get(Job, JOB_ID))
 
 
 def test_a_superseded_attempt_marks_nothing(world):
@@ -205,7 +273,7 @@ def test_without_the_column_the_transcription_completes_with_a_warning(world, pr
         world.run(provider, lambda on_progress: on_progress(1.0, 60.0, SEGMENT))
     assert world.status() == JobStatus.COMPLETED
     warnings = [r.getMessage() for r in caplog.records if r.name == transcription_marker.__name__]
-    assert len(warnings) == 2 and all("is_transcription" in w for w in warnings)
+    assert len(warnings) == 2 and all("no such column" in w or "Unknown column" in w for w in warnings)
 
 
 def test_the_orm_reads_and_writes_jobs_without_naming_the_column(world):
@@ -274,8 +342,8 @@ def _columns(engine):
     return {c["name"] for c in inspect(engine).get_columns("jobs")}
 
 
-def _migrate(engine, direction):
-    spec = importlib.util.spec_from_file_location("job_is_transcription", MIGRATION)
+def _migrate(engine, direction, migration=MIGRATION):
+    spec = importlib.util.spec_from_file_location("migration", migration)
     revision = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(revision)
     with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):

@@ -27,6 +27,7 @@ any other failure.
 """
 
 import logging
+from typing import Optional
 
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import text
@@ -56,8 +57,17 @@ def mark(job_id: str, proven: bool = True, *, session_factory=None) -> bool:
 
 def mark_finished(job_id: str, result: dict, *, session_factory=None) -> bool:
     """The answer at the end: is there decoded audio behind the result (speech or not)?"""
-    duration = result.get("duration")
-    return duration is not None and mark(job_id, duration > 0, session_factory=session_factory)
+    proven = _has_audio(job_id, result.get("duration"))
+    return proven is not None and mark(job_id, proven, session_factory=session_factory)
+
+
+def _has_audio(job_id: str, seconds) -> Optional[bool]:
+    """Whether a decoded duration is above zero; None when there is none to compare"""
+    try:
+        return None if seconds is None else bool(seconds > 0)
+    except TypeError:  # never fail a transcription over the marker
+        logger.warning(f"[MAIN JOB {job_id}] Not a duration, is_transcription stays as it is: {type(seconds).__name__}")
+        return None
 
 
 def on_progress(job_id: str, callback, *, session_factory=None):
@@ -66,7 +76,7 @@ def on_progress(job_id: str, callback, *, session_factory=None):
 
     def wrapped(transcribed_seconds, total_seconds, segment=None):
         callback(transcribed_seconds, total_seconds, segment)  # raises when the attempt was superseded
-        if segment is not None and total_seconds > 0:
+        if segment is not None and _has_audio(job_id, total_seconds):
             first.mark()
     return wrapped
 

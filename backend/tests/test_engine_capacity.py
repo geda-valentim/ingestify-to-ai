@@ -177,7 +177,7 @@ def test_the_engine_view_shows_capacity_and_liveness_but_no_secret(db):
                       actor_user_id=None, auth_method="cli")
     modal = Engine(slug="modal_1", display_name="Modal 1", adapter_type="modal", config={"features": {}},
                    deployments={}, credentials_sealed=b"ING1sealed", credentials_key_id="abc",
-                   credentials_masked={"token_id": {"is_set": True, "hint": "6DEi"}, "fingerprint": "f00"})
+                   credentials_masked={"token_id": {"is_set": True, "hint": "6DEi"}, "fingerprint": "zz-print"})
     db.add(modal)
     db.commit()
 
@@ -189,7 +189,7 @@ def test_the_engine_view_shows_capacity_and_liveness_but_no_secret(db):
 
     modal_view = store.engine_view(db, modal, alive_by_feature={})
     assert modal_view["credentials"] == {"token_id": {"is_set": True, "hint": "6DEi"}}
-    assert "sealed" not in str(modal_view) and "f00" not in str(modal_view)
+    assert "sealed" not in str(modal_view) and "zz-print" not in str(modal_view)
 
 
 # --- admin API ---------------------------------------------------------------------------------
