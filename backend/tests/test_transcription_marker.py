@@ -176,7 +176,7 @@ def test_an_unknown_duration_leaves_the_marker_as_it_is(world, missing):
     assert world.marker() is None and world.writes == []
 
 
-def test_a_duration_that_is_not_a_number_never_fails_the_transcription(world):
+def test_a_duration_that_is_not_a_number_marks_nothing_and_does_not_raise(world):
     assert transcription_marker.mark_finished(JOB_ID, {"duration": "12.5"}, session_factory=world.Session) is False
     calls = []
     wrapped = transcription_marker.on_progress(JOB_ID, lambda *args: calls.append(args), session_factory=world.Session)

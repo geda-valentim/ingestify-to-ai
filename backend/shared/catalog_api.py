@@ -735,6 +735,13 @@ API_CATALOG = {
         },
         [],
     ),
+    "API_KEY_REQUIRED": (
+        {
+            "en": "This route describes the API key of the request: send X-API-Key, without a login session.",
+            "pt": "Esta rota descreve a API key do pedido: envie X-API-Key, sem sessão de login.",
+        },
+        ["fix_input"],
+    ),
     "API_KEY_SCOPE_DENIED": (
         {
             "en": "This API key is limited by its scope and cannot use this route.",

@@ -2,7 +2,7 @@
 
 Gerado do OpenAPI da aplicação por `scripts/generate_api_docs.py`. Não edite este arquivo à mão.
 
-API `1.25.1`: **153 operações HTTP** e **1 WebSocket(s)**.
+API `1.25.1`: **154 operações HTTP** e **1 WebSocket(s)**.
 
 Base pública de desenvolvimento: `https://dev.ingestify.ai/api`. Os caminhos abaixo são relativos à base.
 
@@ -31,6 +31,7 @@ Guias de imagem: [PT](https://dev.ingestify.ai/pt/docs/images) / [EN](https://de
 | GET | `/auth/me/remote-spend` | JWT ou API key | Meu gasto remoto no período |
 | GET | `/api-keys/` | JWT ou API key | Listar API keys |
 | POST | `/api-keys/` | JWT ou API key | Criar API key |
+| GET | `/api-keys/current` | JWT ou API key | A API key deste pedido |
 | PATCH | `/api-keys/{key_id}` | JWT ou API key | Vincular API key a um projeto ou mudar seu nível de serviço |
 | DELETE | `/api-keys/{key_id}` | JWT ou API key | Revogar API key |
 | GET | `/admin/stats` | Administrador (JWT ou API key) | Estatísticas do sistema |
@@ -775,6 +776,7 @@ Respostas declaradas:
 | 403 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `SERVICE_TIER_NOT_ALLOWED` |
 | 413 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `FILE_TOO_LARGE` |
 | 422 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `UNSUPPORTED_MEDIA_FORMAT`, `INVALID_OUTPUT_FORMAT`, `FOLDER_LIMIT`, `PROJECT_LIMIT`, `PROJECT_REQUIRED`, `PROJECT_ARCHIVED`, `INVALID_LOCATION`, `INVALID_TAGS`, `INVALID_TRANSCRIPTION_OPTIONS`, `INVALID_CALLBACK_URL`, `AUDIO_LANGUAGE_INVALID`, `SERVICE_TIER_INVALID`. Ou o 422 de validação do FastAPI: `{"detail": [...], "code": "FILE_MISSING" &#124; "VALIDATION_ERROR"}` |
+| 429 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `REQUEST_RATE_LIMITED` |
 | 500 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `JOB_CREATE_FAILED` |
 | 503 | application/json | objeto livre | `{"detail": {"code", "message"}}`. `code`: `TRANSCRIPTION_DISABLED`, `QUEUE_UNAVAILABLE`, `DATABASE_UNAVAILABLE`, `DIARIZATION_NOT_READY` |
 | 404 | — | objeto livre | `project_id` / `folder_id` inexistente ou de outro usuário (texto, igual ao 404 de job) |
@@ -2382,7 +2384,7 @@ Respostas declaradas:
 
 ## API Keys
 
-Criar, listar, vincular a um projeto e revogar API keys (requer JWT).
+Criar, listar, vincular a um projeto e revogar API keys, e descrever a key do pedido.
 
 ### GET /api-keys/
 
@@ -2434,7 +2436,8 @@ Create a new API key for the authenticated user
   "name": "Production Server",
   "expires_in_days": 30,  // optional, null = never expires
   "project": "Transcrições automáticas",  // optional: name (get-or-add) or "project_id"
-  "default_service_tier": "flex"  // optional: standard | priority | flex (what service_tier=auto means)
+  "default_service_tier": "flex",  // optional: standard | priority | flex (what service_tier=auto means)
+  "scope": "transcription"  // optional: a key that only creates and reads transcriptions
 }
 ```
 
@@ -2453,6 +2456,14 @@ does not use the binding.
 }
 ```
 
+## Scope:
+Without `scope` the key can do everything you can. With `scope=transcription` it only
+calls `POST /transcribe`, `GET /jobs`, `GET /jobs/{job_id}` (and `/result`,
+`/transcript/partial`), `GET /tags` and `GET /api-keys/current`, and reads every
+transcription of the account, nothing else (403 `API_KEY_SCOPE_DENIED`). It uses only
+projects and folders that exist, and its requests are limited (429, `Retry-After`).
+The scope cannot be changed later.
+
 ## Important:
 - The `api_key` is shown ONLY ONCE during creation
 - Save it immediately - you won't be able to see it again
@@ -2461,8 +2472,10 @@ does not use the binding.
 ## Errors:
 - 401: Not authenticated
 - 403 `SERVICE_TIER_NOT_ALLOWED`: `default_service_tier=priority` without the
-  `engines.service_tier.priority` permission
+  `engines.service_tier.priority` permission, or in a key with a scope
 - 422 `SERVICE_TIER_INVALID`: `default_service_tier` is not standard, priority or flex
+- 422: `scope` is not `transcription`, or came as `scopes` or in another case
+- 503 `DATABASE_UNAVAILABLE`: scopes are not available on this server yet
 
 Corpo obrigatório: sim.
 
@@ -2475,6 +2488,7 @@ Content-Type: `application/json`. Esquema: [APIKeyCreate](#model-apikeycreate).
 | `project` | não | string / null |  | Projeto vinculado, por nome (criado se não existir). Exclusivo com project_id. |
 | `project_id` | não | string / null |  | Projeto vinculado, por ID. Exclusivo com project. |
 | `default_service_tier` | não | string / null |  | Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`. |
+| `scope` | não | string / null |  | What the key may do. Omitted or null: everything its owner can. `transcription`: create transcriptions and read the account's transcription jobs, nothing else. It cannot be changed later. |
 
 Respostas declaradas:
 
@@ -2482,7 +2496,28 @@ Respostas declaradas:
 | --- | --- | --- | --- |
 | 201 | application/json | [APIKeyResponse](#model-apikeyresponse) | Successful Response |
 | 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"code": "SERVICE_TIER_INVALID", "message"}}`: `default_service_tier` fora de standard&#124;priority&#124;flex. |
-| 403 | — | objeto livre | `{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: `default_service_tier=priority` sem a permissão `engines.service_tier.priority`. |
+| 403 | — | objeto livre | `{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: `default_service_tier=priority` sem a permissão `engines.service_tier.priority`, ou numa key com `scope`. |
+
+### GET /api-keys/current
+
+A API key deste pedido
+
+Autorização: **JWT ou API key**. Operation ID: `current_api_key_api_keys_current_get`.
+
+The API key that made this request: its scope, its project and when it expires.
+The key itself is not returned.
+
+## Errors:
+- 401: Not authenticated
+
+Respostas declaradas:
+
+| Status | Content-Type | Esquema | Descrição |
+| --- | --- | --- | --- |
+| 200 | application/json | [CurrentAPIKey](#model-currentapikey) | Successful Response |
+| 400 | — | objeto livre | `API_KEY_REQUIRED`: the request used a login session, not an API key |
+| 403 | — | objeto livre | `API_KEY_SCOPE_DENIED`: this server does not know the scope of the key |
+| 429 | — | objeto livre | `REQUEST_RATE_LIMITED`: the key has a scope and is past its limit; see `Retry-After` |
 
 ### PATCH /api-keys/{key_id}
 
@@ -2504,9 +2539,10 @@ for requests made with this key: `standard`, `priority` or `flex`.
 
 ## Errors:
 - 403 `SERVICE_TIER_NOT_ALLOWED`: `priority` without the
-  `engines.service_tier.priority` permission
+  `engines.service_tier.priority` permission, or in a key with a scope
 - 404: API key or project not found (or not yours)
 - 422 `SERVICE_TIER_INVALID`: not standard, priority or flex
+- 422: `scope` was sent (it cannot be changed)
 
 Parâmetros:
 
@@ -2529,7 +2565,7 @@ Respostas declaradas:
 | --- | --- | --- | --- |
 | 200 | application/json | [APIKeyInfo](#model-apikeyinfo) | Successful Response |
 | 422 | application/json | [HTTPValidationError](#model-httpvalidationerror) | Validation Error. Também `{"detail": {"code": "SERVICE_TIER_INVALID", "message"}}`: `default_service_tier` fora de standard&#124;priority&#124;flex. |
-| 403 | — | objeto livre | `{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: `default_service_tier=priority` sem a permissão `engines.service_tier.priority`. |
+| 403 | — | objeto livre | `{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: `default_service_tier=priority` sem a permissão `engines.service_tier.priority`, ou numa key com `scope`. |
 
 ### DELETE /api-keys/{key_id}
 
@@ -4730,6 +4766,7 @@ Schema for creating API key
 | `project` | não | string / null |  | Projeto vinculado, por nome (criado se não existir). Exclusivo com project_id. |
 | `project_id` | não | string / null |  | Projeto vinculado, por ID. Exclusivo com project. |
 | `default_service_tier` | não | string / null |  | Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`. |
+| `scope` | não | string / null |  | What the key may do. Omitted or null: everything its owner can. `transcription`: create transcriptions and read the account's transcription jobs, nothing else. It cannot be changed later. |
 
 Esquema JSON completo:
 
@@ -4792,6 +4829,19 @@ Esquema JSON completo:
       ],
       "title": "Default Service Tier",
       "description": "Nível de serviço dos pedidos feitos com esta key que mandam `service_tier=auto` (ou nada): `standard`, `priority` ou `flex`; null = `standard`. Gravar `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`), conferida de novo a cada uso. Valor fora da lista: 422 `SERVICE_TIER_INVALID`."
+    },
+    "scope": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "transcription"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Scope",
+      "description": "What the key may do. Omitted or null: everything its owner can. `transcription`: create transcriptions and read the account's transcription jobs, nothing else. It cannot be changed later."
     }
   },
   "type": "object",
@@ -4819,6 +4869,7 @@ Schema for listing API keys (without the actual key)
 | `created_at` | sim | string (date-time) |  |  |
 | `project` | não | [ProjectRef](#model-projectref) / null |  |  |
 | `default_service_tier` | não | string / null |  |  |
+| `scope` | não | string / null |  | null: the key can do everything its owner can. `unknown`: its scope could not be read, and the key is refused. |
 
 Esquema JSON completo:
 
@@ -4887,6 +4938,18 @@ Esquema JSON completo:
         }
       ],
       "title": "Default Service Tier"
+    },
+    "scope": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Scope",
+      "description": "null: the key can do everything its owner can. `unknown`: its scope could not be read, and the key is refused."
     }
   },
   "type": "object",
@@ -4965,6 +5028,7 @@ Schema for API key response (after creation)
 | `created_at` | sim | string (date-time) |  |  |
 | `project` | não | [ProjectRef](#model-projectref) / null |  |  |
 | `default_service_tier` | não | string / null |  |  |
+| `scope` | não | string / null |  | null: the key can do everything its owner can |
 
 Esquema JSON completo:
 
@@ -5021,6 +5085,18 @@ Esquema JSON completo:
         }
       ],
       "title": "Default Service Tier"
+    },
+    "scope": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Scope",
+      "description": "null: the key can do everything its owner can"
     }
   },
   "type": "object",
@@ -9141,6 +9217,85 @@ Esquema JSON completo:
     "current_password"
   ],
   "title": "CredentialsUpdate"
+}
+```
+
+<a id="model-currentapikey"></a>
+
+### CurrentAPIKey
+
+GET /api-keys/current: the key that made the request, without its secret
+
+| Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
+| --- | --- | --- | --- | --- |
+| `id` | sim | string (uuid) |  |  |
+| `name` | não | string / null |  |  |
+| `scope` | não | string / null |  | null: the key can do everything its owner can |
+| `project` | não | [ProjectRef](#model-projectref) / null |  |  |
+| `expires_at` | não | string (date-time) / null |  |  |
+
+Esquema JSON completo:
+
+```json
+{
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Id"
+    },
+    "name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Name"
+    },
+    "scope": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Scope",
+      "description": "null: the key can do everything its owner can"
+    },
+    "project": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ProjectRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expires_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Expires At"
+    }
+  },
+  "type": "object",
+  "required": [
+    "id"
+  ],
+  "title": "CurrentAPIKey",
+  "description": "GET /api-keys/current: the key that made the request, without its secret"
 }
 ```
 

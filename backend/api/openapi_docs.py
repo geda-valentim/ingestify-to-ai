@@ -273,10 +273,10 @@ respondem 500 com `{"error": {"code": "INTERNAL_ERROR", "message": "..."}}`.
 
 ## Limites de taxa
 
-Login: `RATE_LIMIT_PER_MINUTE` tentativas por IP por minuto (padrão 10) e bloqueio
-temporário da conta após `LOGIN_MAX_FAILED_ATTEMPTS` falhas (padrão 5, por
-`LOGIN_LOCKOUT_SECONDS`, padrão 900 s). Registro: `REGISTER_LIMIT_PER_HOUR` por IP (padrão
-5). Excedido, a resposta é **429**. Uploads respeitam `MAX_FILE_SIZE_MB` (413).
+Login: `RATE_LIMIT_PER_MINUTE` tentativas por IP por minuto (padrão 10) e bloqueio temporário da conta após
+`LOGIN_MAX_FAILED_ATTEMPTS` falhas (padrão 5, por `LOGIN_LOCKOUT_SECONDS`, padrão 900 s). Registro: `REGISTER_LIMIT_PER_HOUR`
+por IP (padrão 5). Cada API key com `scope`: `API_KEY_REQUESTS_PER_MINUTE` pedidos por minuto (padrão 120) e `API_KEY_JOBS_PER_HOUR`
+criações de job por hora (padrão 60). Excedido, a resposta é **429** com `Retry-After`. Uploads respeitam `MAX_FILE_SIZE_MB` (413).
 """
 
 # Swagger order: user workflows first, then administration, then machine routes.
@@ -288,7 +288,7 @@ OPENAPI_TAGS = [
     {"name": "Live transcription", "description": "Sessões de transcrição ao vivo: criar (ticket do WebSocket), consultar e cancelar."},
     {"name": "Tags", "description": "Tags do usuário e tags de cada job."},
     {"name": "Datalakes", "description": "Conexões S3/MinIO de destino, buckets, prévia de particionamento e entrega do resultado de um job."},
-    {"name": "API Keys", "description": "Criar, listar, vincular a um projeto e revogar API keys (requer JWT)."},
+    {"name": "API Keys", "description": "Criar, listar, vincular a um projeto e revogar API keys, e descrever a key do pedido."},
     {"name": "IAM", "description": "Catálogo de permissões, verificação das permissões do chamador e vínculos (bindings) de papéis de plataforma e de engines."},
     {"name": "Admin & Monitoring", "description": "Administração da plataforma: estatísticas, jobs travados, retry em massa, limpeza e saúde do broker e do monitoramento."},
     {"name": "Admin - Users", "description": "Visão dos usuários para o administrador da plataforma (`platform.users.read`): uso, gasto remoto do período, projetos, API keys e bindings de cada um. A única escrita é o teto mensal de gasto remoto do usuário (`platform.users.update`, auditada)."},
@@ -378,7 +378,7 @@ def annotate_openapi(schema, routes):
     for path, method in (('/api-keys/', 'post'), ('/api-keys/{key_id}', 'patch')):
         responses = schema['paths'][path][method]['responses']
         responses['403'] = {'description': '`{"detail": {"code": "SERVICE_TIER_NOT_ALLOWED", "message"}}`: '
-                                           '`default_service_tier=priority` sem a permissão `engines.service_tier.priority`.'}
+                                           '`default_service_tier=priority` sem a permissão `engines.service_tier.priority`, ou numa key com `scope`.'}
         responses['422']['description'] = (
             responses['422'].get('description', 'Validation Error') + '. Também `{"detail": {"code": '
             '"SERVICE_TIER_INVALID", "message"}}`: `default_service_tier` fora de standard|priority|flex.')
@@ -404,8 +404,7 @@ def annotate_openapi(schema, routes):
 
 _LOCATION_422 = ["FOLDER_LIMIT", "PROJECT_LIMIT", "PROJECT_REQUIRED", "PROJECT_ARCHIVED",
                  "INVALID_LOCATION", "INVALID_TAGS"]
-# service_tier (spec 0025): these routes take no `wait`, so SERVICE_TIER_REQUIRES_ASYNC never applies
-_TIER_403 = {403: ["SERVICE_TIER_NOT_ALLOWED"]}
+_TIER_403 = {403: ["SERVICE_TIER_NOT_ALLOWED"]}  # spec 0025; no `wait` here, so never SERVICE_TIER_REQUIRES_ASYNC
 _VALIDATION_422 = "FastAPI: `{\"detail\": [...], \"code\": \"FILE_MISSING\" | \"VALIDATION_ERROR\"}`"
 _JOB_CREATION_ERRORS = {
     "upload": {
@@ -427,7 +426,7 @@ _JOB_CREATION_ERRORS = {
         422: ["UNSUPPORTED_MEDIA_FORMAT", "INVALID_OUTPUT_FORMAT", *_LOCATION_422, "INVALID_TRANSCRIPTION_OPTIONS",
               "INVALID_CALLBACK_URL", "AUDIO_LANGUAGE_INVALID", "SERVICE_TIER_INVALID"],
         503: ["TRANSCRIPTION_DISABLED", "QUEUE_UNAVAILABLE", "DATABASE_UNAVAILABLE", "DIARIZATION_NOT_READY"],
-        **_TIER_403,
+        **_TIER_403, 429: ["REQUEST_RATE_LIMITED"],
     },
 }
 _EXAMPLES = {
@@ -435,6 +434,7 @@ _EXAMPLES = {
     403: ("SERVICE_TIER_NOT_ALLOWED", "service_tier=priority exige a permissão engines.service_tier.priority."),
     413: ("FILE_TOO_LARGE", "Arquivo muito grande. Máximo: 50MB"),
     422: ("FOLDER_LIMIT", "Limite de 10000 pastas atingido neste projeto"),
+    429: ("REQUEST_RATE_LIMITED", "Muitas tentativas. Tente novamente mais tarde."),
     500: ("JOB_CREATE_FAILED", "Erro ao criar job"),
     503: ("QUEUE_UNAVAILABLE", "Sistema de processamento indisponível"),
 }

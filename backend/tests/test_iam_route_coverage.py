@@ -80,7 +80,8 @@ OWNER_ALLOWLIST_MAX = 4
 
 # The only routes that may declare authenticated(): they describe the caller to
 # themselves and read nobody else's data (0014 §4.9 "sessão").
-AUTHENTICATED_ROUTES = {"GET /auth/me", "GET /auth/me/remote-spend", "GET /iam/permissions", "POST /iam/check"}
+AUTHENTICATED_ROUTES = {"GET /api-keys/current", "GET /auth/me", "GET /auth/me/remote-spend",
+                        "GET /iam/permissions", "POST /iam/check"}
 
 # The administrative routes of §4.7 and §4.9, with the permission each declares and
 # whether it also demands a login session. Pinned so a route cannot drift to a

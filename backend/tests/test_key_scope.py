@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+import fakeredis
 import pytest
 from fastapi import Depends, Request
 from fastapi.testclient import TestClient
@@ -20,13 +21,14 @@ import workers.celery_app  # noqa: F401  (import order used by the worker; avoid
 from api import deps, routes
 from api.iam_deps import key_scope, visible
 from api.main import app
-from shared import auth
+from shared import auth, rate_limit
 from shared.config import get_settings
 from shared.database import get_db
 from shared.iam import catalog, key_scopes
 from shared.iam.decide import Decider, can, principal_for_user
 from shared.iam.models import IamBinding
 from shared.models import APIKey, Folder, Job, JobStatus, Page, Project, User
+from shared.redis_client import RedisClient
 from shared.tags import set_job_tags
 from tests.test_iam_route_coverage import _calls, _inventory, _public
 from tests.test_transcription_marker import engine  # noqa: F401  (fixture: sqlite, mysql)
@@ -98,6 +100,12 @@ def world(engine, monkeypatch, fake_redis):  # noqa: F811
     monkeypatch.setattr(deps, "_redis_job_status", lambda job_id: (
         {"parent_job_id": job_id_of("document")} if job_id in map(job_id_of, CHILDREN[1:]) else None))
     monkeypatch.setattr(deps, "_redis_owner_matches", lambda job_id, user_id: job_id == job_id_of("redis-only"))
+
+    # The per-key limits count somewhere else, and never get in the way here
+    counters = RedisClient(client=fakeredis.FakeRedis(decode_responses=True))
+    monkeypatch.setattr(rate_limit, "get_redis_client", lambda: counters)
+    for name in ("api_key_requests_per_minute", "api_key_jobs_per_hour"):
+        monkeypatch.setattr(settings, name, 10 ** 6)
 
     def set_scope(value):
         with engine.begin() as conn:
@@ -193,6 +201,9 @@ def test_the_list_names_real_routes_whose_permission_the_scope_holds():
     for scope, listed in key_scope.ROUTES.items():
         assert not listed - set(inventory), "routes that do not exist"
         for key in listed:
+            if key == "GET /api-keys/current":  # describes the key to itself: no permission to hold
+                assert [d.permission for d in inventory[key]] == [None]
+                continue
             assert [key_scopes.permits(scope, d.permission) for d in inventory[key]] == [True], key
 
 

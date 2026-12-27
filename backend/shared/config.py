@@ -501,9 +501,8 @@ class Settings(BaseSettings):
     max_projects_per_user: int = 200
     # 10000: a client that makes one folder per source link (the Radar) hit 500
     max_folders_per_project: int = 10000
-    # Emergency valve, EMPTY by default (= project is mandatory). When set, an
-    # upload that names no project (and whose API key is not bound to one) goes
-    # to this project (get-or-add) instead of answering 422, with a WARNING log.
+    # Emergency valve, EMPTY by default (= project is mandatory): where an upload that names no
+    # project, with a key bound to none, goes (get-or-add, WARNING log) instead of answering 422.
     upload_fallback_project: str = ""
 
     # Rate Limiting
@@ -511,10 +510,11 @@ class Settings(BaseSettings):
     login_max_failed_attempts: int = 5  # Failed logins per account before a temporary lockout
     login_lockout_seconds: int = 900  # Lockout window (counted from the first failure)
     register_limit_per_hour: int = 5  # Registrations per client IP per hour
+    api_key_requests_per_minute: int = 120  # Requests of one API key that has a scope
+    api_key_jobs_per_hour: int = 60  # Jobs created by one API key that has a scope
 
     # Environment
-    # "production" unless explicitly set: development mode returns exception
-    # messages to clients and skips the startup fail-fast checks
+    # "production" unless set: development returns exception messages and skips the startup checks
     environment: str = "production"
     sql_echo: bool = False  # Log every SQL statement with its parameters (debug only)
     log_level: str = "INFO"

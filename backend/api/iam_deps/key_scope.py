@@ -10,9 +10,11 @@ import logging
 from typing import Dict, FrozenSet, Optional
 
 from fastapi import Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from api.admin_errors import refusal
+from api.iam_deps import api_key_limits
 from shared import transcription_jobs
 from shared.auth import get_current_active_user
 from shared.iam import key_scopes
@@ -31,6 +33,7 @@ ROUTES: Dict[str, FrozenSet[str]] = {
         "GET /jobs/{job_id}/transcript/partial",
         "GET /jobs",
         "GET /tags",
+        "GET /api-keys/current",
     }),
 }
 
@@ -52,10 +55,12 @@ async def caller(request: Request, user: User = Depends(get_current_active_user)
     scope = request_key_scope(request)
     if scope is not None:
         path = getattr(request.scope.get("route"), "path", None)
-        if f"{request.method} {path}" not in ROUTES.get(scope, frozenset()):
+        route = f"{request.method} {path}"
+        if route not in ROUTES.get(scope, frozenset()):
             key_id = getattr(request.state.api_key, "id", None)  # which one to revoke, if it leaked
-            logger.warning(f"[IAM] {request.method} {path} denied by its scope to API key {key_id} of user {user.id}")
+            logger.warning(f"[IAM] {route} denied by its scope to API key {key_id} of user {user.id}")
             raise scope_denied()
+        await run_in_threadpool(api_key_limits.count, request.state.api_key.id, route)
     return user
 
 
