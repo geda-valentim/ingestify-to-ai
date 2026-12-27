@@ -8,8 +8,13 @@ a log line, a traceback or the CLI's output.
 """
 
 import io
+import json
 import logging
+import subprocess
+import sys
+import time
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
@@ -110,22 +115,174 @@ def test_registered_values_are_redacted_whatever_their_shape():
     assert redact.redact("got plain-looking-value-123 back") == f"got {redact.MASK} back"
 
 
+@pytest.mark.parametrize("url, kept", [
+    ("https://b.example/k?X-Amz-Credential=AAAA%2F2026&X-Amz-Signature=0123456789", "https://b.example/k?[REDACTED]"),
+    ("https://b.example/k?Expires=1&Signature=0123456789&Key-Pair-Id=K1", "https://b.example/k?[REDACTED]"),
+    ("HTTPS://b.example/k?sv=1&sig=0123456789#part", "HTTPS://b.example/k?[REDACTED]"),
+    (r"https://b.example/k?a=1\u0026sig=0123456789", "https://b.example/k?[REDACTED]"),
+    ("https://b.example?next=https://c.example/?sig=0123456789", "https://b.example?[REDACTED]"),
+    ("https://b.example/k?email=a@c.example&sig=0123456789", "https://b.example/k?[REDACTED]"),
+    ("http://user:0123456789@b.example:8000/k", "http://[REDACTED]@b.example:8000/k"),
+    ("http://user:p@0123456789@b.example/k?a=1", "http://[REDACTED]@b.example/k?[REDACTED]"),
+    ("https://b.example/a@b/k", "https://b.example/a@b/k"),
+    ("https://b.example/O'Brien.pdf?sig=0123456789", "https://b.example/O'Brien.pdf?[REDACTED]"),
+    ("https://b.example/k?name=it's&sig=0123456789", "https://b.example/k?[REDACTED]"),
+    ("https://b.example/f('a.pdf')/$value?key=0123456789", "https://b.example/f('a.pdf')/$value?[REDACTED]"),
+    ("https://b.example/k?filter=has(name,'x')&key=0123456789", "https://b.example/k?[REDACTED]"),
+    ("https://b.example/k?f['a']=1&key=0123456789", "https://b.example/k?[REDACTED]"),
+    (r"https://b.example/k?filter=has(name,'x')\u0026key=0123456789", "https://b.example/k?[REDACTED]"),
+    (r"https://b.example/O\u0027Brien.pdf?key=0123456789", r"https://b.example/O\u0027Brien.pdf?[REDACTED]"),
+    ("https://b.example/O'?key=0123456789", "https://b.example/O'?[REDACTED]"),
+    ("http://user:p'0123456789@b.example/k", "http://[REDACTED]@b.example/k"),
+    ("redis://:0123456789@b.example:6379/0", "redis://[REDACTED]@b.example:6379/0"),
+    ("mysql+pymysql://user:0123456789@b.example/db", "mysql+pymysql://[REDACTED]@b.example/db"),
+    ("redis://b.example:6379/0", "redis://b.example:6379/0"),
+])
+def test_a_url_loses_its_query_and_its_userinfo(url, kept):
+    for text, expected in ((f"Put to {url} failed: x", f"Put to {kept} failed: x"), (f"<{url}>", f"<{kept}>"),
+                           (f"for url '{url}' failed", f"for url '{kept}' failed"),
+                           (f"ValueError('{url}')", f"ValueError('{kept}')")):
+        assert redact.redact(text) == expected
+        assert redact.redact(expected) == expected  # an error is redacted again when it is stored
+
+
+def test_json_that_holds_a_url_is_still_json():
+    record = {"url": "https://b.example/k?sig=0123456789", "note": 'see "https://b.example/?a=1"\nthen', "n": 2}
+    for text in (json.dumps(record), json.dumps(record, separators=(",", ":"))):
+        out = json.loads(redact.redact(text))
+        assert out == {"url": "https://b.example/k?[REDACTED]", "note": 'see "https://b.example/?[REDACTED]"\nthen',
+                       "n": 2}
+
+
+@pytest.mark.parametrize("value", [
+    "https://b.example/k?a=1&sig=0123456789", "http://user:0123456789@b.example/k", "redis://:0123456789@b.example",
+    "/k?a=1&sig=0123456789", "/k?a=1&token=0123456789",
+])
+def test_json_inside_json_is_still_json(value):
+    text = json.dumps({"value": value, "n": 2})
+    for depth in range(1, 4):
+        text = json.dumps({"inner": text.replace("&", r"\u0026")})  # the escapes are escaped again
+        out = redact.redact(text)
+        assert "0123456789" not in out
+        for _ in range(depth):
+            out = json.loads(out)["inner"]
+        assert json.loads(out)["n"] == 2
+
+
+def test_an_escaped_quote_ends_a_url():
+    text = r'{\u0022url\u0022:\u0022https://b.example/k?a=1\u0022,\u0022n\u0022:2}'
+    assert redact.redact(text) == text.replace("a=1", redact.MASK)
+
+
+def test_a_signed_path_without_its_host_loses_the_signature():
+    out = redact.redact("GET /k?a=1&X-Amz-Signature=0123456789 HTTP/1.1")
+    assert out == "GET /k?a=1&X-Amz-Signature=[REDACTED] HTTP/1.1"
+
+
+@pytest.mark.parametrize("piece", ["http://", "http://a@", "http://a?", "http://a:b@c/?x ", "https://?http://@", "h",
+                                   "://", "x://a", "http://a'", "http://" + "\\" * 3, "?a-", "http://'(.", "password=\\"])
+def test_a_long_line_is_redacted_in_linear_time(piece):
+    def seconds(size):
+        text = piece * (size // len(piece))
+        best = float("inf")
+        for _ in range(3):
+            started = time.process_time()
+            redact.redact(text)
+            best = min(best, time.process_time() - started)
+        return best
+
+    small, large = seconds(100_000), seconds(800_000)  # 8 times the text; 64 times the work if quadratic
+    assert large < max(small, 0.002) * 30
+
+
 def test_ordinary_text_is_left_alone():
     text = "Transcribed 3726.0s with max_tokens=448, token_type=bearer, 85 segments"
     assert redact.redact(text) == text
+    text = '"GET /jobs?page=2 HTTP/1.1" 200, see https://b.example/docs/a?'
+    assert redact.redact(text) == text
+    assert redact.redact(None) is None
 
 
-def test_formatters_that_unpack_args_still_work():
+@pytest.mark.parametrize("template, args, message", [
+    ("get https://b.example/k?page=%s took %d ms", ("0123456789", 5), "get https://b.example/k?[REDACTED] took 5 ms"),
+    ("get https://b.example/k?page=%(p)s now", ({"p": "0123456789"},), "get https://b.example/k?[REDACTED] now"),
+    ("get https://b.example/%s took %d ms", ("k?sig=0123456789", 5), "get https://b.example/k?[REDACTED] took 5 ms"),
+    ("%s?%s", ("https://b.example/k", "sig=0123456789"), "https://b.example/k?[REDACTED]"),
+    ("failed: %r after %.1f s", (ValueError("x"), Decimal("1.25")), "failed: ValueError('x') after 1.2 s"),
+    ("get %s took %d ms", ("https://b.example/k?sig=0123456789", 5), "get https://b.example/k?[REDACTED] took 5 ms"),
+    ("100% of https://b.example/k?a=1", (), "100% of https://b.example/k?[REDACTED]"),
+])
+def test_a_template_whose_url_holds_a_placeholder_still_formats(template, args, message):
+    redact.install_log_redaction()
+    record = logging.getLogger("tests.urls").makeRecord("tests.urls", logging.INFO, __file__, 1, template, args, None)
+    assert record.getMessage() == message
+
+
+@pytest.mark.parametrize("template, args", [
+    ("get https://b.example/k?a=%d now", ("x",)), ("took %d s", (float("inf"),)), ("got %s and %s", ("x",)),
+    (5, ("https://b.example/k?key=0123456789",)),
+])
+def test_a_wrong_logging_call_does_not_reach_its_caller(template, args, capsys, monkeypatch):
+    redact.install_log_redaction()
+    logger = logging.getLogger("tests.wrong")
+    monkeypatch.setattr(logger, "propagate", False)  # pytest's own handler raises what it cannot format
+    handler = logging.StreamHandler()
+    logger.addHandler(handler)
+    try:
+        logger.warning(template, *args)
+    finally:
+        logger.removeHandler(handler)
+    reported = capsys.readouterr().err
+    assert "--- Logging error ---" in reported and "0123456789" not in reported  # as without the redaction
+
+
+def test_a_template_with_a_url_keeps_its_arguments():
+    # uvicorn's startup lines are formatted from a second, coloured template with the same arguments
+    redact.install_log_redaction()
+    record = logging.getLogger("tests.start").makeRecord(
+        "tests.start", logging.INFO, __file__, 1, "Running on %s://%s:%d", ("http", "b.example", 80), None)
+    assert record.args == ("http", "b.example", 80) and record.getMessage() == "Running on http://b.example:80"
+
+
+def test_the_live_transcription_service_redacts_its_logs():
+    code = ("import logging, workers.live.server\n"
+            "print(logging.getLogger('x').makeRecord('x', 20, 'f', 1, 'to %s', "
+            "('https://b.example/k?sig=0123456789',), None).getMessage())")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                          cwd=Path(__file__).resolve().parent.parent)
+    assert done.stdout.strip().endswith("to https://b.example/k?[REDACTED]"), done.stderr[-2000:]
+
+
+@pytest.mark.parametrize("path", [f"/x?key={TOKEN_SECRET}", "/x?token=", "/x?password=", "/x?api_key="])
+def test_formatters_that_unpack_args_still_work(path):
     # uvicorn's access log does `client, method, path, version, status = record.args`
     redact.install_log_redaction()
-    record = logging.getLogger("tests.access").makeRecord(
-        "tests.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
-        ("127.0.0.1:5000", "GET", f"/x?key={TOKEN_SECRET}", "1.1", 200), None,
+    record = logging.getLogger("uvicorn.access").makeRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:5000", "GET", path, "1.1", 200), None,
     )
     client, method, path, version, status = record.args
     assert (client, method, version, status) == ("127.0.0.1:5000", "GET", "1.1", 200)
     assert TOKEN_SECRET not in path
     assert record.getMessage().endswith('HTTP/1.1" 200')
+
+
+def test_an_object_that_cannot_be_printed_does_not_reach_the_caller():
+    class Unprintable:
+        def __str__(self):
+            raise RuntimeError("x")
+
+    redact.install_log_redaction()
+    logger = logging.getLogger("tests.unprintable")
+    for message, args in (("%s", (Unprintable(),)), (Unprintable(), ())):
+        assert logger.makeRecord("tests.unprintable", logging.INFO, __file__, 1, message, args, None)
+
+
+def test_an_exception_logged_as_the_message_is_redacted():
+    redact.install_log_redaction()
+    record = logging.getLogger("tests.msg").makeRecord(
+        "tests.msg", logging.ERROR, __file__, 1, ValueError("https://b.example/k?sig=0123456789"), (), None)
+    assert record.getMessage() == "https://b.example/k?[REDACTED]"
 
 
 def test_an_exception_passed_as_an_argument_is_redacted():

@@ -9,12 +9,14 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from shared.config import get_settings
+from shared.engines.redact import install_log_redaction
 from shared.redis_client import get_redis_client
 from shared.live.protocol import AudioClock, LiveError, control, RATE
 from shared.live.store import LiveStore
 from workers.live.decoder import OnlineWhisper, WhisperXOnlineASR
 from workers.live.diarizer import DiartProcess, DiarizationBuffer, run_diarization
 
+install_log_redaction()
 app = FastAPI(docs_url=None, redoc_url=None)  # lifespan is attached after startup/shutdown are defined
 settings = get_settings()
 model = None
