@@ -355,9 +355,9 @@ app.include_router(webhook_router)  # GET /webhooks/signing-secret
 # Before engine_admin_router: /admin/engines/status must not match /admin/engines/{engine_id}
 app.include_router(routing_admin_router)  # /admin/routing, /admin/engines/status (spec 0003)
 app.include_router(engine_admin_router)  # /admin/engines, /admin/gpus (spec 0003)
-from api.access_routes import router as access_router
-
-app.include_router(access_router)
+from api import access_routes, transcribe_url_routes
+app.include_router(access_routes.router)
+app.include_router(transcribe_url_routes.router)  # POST /transcribe/url (spec 0029)
 app.include_router(iam_router)  # /iam/*, /admin/iam/* (spec 0014 §4.9)
 app.include_router(engine_control_router)
 app.include_router(engine_host_router)

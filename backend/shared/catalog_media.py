@@ -19,4 +19,18 @@ MEDIA_CATALOG = {
         },
         ["fix_input"],
     ),
+    "INVALID_MEDIA_URL": (
+        {
+            "en": "`url` must be a public http or https address of up to {max} characters, without user or password.",
+            "pt": "`url` tem de ser um endereço http ou https público de até {max} caracteres, sem usuário nem senha.",
+        },
+        ["fix_input"],
+    ),
+    "DUPLICATE_MEDIA_URL": (
+        {
+            "en": "This request already has a job, returned unchanged: {job_id}",
+            "pt": "Este pedido já tem um job, devolvido sem mudanças: {job_id}",
+        },
+        [],
+    ),
 }
