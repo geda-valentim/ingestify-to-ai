@@ -20,7 +20,7 @@ AUDIO = "ingestify-audio"
 OTHER_JOB = "11111111-2222-4333-8444-555555555556"
 ORIGINAL = f"audio/{JOB_ID}/source.mp3"
 OTHERS = {(AUDIO, f"audio/{OTHER_JOB}/source.mp3"), (AUDIO, f"transcripts/{OTHER_JOB}/transcript.txt"),
-          ("ingestify-uploads", f"audio/{JOB_ID}/source.mp3")}
+          (AUDIO, f"audio/{JOB_ID}x/source.mp3"), ("ingestify-uploads", f"audio/{JOB_ID}/source.mp3")}
 
 
 class Bucket(FakeMinio):
@@ -120,13 +120,29 @@ def test_a_storage_failure_neither_undoes_the_delete_nor_skips_the_transcripts(c
     assert bucket.objects == OTHERS | {(AUDIO, ORIGINAL)}
 
 
-def test_the_objects_stay_when_the_row_could_not_be_deleted(client, bucket, Session, monkeypatch):  # noqa: F811
+def test_the_objects_stay_when_the_delete_could_not_be_committed(api, client, bucket, Session, monkeypatch):  # noqa: F811
     add_job(Session, source_type="audio", status=JobStatus.COMPLETED, path=None)
-    monkeypatch.setattr(routes.user_stats_rollup, "mark_job_day",
-                        lambda *a: (_ for _ in ()).throw(RuntimeError("database down")))
     before = set(bucket.objects)
+    commit = api.db.commit
+
+    def fail_the_delete():
+        if any(isinstance(row, Job) for row in api.db.deleted):
+            api.db.flush()  # the statement ran: only the commit is lost
+            raise RuntimeError("connection lost")
+        commit()
+
+    monkeypatch.setattr(api.db, "commit", fail_the_delete)
 
     assert _delete(client).status_code == 500
+
+    assert bucket.objects == before
+
+
+def test_the_audio_bucket_is_left_alone_for_a_document(client, bucket, Session):  # noqa: F811
+    add_job(Session, source_type="file", status=JobStatus.COMPLETED)
+    before = set(bucket.objects)
+
+    assert _delete(client).status_code == 200
 
     assert bucket.objects == before
 
@@ -184,6 +200,26 @@ def test_a_recorded_original_and_other_kinds_of_job_are_left_alone(monitor, buck
     assert monitor.detect_stuck_jobs()["stuck_jobs_detected"] == 1
 
     assert bucket.objects == before
+
+
+def test_the_monitor_deletes_under_the_row_lock(monitor, bucket, Session, monkeypatch):  # noqa: F811
+    """So that no worker records the path of an object that is about to go"""
+    from shared import audio_originals
+
+    _stuck(Session, source_type="audio", path=None)
+    steps, lock_job = [], audio_originals.lock_job
+
+    def lock(db, job_id):
+        steps.append("lock")
+        rollback = db.rollback
+        monkeypatch.setattr(db, "rollback", lambda: (steps.append("release"), rollback()))
+        return lock_job(db, job_id)
+
+    monkeypatch.setattr(audio_originals, "lock_job", lock)
+    bucket.before_folder_delete = steps.append
+    assert monitor.detect_stuck_jobs()["stuck_jobs_detected"] == 1
+
+    assert steps == ["lock", f"audio/{JOB_ID}/", "release"]
 
 
 def test_a_job_that_did_not_fail_keeps_its_original(monitor, bucket, Session):  # noqa: F811

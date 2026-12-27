@@ -9,8 +9,8 @@ object that no row points to; these delete by the prefix, whether or not a path 
 import logging
 from typing import Callable
 
-from shared.job_source import SourceDeleteError
-from shared.models import Job, JobStatus
+from shared.job_source import SourceDeleteError, lock_job
+from shared.models import JobStatus
 
 logger = logging.getLogger(__name__)
 
@@ -47,13 +47,16 @@ def delete_unrecorded_original(job_id: str, session_factory: Callable, minio_fac
     """
     For whoever just failed a job: delete the original of a transcription that has no path
     recorded. A recorded one stays, for purge_source to decide. Never raises.
+
+    Under the job's row lock until the object is gone, like `delete_source`: a path cannot be
+    recorded in between, for an object that is about to go.
     """
     try:
         with session_factory() as db:
-            unrecorded = db.query(Job.id).filter(
-                Job.id == job_id, Job.source_type == "audio", Job.status == JobStatus.FAILED,
-                Job.minio_upload_path.is_(None)).first()
-        if unrecorded:
-            delete_audio_original(job_id, minio_factory)
+            job = lock_job(db, job_id)
+            if (job is not None and job.source_type == "audio" and job.status == JobStatus.FAILED
+                    and not job.minio_upload_path):
+                delete_audio_original(job_id, minio_factory)
+            db.rollback()
     except Exception as e:  # noqa: BLE001 - the job is failed already
         logger.warning(f"The unrecorded original of job {job_id} may have been left behind: {e}")
