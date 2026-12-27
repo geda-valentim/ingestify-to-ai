@@ -2,6 +2,24 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: queda de conexão com o motor remoto (API 1.25.1)
+
+**Por que é patch:** correção interna; nenhuma rota, campo ou código muda para o cliente.
+
+**Corrigido (#194)**
+- Se a conexão com o motor remoto (Modal) cai enquanto um item é processado, o worker volta a consultar
+  a mesma chamada até o prazo dela, em vez de enviar o item de novo.
+- Uma chamada que ainda pode estar rodando quando a tentativa termina (prazo vencido, envio sem
+  resposta) recebe um pedido de parada.
+- Um arquivo que o worker não consegue ler do disco antes do envio passa a contar como tentativa do job.
+
+**Interno (#189)**
+- Base para API keys com escopo: o que uma key assim poderá acessar. Ainda não é possível criar nem usar
+  uma; sessões e keys atuais continuam iguais.
+
+**Implantação:** rebuild das imagens do backend e recriação da API e de todos os workers. Sem migration,
+variável nova ou redeploy dos motores no Modal.
+
 ## 2026-12: idioma e formato validados na transcrição (API 1.25.0)
 
 **Por que é minor:** dois códigos de erro novos. Nenhuma rota ou campo muda de forma.
