@@ -21,6 +21,9 @@ for (const extension of [".ts", ".tsx"]) {
     module._compile(outputText, file);
   };
 }
+require.extensions[".css"] = (module) => {
+  module.exports = new Proxy({}, { get: (_, name) => String(name) });
+};
 const { createElement: h } = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 const { QueryClient, QueryClientProvider } = require("@tanstack/react-query");

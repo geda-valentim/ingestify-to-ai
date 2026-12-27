@@ -65,8 +65,16 @@ const created = (scopeIgnored) => render(CreatedApiKey, { apiKey: "sk", scopeIgn
 assert.doesNotMatch(created(false), /full access/);
 // The MCP command goes only with a key the MCP server accepts
 const connect = (scope) => render(CreatedApiKey, { apiKey: "sk-1", scope, scopeIgnored: false, onDismiss: noop });
-assert.match(connect("transcription"), /claude mcp add [^<]*\/api\/mcp --header &quot;X-API-Key: sk-1&quot;<.*href="\/docs\/mcp"/);
+process.env.NEXT_PUBLIC_API_URL = "https://files.example.com/api";
+assert.match(connect("transcription"),
+  /claude mcp add [^<]* https:\/\/files\.example\.com\/api\/mcp --header &quot;X-API-Key: sk-1&quot;<.*href="\/docs\/mcp"/);
 for (const scope of [undefined, null, "search"]) assert.doesNotMatch(connect(scope), /mcp/i);
+// and only to this installation: never a real key in a command for another host
+for (const url of ["", "http://files.example.com:8000"]) {
+  process.env.NEXT_PUBLIC_API_URL = url;
+  assert.doesNotMatch(connect("transcription"), /claude mcp add|ingestify\.ai/);
+  assert.match(connect("transcription"), /href="\/docs\/mcp"/);
+}
 assert.match(created(true), /role="alert".*created it with full access/);
 
 // List: scope badge and lifetime

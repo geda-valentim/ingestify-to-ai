@@ -17,6 +17,15 @@ function List({ items }: { items: React.ReactNode[] }) {
   );
 }
 
+function ToolInputs({ tool, inputs }: { tool: string; inputs: string }) {
+  return (
+    <>
+      <span className="break-all font-mono text-[0.85em] font-medium">{tool}</span>
+      <span className="mt-1 block font-mono text-xs text-muted-foreground">{inputs}</span>
+    </>
+  );
+}
+
 /** The transcription MCP server: connecting a client, its tools, limits and what to be careful with. */
 export function McpGuide({ lang }: { lang: DocsLang }) {
   const pt = lang === "pt";
@@ -53,8 +62,8 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
         {pt ? "Confira com " : "Check it with "}
         <C>claude mcp list</C>
         {pt
-          ? ". A key fica em texto puro no arquivo de configuração do Claude Code, no seu usuário. "
-          : ". The key is stored as plain text in the Claude Code configuration file of your user. "}
+          ? ". A key fica em texto puro no arquivo de configuração do Claude Code, no seu usuário, e o comando fica no histórico do terminal. "
+          : ". The key is stored as plain text in the Claude Code configuration file of your user, and the command stays in the terminal history. "}
         <A href={CLAUDE_CODE_DOCS}>{pt ? "Documentação do Claude Code" : "Claude Code documentation"}</A>
       </P>
 
@@ -69,7 +78,7 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
       </P>
       <P>
         {pt
-          ? "Nos planos Team e Enterprise, quem administra a organização cadastra uma única key, e todos os membros usam essa mesma key. Todos passam a ler todas as transcrições da conta dona dela."
+          ? "Nos planos Team e Enterprise, um proprietário (Owner) da organização cadastra uma única key, e todos os membros usam essa mesma key. Todos passam a ler todas as transcrições da conta dona dela."
           : "On Team and Enterprise plans, an organization owner registers a single key and every member uses it. All of them can then read every transcription of the account that owns the key."}
       </P>
       <P small>
@@ -89,27 +98,20 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
         copyLabel={copyLabel}
       />
       <Table
-        head={["Tool", pt ? "Entrada" : "Input", pt ? "O que faz" : "What it does"]}
+        head={[pt ? "Tool e entradas" : "Tool and inputs", pt ? "O que faz" : "What it does"]}
         rows={[
           [
-            <C key="t">transcribe_url</C>,
-            <span key="i">
-              <C>url</C>, <C>language</C>?, <C>name</C>?, <C>project</C>?, <C>diarize</C>?
-            </span>,
+            <ToolInputs key="t" tool="transcribe_url" inputs="url, language?, name?, project?, diarize?" />,
             pt
-              ? "Cria o job e responde na hora com o job_id, sem esperar o download. diarize separa quem falou."
-              : "Creates the job and answers right away with the job_id, without waiting for the download. diarize separates the speakers.",
+              ? "Cria o job e responde na hora com o job_id, sem esperar o download. diarize separa quem falou, quando a instalação tem esse recurso ligado."
+              : "Creates the job and answers right away with the job_id, without waiting for the download. diarize separates the speakers, when the installation has it enabled.",
           ],
           [
-            <C key="t">get_transcription_status</C>,
-            <C key="i">job_id</C>,
+            <ToolInputs key="t" tool="get_transcription_status" inputs="job_id" />,
             pt ? "Diz o estado, o progresso e o erro, se houver." : "Tells the state, the progress and the error, if any.",
           ],
           [
-            <C key="t">get_transcription_result</C>,
-            <span key="i">
-              <C>job_id</C>, <C>format</C>, <C>offset</C>?, <C>max_chars</C>?
-            </span>,
+            <ToolInputs key="t" tool="get_transcription_result" inputs="job_id, format, offset?, max_chars?" />,
             pt
               ? "Devolve o texto em txt, markdown, srt ou vtt. Um texto longo vem em partes: next_offset diz onde continua."
               : "Returns the text as txt, markdown, srt or vtt. A long text comes in parts: next_offset tells where it continues.",
@@ -132,24 +134,24 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
           pt
             ? [
                 "O endereço tem de entregar o arquivo de mídia, por http ou https, num host público. Página com player, YouTube, Google Drive e Dropbox não funcionam.",
-                "Por padrão, até 50 MB de áudio ou 500 MB de vídeo.",
+                "Por padrão, até 50 MB de áudio ou 500 MB de vídeo, com até 1 hora de duração. A instalação pode mudar esses valores.",
                 <>
                   Arquivo do seu computador não passa pelo MCP: envie por <C>POST /transcribe</C>.
                 </>,
-                "Cada key cria até 60 transcrições por hora e faz até 120 pedidos por minuto, por padrão. Cada chamada de tool gasta ao menos dois pedidos.",
-                "Os downloads de uma conta são feitos um por vez; os outros esperam na fila.",
-                "Cada leitura traz 40.000 caracteres, ou até 100.000 com max_chars.",
+                "Por padrão, cada key faz até 60 pedidos de transcrição por hora, contando os repetidos e os recusados, e até 120 pedidos de qualquer tipo por minuto. Cada chamada de tool gasta ao menos dois pedidos.",
+                "Os downloads de uma conta são feitos um por vez; os outros esperam na fila, por até 2 horas.",
+                "Cada leitura traz 40.000 caracteres, ou até 100.000 com max_chars. O cliente pode cortar uma leitura grande antes disso: no Claude Code, prefira o padrão.",
                 "Repetir o mesmo pedido enquanto o job está em andamento, ou até 10 minutos depois de criado, devolve o mesmo job. Se ele falhou ou foi cancelado, cria outro.",
               ]
             : [
                 "The URL must serve the media file, over http or https, from a public host. Pages with a player, YouTube, Google Drive and Dropbox do not work.",
-                "By default, up to 50 MB of audio or 500 MB of video.",
+                "By default, up to 50 MB of audio or 500 MB of video, and up to 1 hour long. The installation can change these values.",
                 <>
                   A file on your computer does not go through MCP: send it with <C>POST /transcribe</C>.
                 </>,
-                "By default, each key creates up to 60 transcriptions per hour and makes up to 120 requests per minute. Each tool call uses at least two requests.",
-                "The downloads of an account run one at a time; the others wait in the queue.",
-                "Each read returns 40,000 characters, or up to 100,000 with max_chars.",
+                "By default, each key makes up to 60 transcription requests per hour, counting repeated and refused ones, and up to 120 requests of any kind per minute. Each tool call uses at least two requests.",
+                "The downloads of an account run one at a time; the others wait in the queue, for up to 2 hours.",
+                "Each read returns 40,000 characters, or up to 100,000 with max_chars. The client may cut a large read before that: in Claude Code, prefer the default.",
                 "Repeating the same request while the job is in progress, or within 10 minutes of its creation, returns the same job. If it failed or was cancelled, another one is created.",
               ]
         }
@@ -163,13 +165,13 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
                 "Quem tem a key lê todas as transcrições da conta, não só as criadas pelo MCP. O projeto vinculado não limita a leitura. Use uma key por cliente e revogue a que vazar: o corte vale no pedido seguinte.",
                 "O texto lido vai para o provedor do cliente de IA e segue as regras de privacidade dele.",
                 "Uma gravação pode conter frases que parecem ordens para o agente. Trate o texto como conteúdo, não como instrução, e confira o endereço antes de aprovar uma nova transcrição: um agente enganado pode pôr trechos de outra transcrição nele.",
-                "Prefira links que expiram logo, se a mídia não for pública.",
+                "Se a mídia não for pública, use um link que expira, com prazo suficiente para a espera na fila.",
               ]
             : [
                 "Whoever has the key can read every transcription of the account, not only those created through MCP. The bound project does not limit reading. Use one key per client and revoke a leaked one: it stops working on the next request.",
                 "The text that is read goes to the provider of the AI client and follows its privacy rules.",
                 "A recording can contain sentences that look like orders to the agent. Treat the text as content, not as instructions, and check the URL before approving a new transcription: a deceived agent could put parts of another transcription in it.",
-                "Prefer links that expire soon if the media is not public.",
+                "If the media is not public, use a link that expires, with enough time for the wait in the queue.",
               ]
         }
       />
@@ -209,10 +211,18 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
             pt ? "Use um endereço http ou https completo, sem usuário e senha, com até 2048 caracteres." : "Use a full http or https URL, without a user name and password, up to 2048 characters.",
           ],
           [
+            <span key="c" className="space-y-1">
+              <C>INVALID_TRANSCRIPTION_OPTIONS</C> <C>DIARIZATION_NOT_READY</C>
+            </span>,
+            pt
+              ? "Se o pedido separa falantes, esta instalação não tem o recurso ligado ou pronto. Peça de novo sem diarize."
+              : "If the request separates speakers, this installation does not have it enabled or ready. Ask again without diarize.",
+          ],
+          [
             pt ? "O job falhou" : "The job failed",
             pt
-              ? "Leia o erro em get_transcription_status. Os motivos comuns são endereço que não abre ou não é público, arquivo grande demais e conteúdo que não é áudio nem vídeo."
-              : "Read the error in get_transcription_status. Common reasons are a URL that does not open or is not public, a file that is too large, and content that is neither audio nor video.",
+              ? "Leia o erro em get_transcription_status. Os motivos comuns são endereço que não abre ou não é público, arquivo grande ou longo demais e conteúdo que não é áudio nem vídeo."
+              : "Read the error in get_transcription_status. Common reasons are a URL that does not open or is not public, a file that is too large or too long, and content that is neither audio nor video.",
           ],
         ]}
       />

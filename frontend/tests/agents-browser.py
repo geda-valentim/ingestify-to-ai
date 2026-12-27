@@ -46,6 +46,7 @@ async def main():
   assert await signal.evaluate('(e)=>getComputedStyle(e).animationPlayState')=='running'
   await page.locator('summary').filter(has_text='Can I use MCP?').click()
   assert 'Yes, for transcription' in await page.locator('details[open]').inner_text()
+  assert await page.get_by_role('link',name='Connect an MCP client').get_attribute('href')=='/docs/mcp'
   await page.locator('summary').filter(has_text='Does a project-bound API key isolate an agent?').click()
   assert 'not a separate authorization boundary' in await page.locator('details[open]').filter(has_text='Does a project-bound').inner_text()
   OUT.mkdir(parents=True,exist_ok=True)
@@ -78,6 +79,7 @@ async def main():
   assert await page.get_by_role('link',name='Read the documentation',exact=False).get_attribute('href')=='/docs'
   await page.locator('summary').filter(has_text='Can I use MCP?').click()
   assert 'Yes, for transcription' in await page.locator('details[open]').inner_text()
+  assert await page.get_by_role('link',name='Connect an MCP client').get_attribute('href')=='/docs/mcp'
   assert '/agents' in await (await page.request.get(URL+'/sitemap.xml')).text()
   assert '/agents' in await (await page.request.get(URL+'/llms.txt')).text()
   await nojs.close()
