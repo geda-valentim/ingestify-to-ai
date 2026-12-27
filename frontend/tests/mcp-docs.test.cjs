@@ -24,6 +24,8 @@ assert.equal(
 
 assert.equal(installationMcpUrl("https://files.example.com/api/"), "https://files.example.com/api/mcp");
 assert.equal(installationMcpUrl("http://localhost:3001/api"), "http://localhost:3001/api/mcp");
+assert.equal(installationMcpUrl("http://127.0.0.1:3001/api//"), "http://127.0.0.1:3001/api/mcp");
+assert.equal(installationMcpUrl("http://[::1]:3001/api"), "http://[::1]:3001/api/mcp");
 for (const url of [undefined, "", "/api", "api", "http://localhost:8000", "https://api.example.com", "https://example.com/myapi", "http://files.example.com/api",
   "https://user:pass@files.example.com/api", "https://files.example.com?x=1/api", "https://files.example.com/api?x=1", "https://files.example.com/api#x", "ftp://files.example.com/api"]) assert.equal(installationMcpUrl(url), null, url);
 
@@ -35,12 +37,12 @@ const warnings = {
   en: ["every member uses it", "never send the key of one to the other", "can read every transcription of the account", "goes to the provider of the AI client",
     "not as instructions", "plain text", "ChatGPT is not supported",
     "up to 1 hour long", "60 transcription requests per hour", "120 requests of any kind per minute", "40,000", "100,000", "10 minutes",
-    "when the installation has it enabled", "terminal history", "check the URL before approving", "in the queue, for up to 2 hours", "waited in it for more than 2 hours",
+    "when the installation has it enabled", "terminal history", "check the URL before approving", "in the queue, for up to 2 hours", "a wait of more than 2 hours in the queue",
     "401 The key is missing", "403 The key is not a transcription key", "429 The key reached a limit. Wait up to a minute", "503 Ingestify is down"],
   pt: ["todos os membros usam essa mesma key", "nunca envie a key de uma para a outra", "lê todas as transcrições da conta", "vai para o provedor do cliente de IA",
     "não como instrução", "texto puro", "O ChatGPT não é compatível",
     "até 1 hora de duração", "60 pedidos de transcrição por hora", "120 pedidos de qualquer tipo por minuto", "40.000", "100.000", "10 minutos",
-    "quando a instalação tem esse recurso ligado", "histórico do terminal", "confira o endereço antes de aprovar", "na fila, por até 2 horas", "esperou mais de 2 horas",
+    "quando a instalação tem esse recurso ligado", "histórico do terminal", "confira o endereço antes de aprovar", "na fila, por até 2 horas", "espera de mais de 2 horas na fila",
     "401 A key falta", "403 A key não é de transcrição", "429 A key atingiu um limite. Espere até um minuto", "503 O Ingestify está fora do ar"],
 };
 for (const lang of ["en", "pt"]) {
@@ -69,7 +71,9 @@ assert.match(faq, /Can I use MCP\?.*Yes, for transcription\..*if an organization
       assert.ok(body.includes(note) && body.includes(claudeCodeCommand(EXAMPLE_MCP_URL, lang === "pt" ? "SUA_CHAVE" : "YOUR_KEY")), `${apiUrl} ${lang}`);
       assert.doesNotMatch(body, /dev\.ingestify\.ai|localhost/, `${apiUrl} ${lang}`);
     }
-    assert.ok((await unknown.GET().text()).includes(`/docs/mcp): ${EXAMPLE_MCP_URL}, an example: use the host of your installation (`), apiUrl);
+    const file = await unknown.GET().text();
+    assert.doesNotMatch(file, /:\/\/[^)\s]*\/docs\/mcp|dev\.ingestify\.ai\/api\/mcp/, apiUrl);
+    assert.ok(file.includes(`(/docs/mcp): ${EXAMPLE_MCP_URL}, an example: use the host of your installation (`), apiUrl);
   }
   console.log("mcp-docs ok");
 })();

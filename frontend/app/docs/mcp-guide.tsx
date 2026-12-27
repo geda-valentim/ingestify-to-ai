@@ -246,14 +246,14 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
           [
             <C key="c">QUEUE_UNAVAILABLE</C>,
             pt
-              ? "A fila não aceitou o pedido, ou o job esperou mais de 2 horas nela. Peça a transcrição de novo mais tarde."
-              : "The queue did not accept the request, or the job waited in it for more than 2 hours. Ask for the transcription again later.",
+              ? "A fila não aceitou o pedido. Peça a transcrição de novo mais tarde."
+              : "The queue did not accept the request. Ask for the transcription again later.",
           ],
           [
             pt ? "O job falhou" : "The job failed",
             pt
-              ? "Leia o erro em get_transcription_status. Os motivos comuns são endereço que não abre ou não é público, arquivo grande ou longo demais e conteúdo que não é áudio nem vídeo."
-              : "Read the error in get_transcription_status. Common reasons are a URL that does not open or is not public, a file that is too large or too long, and content that is neither audio nor video.",
+              ? "Leia o erro em get_transcription_status. Os motivos comuns são endereço que não abre ou não é público, arquivo grande ou longo demais, conteúdo que não é áudio nem vídeo e espera de mais de 2 horas na fila. Neste último caso, peça de novo mais tarde."
+              : "Read the error in get_transcription_status. Common reasons are a URL that does not open or is not public, a file that is too large or too long, content that is neither audio nor video, and a wait of more than 2 hours in the queue. In this last case, ask again later.",
           ],
         ]}
       />
