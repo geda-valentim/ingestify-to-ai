@@ -16,11 +16,17 @@ _NOT_MEDIA_TYPES = frozenset({
     "text/html", "application/xhtml+xml", "application/pdf", "application/zip", "application/dash+xml",
     "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl",
 })
-_EXTENSION_OF_TYPE = {
-    "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/aac": "aac",
-    "audio/wav": "wav", "audio/x-wav": "wav", "audio/flac": "flac", "audio/ogg": "ogg", "audio/opus": "opus",
-    "audio/webm": "webm", "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
-    "video/x-matroska": "mkv", "video/x-msvideo": "avi", "video/mpeg": "mpg",
+# The name a download is stored and checked under. It has no extension FFmpeg knows: given one
+# and a content it does not recognise, FFmpeg takes the extension's word, and a page is an MP3
+DOWNLOAD_NAME = "source.download"
+# type -> (extension, container)
+_BY_TYPE = {
+    "audio/mpeg": ("mp3", "mp3"), "audio/mp3": ("mp3", "mp3"), "audio/mp4": ("m4a", "mov"),
+    "audio/x-m4a": ("m4a", "mov"), "audio/aac": ("aac", "aac"), "audio/wav": ("wav", "wav"),
+    "audio/x-wav": ("wav", "wav"), "audio/flac": ("flac", "flac"), "audio/ogg": ("ogg", "ogg"),
+    "audio/opus": ("opus", "ogg"), "audio/webm": ("webm", "matroska"), "video/mp4": ("mp4", "mov"),
+    "video/webm": ("webm", "matroska"), "video/quicktime": ("mov", "mov"),
+    "video/x-matroska": ("mkv", "matroska"), "video/x-msvideo": ("avi", "avi"), "video/mpeg": ("mpg", "mpeg"),
 }
 # container -> (extension, MIME subtype), for what the address and the server leave unsaid; the
 # other containers of shared.media_containers go by _PLAIN. The transcribers go by the extension
@@ -31,7 +37,6 @@ _BY_CONTAINER = {
     "live_flv": ("flv", "x-flv"), "mpeg": ("mpg", "mpeg"), "mpegts": ("ts", "mp2t"),
 }
 _PLAIN = ("wav", "wav")
-UNKNOWN_EXTENSION = "bin"
 # Of this machine, not of the file: worth another attempt. A damaged file can give ENOMEM too,
 # and then costs the attempts; the opposite mistake would refuse a good recording for good
 _OUR_FAILURES = frozenset({errno.ENOMEM, errno.EMFILE, errno.ENFILE})
@@ -76,22 +81,27 @@ def download_limit_mb(content_type: str) -> int:
 
 
 def file_name(url: str, content_type: str) -> str:
-    """source.<ext>, the extension from a closed list: nothing else of the URL reaches a path"""
+    """
+    source.<ext>, the extension from a closed list: nothing else of the URL reaches a path.
+    DOWNLOAD_NAME when neither tells the extension: inspect() takes it from the content.
+    """
     extension = Path(unquote(urlsplit(url).path)).suffix.lower().lstrip(".")
     if extension not in MEDIA_EXTENSIONS:
-        extension = _EXTENSION_OF_TYPE.get(content_type, UNKNOWN_EXTENSION)
-    return f"source.{extension}"
+        extension, _ = _BY_TYPE.get(content_type, (None, None))
+    return f"source.{extension}" if extension else DOWNLOAD_NAME
 
 
-def inspect(path: Path, content_type: str) -> MediaFile:
+def inspect(folder: Path, name: str, content_type: str) -> MediaFile:
     """
-    Open the file once, by its path and final name, as the transcription will. The content
-    decides what it is; `content_type`, what the server said, only names it when it agrees.
+    Open DOWNLOAD_NAME of `folder` once, by its path, and rename it to `name` (file_name) when
+    it is media. The content alone decides what it is; `content_type`, what the server said,
+    is kept only when it agrees.
     """
     import av
 
     # Read whole before it is opened: a disk that fails says so here, while FFmpeg gives the
     # same error for a file that was cut
+    path = folder / DOWNLOAD_NAME
     size = path.stat().st_size
     with open(path, "rb") as f:
         checksum = hashlib.file_digest(f, "sha256").hexdigest()
@@ -112,10 +122,10 @@ def inspect(path: Path, content_type: str) -> MediaFile:
     if size > limit_mb(not has_video) * 1024 * 1024:
         raise MediaTooLarge(limit_mb(not has_video))
     extension, subtype = _BY_CONTAINER.get(container_name, _PLAIN)
-    if path.suffix == f".{UNKNOWN_EXTENSION}":
-        path = path.rename(path.with_suffix(f".{extension}"))
-    agrees = content_type in _EXTENSION_OF_TYPE and content_type.startswith(f"{kind}/")
-    return MediaFile(path, kind, content_type if agrees else f"{kind}/{subtype}", size, checksum)
+    if name == DOWNLOAD_NAME:
+        name = f"source.{extension}"
+    agrees = content_type.startswith(f"{kind}/") and _BY_TYPE.get(content_type, ("", ""))[1] == container_name
+    return MediaFile(path.rename(folder / name), kind, content_type if agrees else f"{kind}/{subtype}", size, checksum)
 
 
 def _is_cover(stream) -> bool:
