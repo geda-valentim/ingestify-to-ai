@@ -163,9 +163,19 @@ def test_captions_of_a_superseded_remote_attempt_mark_nothing(world, writes):  #
     assert len(seen) > 6 and set(seen) == {(None, 0)}
 
 
+def test_an_empty_batch_of_captions_marks_nothing(monkeypatch):
+    marked = []
+    monkeypatch.setattr(transcription_marker, "mark", lambda job_id, **_k: marked.append(job_id))
+    captions = transcription_marker.on_segments("j", lambda segments: None)
+    captions([])
+    assert marked == []
+    captions([{"text": "a"}])
+    assert marked == ["j"]
+
+
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_a_resumed_remote_attempt_marks_again_from_its_own_captions(world, writes, provider):  # noqa: F811
-    """A worker died after its first captions, and its write was lost with it"""
+    """A worker died before any caption arrived: the one that resumes the call writes the marker"""
     item, usage_id = place_remote(world)
     job_id = as_upload(world, item, provider)
     account = world.fake.account(TOKEN_ID)

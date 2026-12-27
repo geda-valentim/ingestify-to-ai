@@ -141,6 +141,20 @@ def test_the_same_request_from_any_other_key_updates_the_job(api):
     assert api.minio[-1] == ("delete", original) and not (api.local / job_id).exists()
 
 
+def test_a_repetition_does_not_send_again_a_webhook_that_failed(api):
+    job_id = api.created(**FULL)
+    api.edit(job_id, status=JobStatus.COMPLETED)
+    with api.world.Session() as db:
+        failed = {**db.get(Job, job_id).webhook_state, "status": "failed"}
+    api.edit(job_id, webhook_state=failed)
+    api.hooks.clear()
+    before = api.snapshot()
+    assert api.ask(**FULL).json()["job_id"] == job_id
+    assert api.hooks == [] and api.snapshot() == before
+    assert api.ask(PLAIN, **FULL).json()["job_id"] == job_id
+    assert len(api.hooks) == 1  # any other key does
+
+
 def test_a_plain_repetition_needs_only_what_it_asks_for(api):
     job_id = api.created(tags="a,b", callback_url=HOOK)
     for data in ({}, {"tags": "b"}, {"output_format": "markdown"}):
