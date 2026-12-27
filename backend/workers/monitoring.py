@@ -88,14 +88,8 @@ def _fail_stuck_job(job_id: str, redis_client) -> bool:
         db.close()
 
     try:
-        redis_client.set_job_status(
-            job_id=job_id,
-            job_type=(job_type or "main").lower(),
-            status="failed",
-            progress=0,
-            error=error_message,
-            completed_at=datetime.utcnow()
-        )
+        redis_client.set_job_status(job_id=job_id, job_type=(job_type or "main").lower(), status="failed", progress=0,
+                                    error=error_message, completed_at=datetime.utcnow())
     except Exception as e:
         logger.error(f"[MONITORING] Failed to update stuck job {job_id} in Redis: {e}")
 
@@ -303,8 +297,8 @@ def detect_stuck_jobs():
     logger.info(f"[MONITORING] Starting stuck job detection (threshold: {settings.monitoring_stuck_job_threshold_minutes}min)")
 
     redis_client = get_redis_client()
-    stuck_jobs_count = 0
-    stuck_pages_count = 0
+    stuck_jobs_count = stuck_pages_count = 0
+    failed_jobs = []
 
     # 1. Detect stuck JOBS
     stuck_jobs = get_stuck_jobs(
@@ -317,6 +311,7 @@ def detect_stuck_jobs():
         try:
             if _fail_stuck_job(job_id, redis_client):
                 stuck_jobs_count += 1
+                failed_jobs.append(job_id)
         except Exception as e:
             logger.error(f"[MONITORING] Error processing stuck job {job_id}: {e}")
 
@@ -326,6 +321,7 @@ def detect_stuck_jobs():
         try:
             if _fail_orphaned_pending_job(job_id, redis_client, settings.monitoring_pending_job_timeout_minutes):
                 orphaned_count += 1
+                failed_jobs.append(job_id)
         except Exception as e:
             logger.error(f"[MONITORING] Error processing orphaned pending job {job_id}: {e}")
 
@@ -354,6 +350,10 @@ def detect_stuck_jobs():
     logger.info(f"[MONITORING] Stuck job detection complete: {stuck_jobs_count} jobs, {stuck_pages_count} pages, "
                 f"{orphaned_count} orphaned pending jobs marked as failed")
 
+    # Last: with the storage down it only waits (as purge_source does, above, for the jobs that ask for it)
+    from shared.audio_originals import delete_unrecorded_originals
+
+    delete_unrecorded_originals(failed_jobs, SessionLocal)
     return {
         "stuck_jobs_detected": stuck_jobs_count,
         "stuck_pages_detected": stuck_pages_count,

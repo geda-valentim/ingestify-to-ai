@@ -449,8 +449,8 @@ def test_without_redis_the_alert_is_skipped_not_repeated(world, no_alerts, caplo
 def monitor(world, monkeypatch):
     from workers import figure_tasks, monitoring
 
-    broker = fakeredis.FakeRedis()
-    purged = []
+    broker, purged = fakeredis.FakeRedis(), []
+    monkeypatch.setattr("shared.audio_originals.delete_unrecorded_originals", lambda *a: None)  # no storage here
     monkeypatch.setattr(monitoring, "SessionLocal", world.Session)
     monkeypatch.setattr(monitoring, "get_redis_client", lambda: world.redis)
     monkeypatch.setattr(monitoring, "_purge_source_if_requested", purged.append)
