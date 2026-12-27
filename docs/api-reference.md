@@ -497,8 +497,9 @@ gravada com o job nem aparece nas respostas.
 
 ## Pedido repetido
 O mesmo pedido (URL, projeto e opções) devolve o job que já existe, sem mudá-lo, com
-`duplicate: true`, enquanto ele não termina ou se foi criado há menos de 10 minutos. Um
-job que falhou ou foi cancelado não conta: o reenvio cria outro.
+`duplicate: true`, enquanto ele não termina ou se foi criado há menos de 10 minutos. `name`,
+pasta e `service_tier` não contam: valem os do job que já existe. Um job que falhou ou foi
+cancelado não conta: o reenvio cria outro.
 
 ## Erros
 Toda recusa traz um `code`. Um campo desconhecido responde 422.
@@ -509,7 +510,7 @@ Content-Type: `application/json`. Esquema: [TranscribeUrlRequest](#model-transcr
 
 | Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- |
-| `url` | sim | string |  | URL http(s) pública do arquivo de áudio ou vídeo, até 2048 caracteres. Tem de entregar o próprio arquivo, não uma página com player |
+| `url` | sim | string |  | URL http(s) pública do arquivo de áudio ou vídeo, até 2048 caracteres. Tem de entregar o próprio arquivo, não uma página com player. A query e o fragmento não são gravados no job; o resto da URL é, inclusive um token que esteja no caminho |
 | `name` | não | string / null |  | Nome de identificação (padrão: nome do arquivo na URL) |
 | `tags` | não | array de string / null |  | Tags do job. Viram minúsculas |
 | `language` | não | string / null |  | Código do idioma (ex.: 'pt'). Omitido: detecta |
@@ -521,7 +522,7 @@ Content-Type: `application/json`. Esquema: [TranscribeUrlRequest](#model-transcr
 | `diarize` | não | boolean / null |  | Identificar falantes; omitido usa o padrão do servidor |
 | `min_speakers` | não | integer / null |  |  |
 | `max_speakers` | não | integer / null |  |  |
-| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão: o da API key, senão `standard`), `standard`, `priority` ou `flex`. `priority` exige permissão (403 `SERVICE_TIER_NOT_ALLOWED`). A resposta diz o aplicado |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -18477,7 +18478,7 @@ Esquema JSON completo:
 
 | Campo | Obrigatório | Tipo | Padrões/limites | Descrição |
 | --- | --- | --- | --- | --- |
-| `url` | sim | string |  | URL http(s) pública do arquivo de áudio ou vídeo, até 2048 caracteres. Tem de entregar o próprio arquivo, não uma página com player |
+| `url` | sim | string |  | URL http(s) pública do arquivo de áudio ou vídeo, até 2048 caracteres. Tem de entregar o próprio arquivo, não uma página com player. A query e o fragmento não são gravados no job; o resto da URL é, inclusive um token que esteja no caminho |
 | `name` | não | string / null |  | Nome de identificação (padrão: nome do arquivo na URL) |
 | `tags` | não | array de string / null |  | Tags do job. Viram minúsculas |
 | `language` | não | string / null |  | Código do idioma (ex.: 'pt'). Omitido: detecta |
@@ -18489,7 +18490,7 @@ Esquema JSON completo:
 | `diarize` | não | boolean / null |  | Identificar falantes; omitido usa o padrão do servidor |
 | `min_speakers` | não | integer / null |  |  |
 | `max_speakers` | não | integer / null |  |  |
-| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`. |
+| `service_tier` | não | string / null | default="auto" | Nível de serviço: `auto` (padrão: o da API key, senão `standard`), `standard`, `priority` ou `flex`. `priority` exige permissão (403 `SERVICE_TIER_NOT_ALLOWED`). A resposta diz o aplicado |
 | `project` | não | string / null |  | Nome do projeto (obrigatório, a menos que a API key esteja vinculada a um projeto). É criado se não existir; grafias equivalentes ('Reunião', ' reuniao ') são o mesmo projeto. |
 | `project_id` | não | string / null |  | ID de um projeto existente (alternativa a 'project'; nunca cria). |
 | `folder` | não | string / null |  | Nome da pasta dentro do projeto (opcional; criada se não existir; sem '/'). |
@@ -18503,7 +18504,7 @@ Esquema JSON completo:
     "url": {
       "type": "string",
       "title": "Url",
-      "description": "URL http(s) pública do arquivo de áudio ou vídeo, até 2048 caracteres. Tem de entregar o próprio arquivo, não uma página com player"
+      "description": "URL http(s) pública do arquivo de áudio ou vídeo, até 2048 caracteres. Tem de entregar o próprio arquivo, não uma página com player. A query e o fragmento não são gravados no job; o resto da URL é, inclusive um token que esteja no caminho"
     },
     "name": {
       "anyOf": [
@@ -18629,7 +18630,7 @@ Esquema JSON completo:
         }
       ],
       "title": "Service Tier",
-      "description": "Nível de serviço: `auto` (padrão), `standard`, `priority` ou `flex`. `auto` usa o padrão da API key (`default_service_tier`) e, sem ele, `standard`. `priority` exige a permissão `engines.service_tier.priority` (403 `SERVICE_TIER_NOT_ALLOWED`); `flex` só é aceito sem espera (`wait=false`; senão 422 `SERVICE_TIER_REQUIRES_ASYNC`). Valor fora da lista: 422 `SERVICE_TIER_INVALID`. Enquanto os níveis estão desligados no servidor, todo pedido válido é processado como `standard`; a resposta traz o pedido em `service_tier_requested` e o aplicado em `service_tier`.",
+      "description": "Nível de serviço: `auto` (padrão: o da API key, senão `standard`), `standard`, `priority` ou `flex`. `priority` exige permissão (403 `SERVICE_TIER_NOT_ALLOWED`). A resposta diz o aplicado",
       "default": "auto"
     },
     "project": {
