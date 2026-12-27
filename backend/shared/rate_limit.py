@@ -2,9 +2,9 @@
 Fixed-window rate limiting backed by Redis
 
 Used to slow down online password guessing / credential stuffing on the
-authentication endpoints. If Redis is unavailable the limiter fails open
-(requests are allowed and a warning is logged) so an outage does not lock
-everyone out.
+authentication endpoints, and to bound what one scoped API key can ask for. If Redis
+is unavailable the limiter fails open (requests are allowed and a warning is logged)
+so an outage does not lock everyone out, unless the caller asks for `required`.
 """
 import logging
 from typing import Optional
@@ -50,8 +50,11 @@ def _increment(redis, key: str, window_seconds: int) -> int:
     return count
 
 
-def hit(bucket: str, identity: str, limit: int, window_seconds: int) -> None:
-    """Count one request for (bucket, identity); raise 429 once `limit` is exceeded in the window"""
+def hit(bucket: str, identity: str, limit: int, window_seconds: int, *, required: bool = False) -> None:
+    """
+    Count one request for (bucket, identity); raise 429 once `limit` is exceeded in the
+    window. `required`: a request that cannot be counted is refused (503), not allowed.
+    """
     key = f"{KEY_PREFIX}:{bucket}:{identity}"
     try:
         redis = _redis()
@@ -62,6 +65,9 @@ def hit(bucket: str, identity: str, limit: int, window_seconds: int) -> None:
     except HTTPException:
         raise
     except Exception as e:
+        if required:
+            logger.error(f"Rate limiter unavailable ({bucket}), refusing request: {e}")
+            raise api_error(503, "QUEUE_UNAVAILABLE") from None
         logger.warning(f"Rate limiter unavailable ({bucket}), allowing request: {e}")
 
 

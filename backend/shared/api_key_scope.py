@@ -13,9 +13,9 @@ used (shared/iam/key_scopes.py), and an unknown one permits nothing.
 """
 
 import logging
-from typing import Optional, Tuple
+from typing import Dict, Iterable, Optional, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from shared.models import APIKey
@@ -23,7 +23,39 @@ from shared.models import APIKey
 logger = logging.getLogger(__name__)
 
 PREFIX = "scoped:"
+UNREADABLE = "unknown"  # permits nothing, and such a key is refused
 SCOPE = APIKey.__table__.c.scope
+
+
+def write(db, key: APIKey, scope: str) -> None:
+    """Give a key just added to the session its scope, in the same transaction (no commit)"""
+    db.flush()
+    db.execute(update(APIKey.__table__).where(APIKey.__table__.c.id == key.id).values(scope=scope))
+
+
+def available(db) -> bool:
+    """Whether the column can be read: without it no scoped key can be created"""
+    try:
+        db.execute(select(SCOPE).limit(0))
+        return True
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.error(f"Could not read api_keys.scope: {getattr(exc, 'orig', None) or exc}")
+        return False
+
+
+def scopes_of(db, keys: Iterable[APIKey]) -> Dict[str, str]:
+    """
+    {key id: scope} of the scoped keys among `keys`; the others are not in it. A scope
+    that is null or cannot be read is UNREADABLE, never absent: absent means a full key.
+    """
+    ids = [key.id for key in keys if key.key_hash.startswith(PREFIX)]
+    if not ids:
+        return {}
+    found = {}
+    if available(db):
+        found = dict(db.execute(select(APIKey.id, SCOPE).where(APIKey.id.in_(ids))).all())
+    return {key_id: found.get(key_id) or UNREADABLE for key_id in ids}
 
 
 def scoped_hash(key_hash: str) -> str:

@@ -1,17 +1,20 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 from uuid import UUID
 
 from api.deps import owned_project_or_404
-from api.iam_deps import Scope, authorized, require, visible
+from api.iam_deps import Scope, authenticated, authorized, require, visible
+from api.iam_deps.key_scope import request_key_scope
 from shared.database import get_db
 from shared.i18n import api_error
 from shared.models import User, APIKey, Project
 from shared.projects import InvalidNameError, get_or_create_project
-from shared import service_tiers
-from shared.schemas import APIKeyCreate, APIKeyResponse, APIKeyInfo, APIKeyProjectUpdate, ProjectRef
+from shared import api_key_scope, service_tiers
+from shared.api_key_schemas import APIKeyCreate, APIKeyInfo, APIKeyProjectUpdate, APIKeyResponse, CurrentAPIKey
+from shared.iam.decide import principal_for_user
+from shared.schemas import ProjectRef
 from shared.auth import (
     generate_api_key,
     hash_api_key,
@@ -35,24 +38,27 @@ def _bound_project(db: Session, key: APIKey, projects: Optional[Dict[str, Projec
     return project
 
 
-def _checked_default_tier(db: Session, user: User, value) -> Optional[str]:
+def _checked_default_tier(db: Session, user: User, value, scope: Optional[str] = None) -> Optional[str]:
     """
     A `default_service_tier` to store (spec 0025 §4.1): null, standard, priority or
     flex (422 SERVICE_TIER_INVALID otherwise). Storing priority needs the owner's
     engines.service_tier.priority (403 SERVICE_TIER_NOT_ALLOWED), whatever
     ENGINE_SERVICE_TIERS_ENABLED says: the key must not carry a tier its owner could
     not ask for once tiers are on. Every use checks the permission again.
+    `scope` is the key's: no scope holds that permission, so not even an
+    administrator stores priority in a scoped key (spec 0028).
     """
     try:
         tier = service_tiers.validate_stored(value)
     except service_tiers.ServiceTierError as exc:
         raise api_error(exc.status_code, exc.code) from None
-    if tier == service_tiers.PRIORITY and not service_tiers.can_request_priority(db, user):
+    if tier == service_tiers.PRIORITY and not service_tiers.can_request_priority(
+            db, user if scope is None else principal_for_user(user, credential="api_key", key_scope=scope)):
         raise api_error(403, service_tiers.NOT_ALLOWED)
     return tier
 
 
-def _key_info(key: APIKey, project: Optional[Project]) -> APIKeyInfo:
+def _key_info(key: APIKey, project: Optional[Project], scope: Optional[str]) -> APIKeyInfo:
     return APIKeyInfo(
         id=UUID(key.id),
         name=key.name,
@@ -62,6 +68,7 @@ def _key_info(key: APIKey, project: Optional[Project]) -> APIKeyInfo:
         created_at=key.created_at,
         project=_project_ref(project),
         default_service_tier=key.default_service_tier,
+        scope=scope,
     )
 
 
@@ -84,7 +91,8 @@ async def create_api_key(
       "name": "Production Server",
       "expires_in_days": 30,  // optional, null = never expires
       "project": "Transcrições automáticas",  // optional: name (get-or-add) or "project_id"
-      "default_service_tier": "flex"  // optional: standard | priority | flex (what service_tier=auto means)
+      "default_service_tier": "flex",  // optional: standard | priority | flex (what service_tier=auto means)
+      "scope": "transcription"  // optional: a key that only creates and reads transcriptions
     }
     ```
 
@@ -103,6 +111,14 @@ async def create_api_key(
     }
     ```
 
+    ## Scope:
+    Without `scope` the key can do everything you can. With `scope=transcription` it only
+    calls `POST /transcribe`, `GET /jobs`, `GET /jobs/{job_id}` (and `/result`,
+    `/transcript/partial`), `GET /tags` and `GET /api-keys/current`, and reads every
+    transcription of the account, nothing else (403 `API_KEY_SCOPE_DENIED`). It uses only
+    projects and folders that exist, and its requests are limited (429, `Retry-After`).
+    The scope cannot be changed later.
+
     ## Important:
     - The `api_key` is shown ONLY ONCE during creation
     - Save it immediately - you won't be able to see it again
@@ -111,11 +127,14 @@ async def create_api_key(
     ## Errors:
     - 401: Not authenticated
     - 403 `SERVICE_TIER_NOT_ALLOWED`: `default_service_tier=priority` without the
-      `engines.service_tier.priority` permission
+      `engines.service_tier.priority` permission, or in a key with a scope
     - 422 `SERVICE_TIER_INVALID`: `default_service_tier` is not standard, priority or flex
+    - 503 `DATABASE_UNAVAILABLE`: scopes are not available on this server yet
     """
     # Checked before anything is written (the project get-or-add below commits)
-    default_service_tier = _checked_default_tier(db, current_user, key_data.default_service_tier)
+    default_service_tier = _checked_default_tier(db, current_user, key_data.default_service_tier, key_data.scope)
+    if key_data.scope is not None and not api_key_scope.available(db):
+        raise api_error(503, "DATABASE_UNAVAILABLE")
     # Bound project, resolved before anything else is written (get-or-add commits)
     project = None
     project_name = (key_data.project or "").strip() or None
@@ -133,6 +152,8 @@ async def create_api_key(
     # Generate API key
     plain_key = generate_api_key()
     key_hash = hash_api_key(plain_key)
+    if key_data.scope is not None:
+        key_hash = api_key_scope.scoped_hash(key_hash)
 
     # Calculate expiration
     expires_at = None
@@ -151,6 +172,8 @@ async def create_api_key(
     )
 
     db.add(new_key)
+    if key_data.scope is not None:
+        api_key_scope.write(db, new_key, key_data.scope)
     db.commit()
     db.refresh(new_key)
 
@@ -163,6 +186,7 @@ async def create_api_key(
         created_at=new_key.created_at,
         project=_project_ref(_bound_project(db, new_key)),
         default_service_tier=new_key.default_service_tier,
+        scope=key_data.scope,
     )
 
 
@@ -200,7 +224,30 @@ async def list_api_keys(
     keys = db.query(APIKey).filter(scope.predicate).all()
     projects = {p.id: p for p in db.query(Project).filter(scope.of(Project))}
 
-    return [_key_info(key, _bound_project(db, key, projects)) for key in keys]
+    scopes = api_key_scope.scopes_of(db, keys)
+
+    return [_key_info(key, _bound_project(db, key, projects), scopes.get(key.id)) for key in keys]
+
+
+@router.get("/current", summary="A API key deste pedido", response_model=CurrentAPIKey)
+def current_api_key(
+    request: Request,
+    _user: User = Depends(authenticated()),
+    db: Session = Depends(get_db),
+):
+    """
+    The API key that made this request: its scope, its project and when it expires.
+    The key itself is not returned.
+
+    ## Errors:
+    - 400 `API_KEY_REQUIRED`: the request used a login session, not an API key
+    - 401: Not authenticated
+    """
+    key = request.state.api_key
+    if key is None:
+        raise api_error(400, "API_KEY_REQUIRED")
+    return CurrentAPIKey(id=UUID(key.id), name=key.name, scope=request_key_scope(request),
+                         project=_project_ref(_bound_project(db, key)), expires_at=key.expires_at)
 
 
 @router.patch("/{key_id}", summary="Vincular API key a um projeto ou mudar seu nível de serviço",
@@ -227,14 +274,16 @@ async def update_api_key_project(
 
     ## Errors:
     - 403 `SERVICE_TIER_NOT_ALLOWED`: `priority` without the
-      `engines.service_tier.priority` permission
+      `engines.service_tier.priority` permission, or in a key with a scope
     - 404: API key or project not found (or not yours)
     - 422 `SERVICE_TIER_INVALID`: not standard, priority or flex
+    - 422: `scope` was sent (it cannot be changed)
     """
     changes = body.model_fields_set
+    scope = api_key_scope.scopes_of(db, [key]).get(key.id)
     if "default_service_tier" in changes:
         # The permission is the key owner's: the requests made with it run as the owner
-        key.default_service_tier = _checked_default_tier(db, db.get(User, key.user_id), body.default_service_tier)
+        key.default_service_tier = _checked_default_tier(db, db.get(User, key.user_id), body.default_service_tier, scope)
     if "project_id" in changes:
         project_id = (body.project_id or "").strip() or None
         project = owned_project_or_404(db, project_id, current_user) if project_id else None
@@ -243,7 +292,7 @@ async def update_api_key_project(
         project = _bound_project(db, key)
     db.commit()
     db.refresh(key)
-    return _key_info(key, project)
+    return _key_info(key, project, scope)
 
 
 @router.delete("/{key_id}", summary="Revogar API key", status_code=status.HTTP_204_NO_CONTENT)
