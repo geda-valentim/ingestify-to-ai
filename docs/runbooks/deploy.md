@@ -126,7 +126,7 @@ Se for gerenciado, siga "Serviços gerenciados: re-registrar".
   A mensagem volta sozinha só depois de 4 h. Um admin pode devolvê-la antes, com
   `POST /admin/broker/unacked/{delivery_tag}/requeue`, quando ela aparecer em `last_check.orphans` de
   `GET /admin/broker/unacked`, uns 15 a 20 min depois da parada; antes disso a resposta é 409. Se o job
-  que baixava ainda não falhou, o download recomeça.
+  que baixava ainda não falhou, o download recomeça em até 2 min e conta como uma das 3 tentativas do job.
 
   Para reduzir a perda, confira logo antes se há download ativo (um que comece depois ainda pode ser
   cortado):
