@@ -93,9 +93,9 @@ const item = (fields) => render(ApiKeyListItem, { apiKey: key(fields), projects:
 for (const fields of [{}, { scope: null }]) assert.match(item(fields), />Full access</);
 assert.match(item({ scope: "transcription" }), />Transcription only</);
 assert.doesNotMatch(item({ scope: "transcription" }), /Full access/);
-assert.match(item({ scope: "unknown" }), />Unusable<.*refuses this key.*Revoke it and create another one.*aria-label="Revoke ci"/);
+assert.match(item({ scope: "unknown" }), />Unusable<.*and refuses it\. This may be temporary: reload the page.*If the message stays, revoke the key.*aria-label="Revoke ci"/);
 assert.doesNotMatch(item({ scope: "unknown" }), /Full access/);
-for (const scope of [undefined, null, "transcription", "search"]) assert.doesNotMatch(item({ scope }), /Unusable|refuses this key/);
+for (const scope of [undefined, null, "transcription", "search"]) assert.doesNotMatch(item({ scope }), /Unusable|refuses it/);
 assert.equal(apiKeyScopeLabel("search"), "Scope: search");
 assert.equal(apiKeyScopeLabel(""), "Scope: ");
 assert.match(item({}), />Never expires</);

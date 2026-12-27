@@ -39,7 +39,8 @@ export function ApiKeyListItem({
         </div>
         {unreadable && (
           <p className="text-sm text-destructive">
-            The API refuses this key because its access could not be read. Revoke it and create another one.
+            The API could not read the access of this key and refuses it. This may be temporary: reload the page in a few
+            minutes. If the message stays, revoke the key and create another one.
           </p>
         )}
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
