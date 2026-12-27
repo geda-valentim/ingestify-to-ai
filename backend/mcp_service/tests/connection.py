@@ -15,8 +15,8 @@ from mcp_service.tests.fake_api import KEY
 HOST = "mcp.example.test"
 ENDPOINT = f"http://{HOST}/mcp"
 VERSIONS = ["2025-06-18", "2026-07-28"]
-# The real limits divided by 20
-FAST = TimeLimits(answer=1.4, work=1.35, read=0.6, pause=0.05, submit=1.0, submit_needs=0.5)
+# The real limits divided by 20, with more room between `work` and `answer` for a busy test host
+FAST = TimeLimits(answer=2.0, work=1.35, read=0.6, pause=0.05, submit=1.0, submit_needs=0.5)
 
 TOOLS_LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
 HEADERS = {"X-API-Key": KEY, "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}

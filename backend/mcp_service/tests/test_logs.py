@@ -59,14 +59,18 @@ async def listening(app, **options):
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
-async def test_a_whole_conversation_over_sockets_leaves_no_content(mode, log):
+async def test_a_whole_conversation_over_sockets_leaves_no_content(mode, log, capfd, monkeypatch):
+    for name in ("HTTP_PROXY", "ALL_PROXY"):  # the service must not use the proxy of its environment
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+        monkeypatch.delenv("NO_PROXY", raising=False)
     api = FakeAPI()
     api.transcripts["txt"] = api.transcripts["markdown"] = SPOKEN * 3
     refused = Answer(422, {"code": "VALIDATION_ERROR", "detail": [
         {"loc": ["body", "url"], "msg": f"bad {MEDIA_URL}", "input": MEDIA_URL}]})
     async with listening(api, lifespan="off", access_log=False) as api_host:
         app = create_app(Settings(f"http://{api_host}", ["127.0.0.1:*"], limits=FAST))
-        async with listening(app, **UVICORN) as host, httpx2.AsyncClient(headers={"X-API-Key": KEY}) as http:
+        async with listening(app, **UVICORN) as host, httpx2.AsyncClient(
+                headers={"X-API-Key": KEY}, trust_env=False) as http:
             async with Client(streamable_http_client(f"http://{host}/mcp", http_client=http), mode=mode) as client:
                 assert not (await client.call_tool("transcribe_url", {"url": MEDIA_URL, "name": SPOKEN})).is_error
                 api.answers["POST /transcribe/url"] = [refused]
@@ -83,6 +87,8 @@ async def test_a_whole_conversation_over_sockets_leaves_no_content(mode, log):
                                      headers=HEADERS | {"Content-Type": "application/json"})
             assert broken.status_code == 400
     written = assert_clean(log)
+    printed = "".join(capfd.readouterr())
+    assert [secret for secret in SECRETS if secret in printed] == []
     # The libraries did speak, and the service said what an operator needs
     for source in ("httpx2", "httpcore2.http11", "mcp.server", "uvicorn.error"):
         assert f"DEBUG {source}" in written or f"INFO {source}" in written, source

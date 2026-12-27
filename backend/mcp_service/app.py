@@ -48,5 +48,6 @@ def create_app(settings: Settings, api_transport: httpx2.AsyncBaseTransport | No
         allowed_hosts=settings.allowed_hosts, allowed_origins=settings.allowed_origins)
     app = server.streamable_http_app(
         streamable_http_path=MCP_PATH, stateless_http=True, json_response=True, transport_security=security)
+    app.router.redirect_slashes = False  # a redirect would lose the prefix that the proxy takes out of the path
     app.add_middleware(KeyGate, api=api, security=security, limits=settings.limits)
     return app

@@ -92,6 +92,7 @@ async def test_only_a_200_that_names_the_scope_lets_a_key_in(said, expected):
     api = FakeAPI()
     api.answers[CURRENT] = [said]
     assert (await post(api)).status_code == expected
+    assert {sent.path for sent in api.calls} == {"/api-keys/current"}  # no redirect was followed with the key
 
 
 @pytest.mark.parametrize("sent, expected", [({"retry_after": "17"}, "17"), ({}, "60")])
@@ -169,6 +170,15 @@ async def test_the_trailing_slash_is_served_without_a_redirect():
         answer = await post(FakeAPI(), url=url)
         assert answer.status_code == 200
         assert len(answer.json()["result"]["tools"]) == 3
+
+
+@pytest.mark.parametrize("path", ["/", "/mcp//", "/mcp/x", "/healthz/", "//mcp"])
+async def test_no_other_path_is_served_or_redirected(path):
+    api = FakeAPI()
+    async with serving(api) as app, http_to(app) as http:
+        answer = await http.post(f"http://{HOST}{path}", json=TOOLS_LIST)
+    assert answer.status_code == 404
+    assert api.calls == []
 
 
 @pytest.mark.parametrize("method", ["GET", "DELETE", "OPTIONS"])

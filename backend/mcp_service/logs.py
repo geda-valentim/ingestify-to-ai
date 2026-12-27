@@ -46,6 +46,7 @@ def configure_logging(level: str, stream: TextIO | None = None) -> None:
     """One handler for the whole process. Libraries speak from WARNING up, or at DEBUG when asked."""
     handler = logging.StreamHandler(stream or sys.stderr)
     handler.setFormatter(ContentFreeFormatter())
+    logging.captureWarnings(True)
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel("DEBUG" if level == "DEBUG" else "WARNING")

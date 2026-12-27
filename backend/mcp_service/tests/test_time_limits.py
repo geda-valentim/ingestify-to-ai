@@ -1,4 +1,4 @@
-"""An API that is down, slow or restarting: CA17. The limits are the real ones divided by 20."""
+"""An API that is down, slow or restarting: CA17. The limits are those of connection.FAST."""
 
 import anyio
 import httpx2
@@ -88,6 +88,7 @@ async def test_a_read_has_two_attempts_and_only_when_the_failure_is_temporary(sa
         result = await call(app, "2025-06-18", monkeypatch, "get_transcription_status", {"job_id": JOB})
     assert result.is_error and "internal text" not in text_of(result)
     assert api.called(STATUS) == attempts
+    assert {sent.path for sent in api.calls} == {"/api-keys/current", f"/jobs/{JOB}"}  # no redirect was followed
 
 
 @pytest.mark.parametrize("version", VERSIONS)
