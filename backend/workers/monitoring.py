@@ -350,7 +350,7 @@ def detect_stuck_jobs():
     logger.info(f"[MONITORING] Stuck job detection complete: {stuck_jobs_count} jobs, {stuck_pages_count} pages, "
                 f"{orphaned_count} orphaned pending jobs marked as failed")
 
-    # Last: with the storage down it only waits, and nothing above may wait with it
+    # Last: with the storage down it only waits (as purge_source does, above, for the jobs that ask for it)
     from shared.audio_originals import delete_unrecorded_originals
 
     delete_unrecorded_originals(failed_jobs, SessionLocal)

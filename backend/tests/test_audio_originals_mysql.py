@@ -28,21 +28,22 @@ def _bucket(*objects):
     return bucket
 
 
-def test_a_row_someone_else_holds_is_skipped_without_waiting(Session):  # noqa: F811
+def test_a_row_someone_else_holds_is_skipped_without_waiting(Session, caplog):  # noqa: F811
     _failed(Session, JOB_ID, SECOND)
     bucket = _bucket(FIRST_ORIGINAL, SECOND_ORIGINAL)
     with Session() as other:
         lock_job(other, JOB_ID)
         started = time.monotonic()
         delete_unrecorded_originals([JOB_ID, SECOND], Session, lambda: bucket)
-        assert time.monotonic() - started < WAIT
+        assert time.monotonic() - started < 5  # the wait for a lock is 8 s here
         other.rollback()
     assert bucket.objects == {FIRST_ORIGINAL}
+    assert f"{JOB_ID} not checked" in caplog.text
 
 
 def test_a_worker_that_wants_the_row_waits_for_the_delete(Session):  # noqa: F811
     _failed(Session, JOB_ID)
-    bucket, locked = _bucket(FIRST_ORIGINAL), threading.Event()
+    bucket, locked, got_in = _bucket(FIRST_ORIGINAL), threading.Event(), []
 
     def worker():
         with Session() as db:
@@ -53,10 +54,11 @@ def test_a_worker_that_wants_the_row_waits_for_the_delete(Session):  # noqa: F81
 
     def while_deleting(prefix):
         thread.start()
-        assert not locked.wait(WAIT)
+        got_in.append(locked.wait(WAIT))  # checked below: an assertion here would pass for a storage failure
 
     bucket.before_folder_delete = while_deleting
     delete_unrecorded_originals([JOB_ID], Session, lambda: bucket)
 
+    assert got_in == [False]
     assert locked.wait(5) and bucket.objects == set()
     thread.join(5)

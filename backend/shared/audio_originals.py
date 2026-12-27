@@ -86,8 +86,10 @@ def _delete_if_unrecorded(job_id: str, session_factory: Callable, minio_factory:
     """
     with session_factory() as db:
         job = db.query(Job).filter(Job.id == job_id).with_for_update(skip_locked=True).first()
-        if (job is not None and job.source_type == "audio" and job.status == JobStatus.FAILED
-                and not job.minio_upload_path):
+        if job is None:
+            logger.warning(f"Unrecorded original of job {job_id} not checked: its row is locked or gone")
+        elif (job.source_type == "audio" and job.status == JobStatus.FAILED
+              and not job.minio_upload_path):
             delete_audio_original(job_id, minio_factory)
         db.rollback()
 
