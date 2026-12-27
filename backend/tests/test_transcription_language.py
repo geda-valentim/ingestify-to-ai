@@ -83,8 +83,9 @@ def test_the_kind_is_read_from_the_name_that_is_stored(env, endpoint):  # noqa: 
 
 
 @pytest.mark.parametrize("endpoint", ["/upload", "/convert"])
-def test_a_document_ignores_the_language(env, endpoint):  # noqa: F811
-    response = post(env, endpoint, "notes.pdf", b"%PDF-test", "application/pdf", language="pt-BR")
+@pytest.mark.parametrize("name", ["notes.pdf", "notes.pdf "])
+def test_a_document_ignores_the_language(env, endpoint, name):  # noqa: F811
+    response = post(env, endpoint, name, b"%PDF-test", "application/octet-stream", language="pt-BR")
     assert response.status_code == 200, response.text
     assert env.db.get(Job, response.json()["job_id"]).transcription_profile is None
     assert "language" not in (env.enqueued[-1]["options"] or {})
