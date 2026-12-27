@@ -1,6 +1,7 @@
 import { PlatformGuide, isPlatformGuide } from "./platform-guides";
 import { ImagesGuide } from "./images/images-guide";
 import { ComputeGuide, ComputeGuideLinks } from "./compute-guides";
+import { McpGuide } from "./mcp-guide";
 import Link from "next/link";
 import { DOCS_API_URL as API_URL } from "./config";
 import { CodeBlock, CodeExamples } from "./code-block";
@@ -2611,6 +2612,8 @@ export function TopicContent({ topic, lang }: { topic: string; lang: Lang }) {
       return <MediaSections lang={lang} section="paginas-pdf" />;
     case "images":
       return <ImagesGuide lang={lang} />;
+    case "mcp":
+      return <McpGuide lang={lang} />;
     case "live":
       return <LiveCaptureDocs lang={lang} copyLabel={t.copy} />;
     case "platform-settings":

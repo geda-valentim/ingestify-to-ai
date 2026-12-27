@@ -10,3 +10,5 @@ export const DOCS_API_URL = new URL(
   process.env.NEXT_PUBLIC_API_URL || "/api",
   DOCS_ORIGIN,
 ).href.replace(/\/$/, "");
+/** The transcription MCP server, published next to the API. */
+export const DOCS_MCP_URL = `${DOCS_API_URL}/mcp`;

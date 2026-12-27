@@ -5,14 +5,18 @@ import { AlertTriangle, CheckCircle2, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { ConnectMcpClient } from "./connect-mcp-client";
 
 /** The secret of a key just created, shown once. */
 export function CreatedApiKey({
   apiKey,
+  scope,
   scopeIgnored,
   onDismiss,
 }: {
   apiKey: string;
+  /** The access the API gave to the key. */
+  scope?: string | null;
   /** The key was asked as transcription only and the API created it with full access. */
   scopeIgnored: boolean;
   onDismiss: () => void;
@@ -65,6 +69,7 @@ export function CreatedApiKey({
             )}
           </Button>
         </div>
+        {scope === "transcription" && <ConnectMcpClient apiKey={apiKey} />}
         <Button variant="outline" size="sm" onClick={onDismiss}>
           I&apos;ve saved my API key
         </Button>

@@ -76,18 +76,19 @@ const tools = [
   ],
   ["Search indexed content", "GET /search?query=…", "/api/openapi.json"],
 ];
-const faq = [
+const faq: [question: string, answer: string, link?: [label: string, href: string]][] = [
   [
     "How does my agent connect?",
     "Define HTTP tools in your agent application that call the Ingestify API using X-API-Key. Upload files from your application, retain the returned job ID, check status and retrieve results. The agent framework and reasoning model remain your choice.",
   ],
   [
     "Can I use MCP?",
-    "You can wrap the HTTP API in your own MCP adapter. A native Ingestify MCP server is not included today. The same ingest, status, read and search operations are the foundation for that integration.",
+    "Yes, for transcription. Create a transcription-only API key and connect Claude Code or claude.ai to the Ingestify MCP server: the agent transcribes audio or video from a public URL, follows the job and reads the text. The key can read every transcription in your account, and the text goes to the provider of your AI client. For documents, images and search, call the HTTP API or wrap it in your own MCP adapter.",
+    ["Connect an MCP client", "/docs/mcp"],
   ],
   [
     "Does a project-bound API key isolate an agent?",
-    "A bound key supplies a default project for uploads. Access still follows the user account’s permissions; project binding is not a separate authorization boundary. Design agent access around those account permissions.",
+    "A bound key supplies a default project for uploads. Access still follows the user account’s permissions; project binding is not a separate authorization boundary. A transcription-only key is narrower: it creates transcriptions and reads the transcriptions of the whole account, nothing else.",
   ],
   [
     "Is this a vector database or a complete RAG system?",
@@ -377,13 +378,23 @@ export default function AgentsPage() {
             </h2>
           </div>
           <div>
-            {faq.map(([question, answer]) => (
+            {faq.map(([question, answer, link]) => (
               <details key={question}>
                 <summary>
                   {question}
                   <span aria-hidden="true">+</span>
                 </summary>
-                <p>{answer}</p>
+                <p>
+                  {answer}
+                  {link && (
+                    <>
+                      {" "}
+                      <Link href={link[1]} className="underline underline-offset-4">
+                        {link[0]}
+                      </Link>
+                    </>
+                  )}
+                </p>
               </details>
             ))}
           </div>

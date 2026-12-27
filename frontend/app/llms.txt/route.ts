@@ -1,4 +1,4 @@
-import { DOCS_ORIGIN, DOCS_API_URL } from "../docs/config";
+import { DOCS_ORIGIN, DOCS_API_URL, DOCS_MCP_URL } from "../docs/config";
 import { DOCS_TOPICS, docsHref } from "../docs/topics";
 export const dynamic = "force-static";
 export function GET() {
@@ -11,6 +11,7 @@ export function GET() {
     "",
     "## Agent integration",
     `- [Ingestify for agents](${DOCS_ORIGIN}/agents): HTTP tool workflows for ingesting, tracking, reading and searching data.`,
+    `- [MCP server for transcription](${DOCS_ORIGIN}/docs/mcp): ${DOCS_MCP_URL} (Streamable HTTP, X-API-Key header with a transcription-only key). Transcribes audio and video from a public URL; the key reads every transcription of its account.`,
     "",
     "## Business use",
     `- [Ingestify for Business](${DOCS_ORIGIN}/business): English overview for integrators, AI products and data teams; processing capabilities, storage destinations and customer-based partitioning.`,

@@ -171,6 +171,12 @@ export const DOCS_TOPICS: {
     title: { pt: "Baixar o resultado", en: "Download the result" },
   },
   {
+    slug: "mcp",
+    anchor: "mcp",
+    group: "api",
+    title: { pt: "Transcrever pelo Claude (MCP)", en: "Transcribe from Claude (MCP)" },
+  },
+  {
     slug: "datalakes",
     anchor: "datalakes",
     group: "api",
@@ -243,6 +249,7 @@ export const DOCS_RELATED: Record<string, string[]> = {
   "platform-documents": ["documents", "pdf-pages", "results"],
   "platform-transcription": ["transcription", "file-captions", "live"],
   "platform-images": ["images"],
+  mcp: ["authentication", "transcription"],
   "platform-datalakes": ["datalakes", "platform-partitioning"],
   "platform-partitioning": ["datalakes", "projects", "platform-datalakes"],
   "administration-overview": [

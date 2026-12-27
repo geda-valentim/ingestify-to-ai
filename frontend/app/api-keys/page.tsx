@@ -35,7 +35,11 @@ export default function ApiKeysPage() {
   const hasHydrated = useAuthStore((state) => state._hasHydrated);
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [draft, setDraft] = useState<ApiKeyDraft>(EMPTY_API_KEY_DRAFT);
-  const [createdKey, setCreatedKey] = useState<{ apiKey: string; scopeIgnored: boolean } | null>(null);
+  const [createdKey, setCreatedKey] = useState<{
+    apiKey: string;
+    scope?: string | null;
+    scopeIgnored: boolean;
+  } | null>(null);
 
   const projectsQuery = useProjects();
   const projects = projectsQuery.data?.projects ?? [];
@@ -55,7 +59,7 @@ export default function ApiKeysPage() {
   const createMutation = useMutation({
     mutationFn: (data: APIKeyCreate) => apiKeysApi.create(data),
     onSuccess: (data, request) => {
-      setCreatedKey({ apiKey: data.api_key, scopeIgnored: isScopeIgnored(request.scope, data) });
+      setCreatedKey({ apiKey: data.api_key, scope: data.scope, scopeIgnored: isScopeIgnored(request.scope, data) });
       setDraft(EMPTY_API_KEY_DRAFT);
       setShowCreateForm(false);
       queryClient.invalidateQueries({ queryKey: ["api-keys", token] });
@@ -129,6 +133,7 @@ export default function ApiKeysPage() {
             <CreatedApiKey
               key={createdKey.apiKey}
               apiKey={createdKey.apiKey}
+              scope={createdKey.scope}
               scopeIgnored={createdKey.scopeIgnored}
               onDismiss={() => setCreatedKey(null)}
             />
