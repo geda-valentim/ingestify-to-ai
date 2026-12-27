@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
@@ -136,11 +137,11 @@ def test_a_connection_lost_inside_frees_the_lock(Session, engine):  # noqa: F811
 def test_a_time_limit_in_a_query_is_not_replaced_and_frees_the_lock(Session, engine):  # noqa: F811
     """Celery raises it from a signal, wherever the task is"""
     def limit(*args):
-        raise TimeoutError("time limit")
+        raise SoftTimeLimitExceeded()
 
     before = signal.signal(signal.SIGALRM, limit)
     try:
-        with pytest.raises(TimeoutError, match="time limit"), Session() as db, user_lock(db, SEND, ALICE) as session:
+        with pytest.raises(SoftTimeLimitExceeded), Session() as db, user_lock(db, SEND, ALICE) as session:
             signal.alarm(1)
             session.execute(text("SELECT SLEEP(5)"))
     finally:
