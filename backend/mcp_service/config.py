@@ -35,7 +35,7 @@ def settings_from(environ: Mapping[str, str] = os.environ) -> Settings:
     """Raises ValueError, naming the variable, for a value the service cannot start with."""
     api_url = environ.get("INGESTIFY_API_URL", "").strip().rstrip("/")
     parts = urlsplit(api_url)
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.query:
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc or parts.query:
         raise ValueError("INGESTIFY_API_URL must be the http(s) address of the API, without credentials or query")
     allowed_hosts = _listed(environ.get("MCP_ALLOWED_HOSTS", ""))
     if not allowed_hosts:

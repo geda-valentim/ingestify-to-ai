@@ -58,6 +58,7 @@ def test_the_settings():
 
 @pytest.mark.parametrize("name, value", [
     ("INGESTIFY_API_URL", ""), ("INGESTIFY_API_URL", "api:8000"), ("INGESTIFY_API_URL", "http://user:pw@api:8000"),
+    ("INGESTIFY_API_URL", "http://:pw@api:8000"), ("INGESTIFY_API_URL", "http://@api:8000"),
     ("MCP_ALLOWED_HOSTS", " , "), ("MCP_LOG_LEVEL", "LOUD")])
 def test_it_does_not_start_with_a_bad_setting_and_does_not_print_it(name, value):
     with pytest.raises(ValueError, match=name) as refused:
