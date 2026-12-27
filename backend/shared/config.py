@@ -5,7 +5,9 @@ from typing import Dict, List, Literal, Optional
 from urllib.parse import quote
 
 from pydantic import Field, ValidationError, ValidationInfo, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
+
+from shared.media_settings import MediaSettings
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +60,7 @@ _SETUP_HINTS = {
 }
 
 
-class Settings(BaseSettings):
+class Settings(MediaSettings):
     # API Configuration
     api_host: str = "0.0.0.0"
     api_port: int = 8000
@@ -191,8 +193,6 @@ class Settings(BaseSettings):
     # a CPU-shaped int8 quantisation it silently downgrades rather than rejects.
     whisper_compute_type: str = ""  # "auto" is accepted as a synonym of empty
     enable_audio_transcription: bool = True  # Feature flag to enable/disable audio transcription
-    max_audio_file_size_mb: int = 50  # Maximum audio file size
-    max_video_file_size_mb: int = 500  # Maximum video file size (only the audio track is transcribed)
     max_audio_duration_seconds: int = 3600  # Maximum audio duration (1 hour)
     # Transcriptions go to their own queue, consumed by the worker-audio service
     # (GPU replicas in docker-compose.gpu.yml), so a batch of long recordings never

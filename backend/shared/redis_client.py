@@ -177,7 +177,7 @@ class RedisClient:
         try:
             self.client.delete(
                 f"job:{job_id}:status", f"job:{job_id}:result", f"job:{job_id}:transcript:partial",
-                f"job:{job_id}:source_token",
+                f"job:{job_id}:source_token", f"job:{job_id}:media_url",
             )
             return True
         except Exception as e:
