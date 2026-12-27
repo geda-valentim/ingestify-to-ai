@@ -1,11 +1,11 @@
 """
 API keys with a scope (spec 0028): what each route answers, over the real app.
 
-Authentication runs for real on real keys. Only the scope is injected: nothing reads
-it from the database yet. Runs on SQLite and, when ENGINE_CONTROL_TEST_DATABASE_URL
+The keys are real, with their scope written in the database by the test. Runs on SQLite and, when ENGINE_CONTROL_TEST_DATABASE_URL
 names a disposable `engine_control_test_*` database, on InnoDB.
 """
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 
 import workers.celery_app  # noqa: F401  (import order used by the worker; avoids a circular import)
 from api import deps, routes
-from api.iam_deps import key_scope
+from api.iam_deps import key_scope, visible
 from api.main import app
 from shared import auth
 from shared.config import get_settings
@@ -47,14 +47,16 @@ JOBS = {
     "someone-elses": (OTHER, {"source_type": "audio"}, None),
 }
 READABLE = ("by-transcribe", "marked", "old-whisperx")
-# The last three have no row of their own: a document's page, a job only Redis knows, nothing
-HIDDEN = ("document", "pdf-sent-as-audio", "no-audio-in-it", "someone-elses", "document-page", "redis-only", "unknown")
+# These have no row of their own: the children of a document, a job only Redis knows, nothing
+CHILDREN = ("document-page", "document-split", "document-merge")
+HIDDEN = ("document", "pdf-sent-as-audio", "no-audio-in-it", "someone-elses", *CHILDREN, "redis-only", "unknown")
 
 
 def job_id_of(name):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
 
 
+KEY_ID = job_id_of("scoped key")
 JOB_ROUTES = ("/jobs/{}", "/jobs/{}/result", "/jobs/{}/transcript/partial")
 
 
@@ -65,8 +67,9 @@ def world(engine, monkeypatch, fake_redis):  # noqa: F811
         for uid in (OWNER, OTHER):
             db.add(User(id=uid, username=uid, email=f"{uid}@example.com", hashed_password="x", is_active=True))
         db.flush()
-        for headers in (SCOPED, PLAIN):
-            db.add(APIKey(user_id=OWNER, name="k", key_hash=auth.hash_api_key(headers["X-API-Key"])))
+        digest = {k["X-API-Key"]: auth.hash_api_key(k["X-API-Key"]) for k in (SCOPED, PLAIN)}
+        db.add(APIKey(id=KEY_ID, user_id=OWNER, name="k", key_hash="scoped:" + digest[SCOPED["X-API-Key"]]))
+        db.add(APIKey(id=job_id_of("plain key"), user_id=OWNER, name="k", key_hash=digest[PLAIN["X-API-Key"]]))
         db.add(Project(id="proj", user_id=OWNER, name="P", name_key="p"))
         db.flush()
         db.add(Folder(id="fold", user_id=OWNER, project_id="proj", name="F", name_key="f"))
@@ -92,9 +95,16 @@ def world(engine, monkeypatch, fake_redis):  # noqa: F811
     monkeypatch.setattr(routes, "get_es_client", lambda: SimpleNamespace(
         get_job_result=lambda job_id: {"markdown_content": f"text of {job_id}",
                                        "metadata": {"format": "mp3", "size_bytes": 3}}))
-    monkeypatch.setattr(deps, "_redis_job_status", lambda job_id: None)
+    monkeypatch.setattr(deps, "_redis_job_status", lambda job_id: (
+        {"parent_job_id": job_id_of("document")} if job_id in map(job_id_of, CHILDREN[1:]) else None))
     monkeypatch.setattr(deps, "_redis_owner_matches", lambda job_id, user_id: job_id == job_id_of("redis-only"))
-    state = SimpleNamespace(scope=key_scopes.TRANSCRIPTION, authentications=0, Session=Session, engine=engine)
+
+    def set_scope(value):
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE api_keys SET scope = :v WHERE id = :i"), {"v": value, "i": KEY_ID})
+
+    set_scope(key_scopes.TRANSCRIPTION)
+    state = SimpleNamespace(set_scope=set_scope, authentications=0, Session=Session, engine=engine)
 
     def database():
         with Session() as db:
@@ -103,10 +113,7 @@ def world(engine, monkeypatch, fake_redis):  # noqa: F811
     def authenticate(request: Request, bearer=Depends(auth.bearer_scheme), key=Depends(auth.api_key_scheme),
                      db=Depends(get_db)):
         state.authentications += 1
-        user = auth.get_current_user(request, bearer, key, db)
-        if key == SCOPED["X-API-Key"] and request.state.api_key is not None:
-            request.state.api_key_scope = state.scope
-        return user
+        return auth.get_current_user(request, bearer, key, db)
 
     monkeypatch.setitem(app.dependency_overrides, get_db, database)
     monkeypatch.setitem(app.dependency_overrides, auth.get_current_user, authenticate)
@@ -171,10 +178,10 @@ def test_every_route_outside_the_list_refuses_the_key(world, admin):
 
 
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("scope", ["conversion", "", "TRANSCRIPTION"])
+@pytest.mark.parametrize("scope", ["conversion", "", " ", "TRANSCRIPTION", "transcription "])
 def test_an_unknown_scope_is_refused_everywhere(world, mode, scope):
     world.administrator(mode)
-    world.scope = scope
+    world.set_scope(scope)
     wrong = {key: got for key in _authenticated_routes()
              if (got := code(_call(world, key, SCOPED))) != (403, "API_KEY_SCOPE_DENIED")}
     assert not wrong
@@ -194,6 +201,14 @@ def test_scope_permissions_are_in_the_catalog():
         assert all(catalog.permission(p).level == catalog.OWNER for p in scope.permissions)
 
 
+def test_a_refusal_names_the_key_to_revoke_and_never_the_secret(world, caplog):
+    with caplog.at_level("WARNING", logger="api.iam_deps"):
+        assert world.get("/auth/me").status_code == 403
+    [message] = [r.getMessage() for r in caplog.records if r.name == "api.iam_deps"]
+    assert KEY_ID in message and OWNER in message and "GET /auth/me" in message
+    assert SCOPED["X-API-Key"] not in message and auth.hash_api_key(SCOPED["X-API-Key"]) not in message
+
+
 # -- reading jobs ----------------------------------------------------------------------
 
 
@@ -211,7 +226,7 @@ def test_any_other_job_is_the_same_404(world, admin, route):
     assert set(map(str, answers.values())) == {str(answers["unknown"])}, answers
     assert answers["unknown"][0] == 404
     # They exist for the owner: it is the scope that hides them
-    assert {world.job(route, name, PLAIN).status_code for name in ("document", "document-page", "redis-only")} == {200}
+    assert {world.job(route, name, PLAIN).status_code for name in ("document", *CHILDREN, "redis-only")} == {200}
 
 
 def test_the_list_and_the_tags_count_only_transcriptions(world, admin):
@@ -234,6 +249,19 @@ def test_filters_only_narrow(world, admin):
     ]:
         listed = world.get("/jobs", params=query).json()
         assert {j["name"] for j in listed["jobs"]} == expected and listed["total"] == len(expected), query
+
+
+def test_the_related_view_of_jobs_is_narrowed_too(world):
+    """`Scope.of(Job)`, what a listing of another model counts"""
+    listing = visible(Project, "projects.read")
+    with world.Session() as db:
+        def names(scope):
+            request = SimpleNamespace(state=SimpleNamespace(api_key_scope=scope))
+            view = asyncio.run(listing(request, db.get(User, OWNER), db))
+            return {name for name, in db.query(Job.name).filter(view.of(Job))}
+
+        assert names(key_scopes.TRANSCRIPTION) == set(READABLE)
+        assert names(None) == {name for name, (owner, _, _) in JOBS.items() if owner == OWNER}
 
 
 # -- the owner's powers ----------------------------------------------------------------
@@ -330,12 +358,17 @@ def test_the_engine_routes_answer_as_when_the_declaration_was_a_marker(world, mo
                 declared.setdefault(call, set()).update(f"{m} {route.path}" for m in route.methods)
     keys = sorted(set().union(*declared.values()))
     assert len(keys) > 40
-    plain_user_key = {"X-API-Key": "doc2md_sk_other"}
+    plain_user_key, expired, inactive = ({"X-API-Key": f"doc2md_sk_{name}"} for name in ("other", "expired", "inactive"))
     with world.Session() as db:
-        db.add(APIKey(user_id=OTHER, name="k", key_hash=auth.hash_api_key(plain_user_key["X-API-Key"])))
+        db.add(User(id="user-gone", username="g", email="g@example.com", hashed_password="x", is_active=False))
+        db.flush()
+        for headers, owner, days in ((plain_user_key, OTHER, 1), (expired, OTHER, -1), (inactive, "user-gone", 1)):
+            db.add(APIKey(user_id=owner, name="k", key_hash=auth.hash_api_key(headers["X-API-Key"]),
+                          expires_at=datetime.utcnow() + timedelta(days=days)))
         db.commit()
     credentials = {"none": {}, "bad token": {"Authorization": "Bearer x"}, "session": session_of(OTHER),
-                   "admin session": session_of(OWNER), "key": plain_user_key, "admin key": PLAIN}
+                   "admin session": session_of(OWNER), "key": plain_user_key, "admin key": PLAIN,
+                   "expired key": expired, "inactive user": session_of("user-gone"), "inactive user's key": inactive}
 
     def ask():
         out = {}

@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, Tuple
 from jose import JWTError, jwt
 import bcrypt
 from fastapi import Depends, HTTPException, Header, Request
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 import secrets
 import hashlib
 
+from shared import api_key_scope
 from shared.config import get_settings
 from shared.database import get_db
 from shared.models import User, APIKey
@@ -189,52 +190,38 @@ def authenticate_user(db: Session, username: str, password: str) -> Optional[Use
     return user
 
 
-def get_api_key_record(db: Session, api_key: str) -> Optional[APIKey]:
+def authenticate_api_key(db: Session, api_key: str) -> Optional[Tuple[APIKey, Optional[str]]]:
     """
-    The active, unexpired APIKey row for a plain key (and touch last_used_at).
+    The active, unexpired APIKey row for a plain key and its scope (None = no scope),
+    touching last_used_at. None when the key is not valid.
 
-    Args:
-        db: Database session
-        api_key: Plain API key
-
-    Returns:
-        APIKey row if the key is valid, None otherwise
+    The scope comes with the row on purpose: whoever authenticates a key must carry its
+    scope along (`request.state.api_key_scope`), or a scoped key would act as its owner.
     """
     key_hash = hash_api_key(api_key)
 
-    # Find active API key
+    # Both stored forms (shared/api_key_scope.py). A scoped row wins over a plain one,
+    # even when it is inactive: that secret was never meant to be a full key.
     api_key_obj = db.query(APIKey).filter(
-        APIKey.key_hash == key_hash,
-        APIKey.is_active == True
-    ).first()
+        APIKey.key_hash.in_([key_hash, api_key_scope.scoped_hash(key_hash)])
+    ).order_by(APIKey.key_hash.desc(), APIKey.is_active.desc()).first()
 
-    if not api_key_obj:
+    if not api_key_obj or not api_key_obj.is_active:
         return None
 
     # Check if key has expired
     if api_key_obj.expires_at and api_key_obj.expires_at < datetime.utcnow():
         return None
 
+    usable, scope = api_key_scope.stored_scope(db, api_key_obj)
+    if not usable:
+        return None
+
     # Update last_used_at
     api_key_obj.last_used_at = datetime.utcnow()
     db.commit()
 
-    return api_key_obj
-
-
-def get_user_by_api_key(db: Session, api_key: str) -> Optional[User]:
-    """
-    Get user by API key
-
-    Args:
-        db: Database session
-        api_key: Plain API key
-
-    Returns:
-        User object if key is valid, None otherwise
-    """
-    api_key_obj = get_api_key_record(db, api_key)
-    return api_key_obj.user if api_key_obj else None
+    return api_key_obj, scope
 
 
 # ============================================
@@ -257,6 +244,7 @@ def get_current_user(
     `request.state.api_key` is the APIKey row on the API-key path and None on
     the JWT path. A request with both headers is a JWT request: the key's
     bound project (spec 0004) is NOT applied to it.
+    `request.state.api_key_scope` is that key's scope, None when it has none (spec 0028).
 
     Args:
         bearer_token: Bearer token from Authorization header
@@ -272,6 +260,7 @@ def get_current_user(
     credentials_exception = api_error(401, "NOT_AUTHENTICATED", headers={"WWW-Authenticate": "Bearer"})
 
     request.state.api_key = None
+    request.state.api_key_scope = None
 
     # Try JWT first
     if bearer_token:
@@ -290,13 +279,13 @@ def get_current_user(
 
     # Try API Key
     if api_key:
-        api_key_obj = get_api_key_record(db, api_key)
-        user = api_key_obj.user if api_key_obj else None
+        authenticated = authenticate_api_key(db, api_key)
+        user = authenticated[0].user if authenticated else None
 
         if user is None:
             raise credentials_exception
 
-        request.state.api_key = api_key_obj
+        request.state.api_key, request.state.api_key_scope = authenticated
         return user
 
     # No auth provided
