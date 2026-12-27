@@ -2384,7 +2384,7 @@ Respostas declaradas:
 
 ## API Keys
 
-Criar, listar, vincular a um projeto e revogar API keys (requer JWT).
+Criar, listar, vincular a um projeto e revogar API keys, e descrever a key do pedido.
 
 ### GET /api-keys/
 
@@ -2474,6 +2474,7 @@ The scope cannot be changed later.
 - 403 `SERVICE_TIER_NOT_ALLOWED`: `default_service_tier=priority` without the
   `engines.service_tier.priority` permission, or in a key with a scope
 - 422 `SERVICE_TIER_INVALID`: `default_service_tier` is not standard, priority or flex
+- 422: `scope` is not `transcription`, or came as `scopes` or in another case
 - 503 `DATABASE_UNAVAILABLE`: scopes are not available on this server yet
 
 Corpo obrigatório: sim.
@@ -2507,7 +2508,6 @@ The API key that made this request: its scope, its project and when it expires.
 The key itself is not returned.
 
 ## Errors:
-- 400 `API_KEY_REQUIRED`: the request used a login session, not an API key
 - 401: Not authenticated
 
 Respostas declaradas:
@@ -2515,6 +2515,9 @@ Respostas declaradas:
 | Status | Content-Type | Esquema | Descrição |
 | --- | --- | --- | --- |
 | 200 | application/json | [CurrentAPIKey](#model-currentapikey) | Successful Response |
+| 400 | — | objeto livre | `API_KEY_REQUIRED`: the request used a login session, not an API key |
+| 403 | — | objeto livre | `API_KEY_SCOPE_DENIED`: this server does not know the scope of the key |
+| 429 | — | objeto livre | `REQUEST_RATE_LIMITED`: the key has a scope and is past its limit; see `Retry-After` |
 
 ### PATCH /api-keys/{key_id}
 
@@ -5025,7 +5028,7 @@ Schema for API key response (after creation)
 | `created_at` | sim | string (date-time) |  |  |
 | `project` | não | [ProjectRef](#model-projectref) / null |  |  |
 | `default_service_tier` | não | string / null |  |  |
-| `scope` | não | string / null |  | null: the key can do everything its owner can. `unknown`: its scope could not be read, and the key is refused. |
+| `scope` | não | string / null |  | null: the key can do everything its owner can |
 
 Esquema JSON completo:
 
@@ -5093,7 +5096,7 @@ Esquema JSON completo:
         }
       ],
       "title": "Scope",
-      "description": "null: the key can do everything its owner can. `unknown`: its scope could not be read, and the key is refused."
+      "description": "null: the key can do everything its owner can"
     }
   },
   "type": "object",
