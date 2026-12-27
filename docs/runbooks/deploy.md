@@ -114,7 +114,8 @@ Se for gerenciado, siga "Serviços gerenciados: re-registrar".
   `MEDIA_URL_UNAVAILABLE`: a URL não é guardada por mais tempo que isso.
 - Parar, reiniciar ou recriar o serviço, num deploy ou à mão, espera até 60 s pelo download em
   andamento. O que não termina nesse prazo se perde: o job falha uns 30 min depois e precisa ser
-  reenviado. O deploy avisa (`worker-media has ACTIVE tasks`) mas não espera por ele. Para reduzir a
+  reenviado. Reenvie só depois que ele falhar: até lá, o mesmo pedido devolve esse job, sem criar
+  outro. O deploy avisa (`worker-media has ACTIVE tasks`) mas não espera por ele. Para reduzir a
   perda, confira logo antes se há download ativo (um que comece depois ainda pode ser cortado):
 
   ```bash
