@@ -1,0 +1,25 @@
+# Transcription MCP server (spec 0029): the MCP SDK and an HTTP client, nothing of the API or the
+# workers. Its environment holds addresses, never a credential: each request brings its own key.
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+COPY backend/requirements-mcp.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install -r requirements-mcp.txt && pip check
+
+# The modules only, not mcp_service/tests
+COPY backend/mcp_service/*.py ./mcp_service/
+
+RUN useradd --no-create-home --uid 10001 --user-group app
+USER app
+
+EXPOSE 8000
+
+# An empty 204, outside /mcp: it needs no key and says nothing about the API
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+
+CMD ["python", "-m", "mcp_service"]

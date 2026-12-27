@@ -1,0 +1,35 @@
+# The transcription MCP server (spec 0029): its own image, docker/Dockerfile.mcp, on Python 3.13.
+# Kept apart from the API's requirements because the SDK needs a newer uvicorn than the API pins.
+#
+# httpx2 is the HTTP client the SDK itself depends on; the service uses it too, instead of adding httpx.
+# The tests also need pytest and pytest-asyncio, which the test image installs and this one does not.
+mcp==2.4.1
+httpx2==2.18.2
+starlette==1.11.2
+uvicorn==0.58.0
+
+# Resolved from the four above (Linux x86-64, 2026-12-27) and pinned, so a rebuild installs the same set.
+annotated-types==0.8.0
+anyio==4.16.0
+attrs==26.1.0
+cffi==2.1.1
+click==8.5.1
+cryptography==51.0.1
+h11==0.16.0
+httpcore2==2.18.2
+idna==3.22
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+mcp-types==2.4.1
+opentelemetry-api==1.46.2
+pycparser==3.12
+pydantic==2.14.4
+pydantic-core==2.50.5
+pyjwt==2.15.1
+python-multipart==0.0.37
+referencing==0.37.0
+rpds-py==2026.12.2
+sse-starlette==4.0.3
+truststore==0.10.5
+typing-inspection==0.4.5
+typing-extensions==4.16.0
