@@ -77,7 +77,7 @@ async def test_a_whole_conversation_over_sockets_leaves_no_content(mode, log):
                     read = await client.call_tool(
                         "get_transcription_result", {"job_id": JOB, "format": fmt, "max_chars": 40})
                     assert SPOKEN in read.structured_content["text"]
-                api.answers[f"GET /jobs/{JOB}"] = [Answer(delay=60)]
+                api.answers[f"GET /jobs/{JOB}"] = [Answer(delay=2)]  # past the limit; uvicorn waits for it to stop
                 assert (await client.call_tool("get_transcription_status", {"job_id": JOB})).is_error
             broken = await http.post(f"http://{host}/mcp", content=f'{{"url": "{MEDIA_URL}", {KEY}',
                                      headers=HEADERS | {"Content-Type": "application/json"})
