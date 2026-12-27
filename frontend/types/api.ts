@@ -61,6 +61,9 @@ export type ServiceTier = "standard" | "priority" | "flex";
 /** What a request may ask for: `auto` (the default) takes the API key's default, else standard. */
 export type RequestedServiceTier = "auto" | ServiceTier;
 
+/** What a scoped key may do (spec 0028). No scope = the whole account, as every older key. */
+export type APIKeyScope = "transcription";
+
 export interface APIKeyCreate {
   name: string;
   expires_in_days?: number | null;
@@ -70,6 +73,8 @@ export interface APIKeyCreate {
   project_id?: string;
   /** Tier of this key's requests that send `auto` (or nothing); null = standard. priority needs the permission. */
   default_service_tier?: ServiceTier | null;
+  /** Left out for a full-access key. Cannot be changed after the key is created. */
+  scope?: APIKeyScope;
 }
 
 /** `PATCH /api-keys/{id}`: rebind (or, with `null`, unbind) the key's project; fields left out are not changed. */
@@ -87,6 +92,8 @@ export interface APIKeyResponse {
   created_at: string;
   project?: ProjectRef | null;
   default_service_tier?: ServiceTier | null;
+  /** Absent (older API) or null = full access. A string: the API may know scopes this build does not. */
+  scope?: string | null;
 }
 
 export interface APIKeyInfo {
@@ -99,6 +106,8 @@ export interface APIKeyInfo {
   /** Where this key's uploads go when the request names no project. */
   project?: ProjectRef | null;
   default_service_tier?: ServiceTier | null;
+  /** Absent (older API) or null = full access. A string: the API may know scopes this build does not. */
+  scope?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -247,7 +256,8 @@ export interface TranscriptJson {
   };
   alignment?: { status: "completed" | "unavailable"; model?: string | null };
   language: string | null;
-  duration: number;
+  /** Null when the provider does not report it. */
+  duration: number | null;
   text: string;
   segments: TranscriptSegment[];
 }

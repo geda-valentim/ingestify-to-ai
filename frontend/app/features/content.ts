@@ -553,7 +553,7 @@ const audioVideo: Feature = {
         {
           label: "Language",
           title: "Auto-detect or choose",
-          body: "Leave language empty to detect it, or pass an ISO 639-1 code such as en or pt.",
+          body: "Leave language empty to detect it, or pass a language code without the region, such as en or pt (not pt-BR).",
         },
         {
           label: "Timestamps",

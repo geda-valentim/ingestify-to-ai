@@ -1,36 +1,60 @@
-import type { LocationChoice } from "@/components/projects/location-combobox";
-import type { APIKeyCreate } from "@/types/api";
+/**
+ * The form that creates an API key: what was typed, what is wrong with it, and the request.
+ *
+ * Type imports only: tests/api-key-create.test.cjs transpiles this file on its own.
+ */
+import type { APIKeyCreate, APIKeyScope } from "@/types/api";
 
-/** Lifetime the form starts with, as typed in the field. */
-export const DEFAULT_EXPIRY_DAYS = "30";
-/** Same limits as the API (`APIKeyCreate.expires_in_days`). */
+/** Same limits as the API (`APIKeyCreate`). */
+export const MAX_KEY_NAME_LENGTH = 100;
 export const MIN_EXPIRY_DAYS = 1;
 export const MAX_EXPIRY_DAYS = 365;
 
-/**
- * The lifetime typed in the field, or null when it is not a whole number of days
- * within the API limits. Takes the raw text: parseInt would read "1.5" as 1.
- */
+export interface ApiKeyDraft {
+  name: string;
+  /** The raw text of the field: parseInt would read "1.5" as 1. */
+  expiry: string;
+  /** null = full access. */
+  scope: APIKeyScope | null;
+  /** An existing project (`id` set) or the name of one to create. */
+  project: { id: string | null; name: string } | null;
+}
+
+export const EMPTY_API_KEY_DRAFT: ApiKeyDraft = { name: "", expiry: "30", scope: null, project: null };
+
+/** The lifetime typed, or null when it is not a whole number of days within the API limits. */
 export function parseExpiryDays(text: string): number | null {
   if (!/^\d+$/.test(text)) return null;
   const days = Number(text);
   return days >= MIN_EXPIRY_DAYS && days <= MAX_EXPIRY_DAYS ? days : null;
 }
 
+/** What to say under the lifetime field, or null when it is valid. */
+export function expiryError(text: string): string | null {
+  return parseExpiryDays(text) === null
+    ? `Enter a whole number of days from ${MIN_EXPIRY_DAYS} to ${MAX_EXPIRY_DAYS}`
+    : null;
+}
+
 /**
- * Body of `POST /api-keys`, or null when the lifetime is invalid. There is no
- * request without `expires_in_days`: the API reads an absent one as "never expires".
+ * Body of `POST /api-keys`, or null while the form cannot be sent. There is no request
+ * without `expires_in_days`: the API reads an absent one as "never expires".
  */
-export function buildApiKeyRequest(
-  name: string,
-  expiryText: string,
-  project: LocationChoice | null
-): APIKeyCreate | null {
-  const days = parseExpiryDays(expiryText);
-  if (days === null) return null;
+export function buildApiKeyRequest({ name, expiry, scope, project }: ApiKeyDraft): APIKeyCreate | null {
+  const days = parseExpiryDays(expiry);
+  if (!name || days === null) return null;
   return {
     name,
     expires_in_days: days,
+    ...(scope ? { scope } : {}),
     ...(project ? (project.id ? { project_id: project.id } : { project: project.name }) : {}),
   };
+}
+
+/**
+ * Whether the API created a broader key than the one asked for. An API that does not know
+ * scopes ignores the field and answers with a full-access key: never present it as limited.
+ */
+export function isScopeIgnored(asked: APIKeyScope | null | undefined, created: { scope?: string | null }): boolean {
+  return !!asked && created.scope !== asked;
 }

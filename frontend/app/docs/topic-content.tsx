@@ -569,7 +569,8 @@ const COPY = {
         "texto",
         "detecção automática",
         <span key="d">
-          Código ISO 639-1 do idioma falado (<C>pt</C>, <C>en</C>, <C>es</C>…).
+          Código do idioma falado, sem a região (<C>pt</C>, <C>en</C>, <C>es</C>…;
+          use <C>pt</C>, não <C>pt-BR</C>).
           Informar melhora a precisão e evita erro de detecção em áudios curtos.
         </span>,
       ],
@@ -964,8 +965,8 @@ const COPY = {
         "string",
         "auto-detected",
         <span key="d">
-          ISO 639-1 code of the spoken language (<C>pt</C>, <C>en</C>, <C>es</C>
-          …). Setting it improves accuracy and avoids misdetection on short
+          Code of the spoken language, without the region (<C>pt</C>, <C>en</C>, <C>es</C>
+          …; use <C>pt</C>, not <C>pt-BR</C>). Setting it improves accuracy and avoids misdetection on short
           clips.
         </span>,
       ],
