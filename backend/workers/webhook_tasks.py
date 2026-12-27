@@ -26,7 +26,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import update
 
 from workers.celery_app import celery_app
-from workers.sources import _send_pinned
+from workers.public_http import send_pinned
 from shared import webhooks
 from shared.database import SessionLocal
 from shared.models import Job
@@ -65,8 +65,8 @@ async def _post(url: str, body: bytes, headers: dict) -> Tuple[int, str]:
     """POST and return (status, first bytes of the answer); redirects are not followed"""
     # trust_env=False: no HTTP(S)_PROXY from the environment may reroute the pinned connection
     async with httpx.AsyncClient(follow_redirects=False, timeout=_TIMEOUT, trust_env=False) as client:
-        response = await _send_pinned(client, url, method="POST", content=body,
-                                      headers={**headers, "Accept-Encoding": "identity"})
+        response = await send_pinned(client, url, method="POST", content=body,
+                                     headers={**headers, "Accept-Encoding": "identity"})
         try:
             received = b""
             async for chunk in response.aiter_raw():  # raw: a small gzip must not expand before the cut

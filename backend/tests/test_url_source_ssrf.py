@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from workers import sources
+from workers import public_http, sources
 from workers.sources import URLHandler
 
 
@@ -23,6 +23,13 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/redirect-to-metadata":
             self.send_response(302)
             self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+            self.end_headers()
+            return
+        if self.path in ("/again", "/nowhere", "/missing.pdf"):
+            self.send_response(404 if self.path == "/missing.pdf" else 302)
+            if self.path == "/again":
+                self.send_header("Location", "/again")
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         body = b"%PDF-1.4 " + (b"x" * 4096 if self.path == "/big.pdf" else b"") + b"host=" + self.headers["Host"].encode()
@@ -50,8 +57,8 @@ def http_server():
 @pytest.fixture
 def allow_loopback(monkeypatch):
     """Treat loopback as public so tests can talk to the local server."""
-    original = sources._is_public_ip
-    monkeypatch.setattr(sources, "_is_public_ip", lambda ip: ip.is_loopback or original(ip))
+    original = public_http.is_public_ip
+    monkeypatch.setattr(public_http, "is_public_ip", lambda ip: ip.is_loopback or original(ip))
 
 
 @pytest.fixture
@@ -77,12 +84,12 @@ def download(url, tmp_path):
     ],
 )
 def test_non_public_addresses_are_rejected(address):
-    assert not sources._is_public_ip(ipaddress.ip_address(address))
+    assert not public_http.is_public_ip(ipaddress.ip_address(address))
 
 
 @pytest.mark.parametrize("address", ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946", "64:ff9b::5db8:d822"])
 def test_public_addresses_are_allowed(address):
-    assert sources._is_public_ip(ipaddress.ip_address(address))
+    assert public_http.is_public_ip(ipaddress.ip_address(address))
 
 
 @pytest.mark.parametrize(
@@ -140,6 +147,39 @@ def test_size_limit_aborts_and_removes_partial_file(http_server, allow_loopback,
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("path, message", [
+    ("/again", "Download failed: Too many redirects (max 5)"),
+    ("/nowhere", "Download failed: Redirect without Location header"),
+    ("/redirect-to-metadata", "Download failed: URL host 169.254.169.254 resolves to a non-public address, "
+                              "refusing to download"),
+    ("/missing.pdf", "Failed to download from URL: Client error '404 Not Found' for url '{base}/missing.pdf'\n"
+                     "For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/404"),
+])
+def test_the_messages_of_a_failed_download(http_server, allow_loopback, tmp_path, path, message):
+    base = f"http://127.0.0.1:{http_server}"
+    with pytest.raises(Exception) as raised:
+        download(base + path, tmp_path)
+    assert type(raised.value) is Exception and str(raised.value) == message.format(base=base)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_messages_of_a_url_that_is_not_requested(monkeypatch, tmp_path):
+    async def fail(self, host, port, **kwargs):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", fail)
+    for url, message in (
+        ("http://nowhere.example/x", "Could not resolve host nowhere.example: [Errno -2] Name or service not known"),
+        ("ftp://b.example/x", "Unsupported URL scheme: ftp"),
+        ("http://user:x@b.example/x", "URLs with credentials are not allowed"),
+        ("http:///x", "URL has no host"),
+        ("http://b.example:abc/x", "Invalid port: 'abc'"),
+    ):
+        with pytest.raises(Exception) as raised:
+            download(url, tmp_path)
+        assert str(raised.value) == f"Download failed: {message}"
+
+
 def test_https_connects_to_pinned_ip_with_original_sni(allow_loopback, resolve_to, monkeypatch, tmp_path):
     hostname = "docs.example.test"
     key = ec.generate_private_key(ec.SECP256R1())
@@ -171,7 +211,7 @@ def test_https_connects_to_pinned_ip_with_original_sni(allow_loopback, resolve_t
     resolve_to("127.0.0.1")
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
-        sources.httpx, "AsyncClient",
+        public_http.httpx, "AsyncClient",
         lambda **kwargs: real_client(verify=str(cert_file), **kwargs),
     )
     try:
