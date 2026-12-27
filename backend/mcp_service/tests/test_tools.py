@@ -12,6 +12,11 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.parametrize("version", VERSIONS)]
 SUBMIT, STATUS, RESULT = "transcribe_url", "get_transcription_status", "get_transcription_result"
 
 
+def submitted_body(api):
+    [submission] = [sent for sent in api.calls if sent.method == "POST"]
+    return json.loads(submission.body)
+
+
 async def test_create_follow_and_read(version, monkeypatch):
     api = FakeAPI()
     async with serving(api) as app, sdk_client(app, version, monkeypatch) as client:
@@ -41,8 +46,7 @@ async def test_create_follow_and_read(version, monkeypatch):
             assert read == {"status": "completed", "text": text, "offset": 0, "next_offset": None,
                             "total_chars": len(text)}
 
-    submission = next(sent for sent in api.calls if sent.method == "POST")
-    assert json.loads(submission.body) == {
+    assert submitted_body(api) == {
         "url": MEDIA_URL, "language": "pt", "name": "Aula 3", "project": "Aulas", "diarize": False}
 
 
@@ -50,7 +54,7 @@ async def test_options_left_out_are_not_sent(version, monkeypatch):
     api = FakeAPI()
     async with serving(api) as app:
         await call(app, version, monkeypatch, SUBMIT, {"url": MEDIA_URL})
-    assert json.loads(api.calls[-1].body) == {"url": MEDIA_URL}
+    assert submitted_body(api) == {"url": MEDIA_URL}
 
 
 @pytest.mark.parametrize("fmt", ["txt", "markdown"])

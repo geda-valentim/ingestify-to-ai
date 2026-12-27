@@ -79,7 +79,7 @@ def _unexpected() -> ToolError:
 def _unconfirmed() -> ToolError:
     return tool_error(
         "SUBMISSION_UNCONFIRMED", "Ingestify did not confirm the submission, so the job may or may not exist.",
-        "Call transcribe_url again with the same URL and options: if the job exists you get the same one, not a second.")
+        "Call transcribe_url again with the same URL and options: if the job exists, you get the same one.")
 
 
 async def _read(
