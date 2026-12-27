@@ -8,6 +8,7 @@ object that no row points to; these delete by the prefix, whether or not a path 
 
 import functools
 import logging
+import shutil
 import time
 from typing import Callable, Iterable, Optional
 
@@ -17,7 +18,7 @@ from minio import Minio
 from sqlalchemy.exc import SQLAlchemyError
 
 from shared.config import get_settings
-from shared.job_source import SourceDeleteError
+from shared.job_source import SourceDeleteError, local_source_dirs
 from shared.minio_client import MinIOClient
 from shared.models import Job, JobStatus
 
@@ -29,10 +30,10 @@ CLEANUP_TIMEOUT = urllib3.Timeout(connect=3, read=5)
 CLEANUP_BUDGET_SECONDS = 20
 
 
-def _delete_prefix(prefix: str, minio_factory: Callable) -> None:
+def _delete_prefix(prefix: str, minio_factory: Callable, bucket: str = "bucket_audio") -> None:
     try:
         minio = minio_factory()
-        deleted = minio.delete_folder(minio.bucket_audio, prefix)
+        deleted = minio.delete_folder(getattr(minio, bucket), prefix)
     except SoftTimeLimitExceeded:  # the task is being told to stop: not a storage failure
         raise
     except Exception as e:  # noqa: BLE001
@@ -46,17 +47,27 @@ def delete_audio_original(job_id: str, minio_factory: Callable) -> None:
     _delete_prefix(f"audio/{job_id}/", minio_factory)
 
 
-def delete_audio_of_deleted_job(job_id: str, minio_factory: Callable) -> None:
+def delete_copies_of_deleted_job(job_id: str, minio_factory: Callable) -> None:
     """
-    The original and the transcripts of a job whose row is gone (committed). Not before: a
-    worker that stores the original finds no job from then on, and deletes what it stored.
-    Never raises: the job no longer exists, whatever MinIO answers.
+    The original, the transcripts, the pages, their text and the copy kept for the datalake,
+    of a job whose row is gone (committed). Not before: a worker that stores the
+    original finds no job from then on, and deletes what it stored; and a delivery that is
+    waiting ends at the missing row, instead of failing for lack of its copy.
+    The local copies again, and last: a worker may have made one from the object meanwhile.
+    Never raises: the job no longer exists, whatever MinIO answers. When it does not answer it
+    is asked once: the caller waits for every request.
     """
-    for prefix in (f"audio/{job_id}/", f"transcripts/{job_id}/"):
+    for bucket, area in (("bucket_audio", "audio"), ("bucket_audio", "transcripts"),
+                         ("bucket_uploads", "uploads"), ("bucket_pages", "pages"),
+                         ("bucket_results", "results"), ("bucket_results", "datalake")):
         try:
-            _delete_prefix(prefix, minio_factory)
+            _delete_prefix(f"{area}/{job_id}/", minio_factory, bucket)
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"Audio objects of deleted job {job_id} were left behind: {e}")
+            logger.warning(f"Objects of deleted job {job_id} were left behind: {e}")
+            if e.__cause__ is not None:  # an error of the request, and not a refusal of this prefix
+                break
+    for directory in local_source_dirs(job_id):
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 class _CleanupStorage(MinIOClient):

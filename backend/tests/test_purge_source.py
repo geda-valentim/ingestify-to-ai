@@ -674,7 +674,7 @@ def test_delete_job_deletes_a_document_original_from_the_uploads_bucket(api, mon
 
     assert r.status_code == 200, r.text
     assert ("ingestify-uploads", UPLOAD_PATH) in api.minio.deleted
-    assert all(bucket != "ingestify-audio" for bucket, _ in api.minio.deleted)
+    assert ("ingestify-audio", UPLOAD_PATH) not in api.minio.deleted
 
 
 def test_url_download_in_the_work_dir_counts_as_the_source(api):

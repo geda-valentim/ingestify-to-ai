@@ -1961,7 +1961,7 @@ async def delete_job(
         except Exception as e:
             logger.warning(f"Failed to delete the image assets of job {job_id}: {e}")
 
-    is_audio = db_job is not None and db_job.source_type == "audio"  # read while the row exists
+    may_have_audio = db_job is not None and db_job.source_type != "image"  # read while the row exists
 
     if db_job and db_job.source_type == "image":
         try:
@@ -2030,9 +2030,9 @@ async def delete_job(
     except Exception as e:
         logger.warning(f"Failed to delete job {job_id} from Redis: {e}")
 
-    # 4. The audio bucket, by prefix: a worker may have stored the original since the row was read
-    if is_audio:
-        audio_originals.delete_audio_of_deleted_job(job_id, get_minio_client)
+    # 4. The copies found by prefix: any upload may be media, and a worker may store it meanwhile
+    if may_have_audio:
+        audio_originals.delete_copies_of_deleted_job(job_id, get_minio_client)
 
     return {
         "message": render("JOB_DELETED"),
