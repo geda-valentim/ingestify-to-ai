@@ -126,7 +126,10 @@ Se for gerenciado, siga "Serviços gerenciados: re-registrar".
   A mensagem volta sozinha só depois de 4 h. Um admin pode devolvê-la antes, com
   `POST /admin/broker/unacked/{delivery_tag}/requeue`, quando ela aparecer em `last_check.orphans` de
   `GET /admin/broker/unacked`, uns 15 a 20 min depois da parada; antes disso a resposta é 409. Se o job
-  que baixava ainda não falhou, o download recomeça em até 2 min e conta como uma das 3 tentativas do job.
+  que baixava ainda não falhou, a interrupção conta como uma das 3 tentativas dele:
+  - na 1ª ou na 2ª, o download recomeça em até 2 min; se o usuário tiver outro download em andamento, ou
+    faltar espaço em disco, o job espera a vez em `pending`, com o limite de 2 h acima;
+  - na 3ª, não recomeça: o job falha com `QUEUE_UNAVAILABLE` e precisa ser reenviado.
 
   Para reduzir a perda, confira logo antes se há download ativo (um que comece depois ainda pode ser
   cortado):
