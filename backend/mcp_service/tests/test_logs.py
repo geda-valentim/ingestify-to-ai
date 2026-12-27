@@ -2,13 +2,9 @@
 
 import io
 import logging
-import socket
-from contextlib import asynccontextmanager
 
-import anyio
 import httpx2
 import pytest
-import uvicorn
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 
@@ -18,7 +14,9 @@ from mcp_service.api_client import IngestifyAPI
 from mcp_service.app import create_app
 from mcp_service.config import Settings
 from mcp_service.logs import configure_logging
-from mcp_service.tests.connection import ENDPOINT, FAST, HEADERS, TOOLS_LIST, call, http_to, serving, text_of
+from mcp_service.tests.connection import (
+    ENDPOINT, FAST, HEADERS, TOOLS_LIST, call, http_to, listening, serving, text_of,
+)
 from mcp_service.tests.fake_api import JOB, KEY, MEDIA_URL, Answer, FakeAPI, coded, job
 
 pytestmark = pytest.mark.asyncio
@@ -43,19 +41,6 @@ def assert_clean(log: io.StringIO) -> str:
     written = log.getvalue()
     assert [secret for secret in SECRETS if secret in written] == []
     return written
-
-
-@asynccontextmanager
-async def listening(app, **options):
-    """`app` on a loopback port, under uvicorn."""
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        server = uvicorn.Server(uvicorn.Config(app, **{"log_config": None, **options}))
-        async with anyio.create_task_group() as tasks:
-            tasks.start_soon(server.serve, [listener])
-            while not server.started:
-                await anyio.sleep(0.01)
-            yield f"127.0.0.1:{listener.getsockname()[1]}"
-            server.should_exit = True
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])

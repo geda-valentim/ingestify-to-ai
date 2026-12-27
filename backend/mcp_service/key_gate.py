@@ -23,7 +23,6 @@ from mcp_service.api_errors import json_object, retry_after
 from mcp_service.config import TimeLimits
 from mcp_service.logs import describe, logger
 
-MCP_PATH = "/mcp"
 MAX_BODY_BYTES = 64 * 1024
 REQUIRED_SCOPE = "transcription"
 CALLER = "mcp_service.caller"  # where the scope of the ASGI request keeps its Caller
@@ -51,6 +50,8 @@ def _key_of(request: Request) -> str | None:
 
 
 class KeyGate:
+    """The endpoint itself: every path the router takes to it comes through here."""
+
     def __init__(self, app: ASGIApp, api: IngestifyAPI, security: TransportSecuritySettings, limits: TimeLimits):
         self._app = app
         self._api = api
@@ -59,11 +60,6 @@ class KeyGate:
         self._with_body = RequestBodyLimitMiddleware(self._authorize, MAX_BODY_BYTES)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] not in (MCP_PATH, f"{MCP_PATH}/"):
-            await self._app(scope, receive, send)
-            return
-        # One spelling for the router, which would redirect the other, and without the proxy's prefix
-        scope = {**scope, "path": MCP_PATH, "raw_path": MCP_PATH.encode()}
         started = anyio.current_time()
         status = 0
 

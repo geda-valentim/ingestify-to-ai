@@ -1,12 +1,17 @@
 """Who gets in: CA12, CA13, CA18 and the endpoint's two spellings."""
 
 import json
+from dataclasses import replace
+from uuid import uuid4
 
+import anyio
 import pytest
 
 from mcp_service.key_gate import MAX_BODY_BYTES
-from mcp_service.tests.connection import ENDPOINT, HEADERS, HOST, TOOLS_LIST, VERSIONS, http_to, sdk_client, serving
-from mcp_service.tests.fake_api import KEY, Answer, FakeAPI, coded
+from mcp_service.tests.connection import (
+    ENDPOINT, HEADERS, HOST, TOOLS_LIST, VERSIONS, call, http_to, sdk_client, serving,
+)
+from mcp_service.tests.fake_api import KEY, Answer, FakeAPI, coded, job
 
 pytestmark = pytest.mark.asyncio
 
@@ -129,9 +134,9 @@ async def test_a_host_outside_the_list_is_421_and_a_foreign_origin_403():
     assert (await post(api, headers={"Origin": allowed}, origins=(allowed,))).status_code == 200
 
 
-async def raw_post(app, chunks, content_length: bytes | None) -> int:
-    """A request with the Content-Length it wants, which no HTTP client would send."""
-    names = [(name.lower().encode(), value.encode()) for name, value in HEADERS.items()]
+async def raw_post(app, chunks, content_length: bytes | None, *, path="/mcp", root_path="", headers=HEADERS) -> int:
+    """A request with the Content-Length or the root_path it wants, which no HTTP client would send."""
+    names = [(name.lower().encode(), value.encode()) for name, value in headers.items()]
     names += [(b"host", HOST.encode()), (b"content-type", b"application/json")]
     if content_length is not None:
         names.append((b"content-length", content_length))
@@ -145,7 +150,7 @@ async def raw_post(app, chunks, content_length: bytes | None) -> int:
         sent.append(message)
 
     await app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
-               "path": "/mcp", "raw_path": b"/mcp", "query_string": b"", "root_path": "", "headers": names,
+               "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": root_path, "headers": names,
                "client": ("127.0.0.1", 1), "server": (HOST, 80)}, receive, send)
     return sent[0]["status"]
 
@@ -170,6 +175,54 @@ async def test_the_trailing_slash_is_served_without_a_redirect():
         answer = await post(FakeAPI(), url=url)
         assert answer.status_code == 200
         assert len(answer.json()["result"]["tools"]) == 3
+
+
+@pytest.mark.parametrize("path", ["/api/mcp", "/api/mcp/", "/mcp", "/mcp/"])
+async def test_the_gate_holds_behind_a_root_path(path):
+    api, body = FakeAPI(), json.dumps(TOOLS_LIST).encode()
+    async with serving(api) as app:
+        assert await raw_post(app, [body], None, path=path, root_path="/api", headers=without_key()) == 401
+        assert await raw_post(app, [b" " * 65_537], None, path=path, root_path="/api") == 413
+        assert api.calls == []
+        assert await raw_post(app, [body], None, path=path, root_path="/api") == 200
+    assert api.called(CURRENT) == 1
+
+
+class TwoOwners(FakeAPI):
+    """Validates the first key slowly, and says in every status whose key asked."""
+
+    keys = {"doc2md_sk_fake-slow": 0.4, "doc2md_sk_fake-quick": 0.1}
+
+    def __init__(self):
+        super().__init__()
+        self.scopes = dict.fromkeys(self.keys, "transcription")
+
+    def _answer(self, call):
+        key = call.headers["x-api-key"]
+        if call.path == "/api-keys/current":
+            return replace(super()._answer(call), delay=self.keys[key])
+        return Answer(body=job("processing", 1, error=f"asked with {key}"))
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+async def test_simultaneous_requests_never_swap_keys(version, monkeypatch):
+    api = TwoOwners()
+    job_ids = {key: str(uuid4()) for key in api.keys}
+    said = {}
+
+    async def ask(key):
+        result = await call(app, version, monkeypatch, "get_transcription_status", {"job_id": job_ids[key]}, key)
+        said[key] = result.structured_content["error"]
+
+    async with serving(api) as app, anyio.create_task_group() as tasks:
+        for key in api.keys:
+            tasks.start_soon(ask, key)
+    assert said == {key: f"asked with {key}" for key in api.keys}
+    operations = [(sent.path, sent.headers["x-api-key"]) for sent in api.calls if sent.path.startswith("/jobs/")]
+    assert sorted(operations) == sorted((f"/jobs/{job_ids[key]}", key) for key in api.keys)
+    validations = [sent.headers["x-api-key"] for sent in api.calls if sent.path == "/api-keys/current"]
+    assert set(validations[:2]) == set(api.keys)  # they did overlap
+    assert validations.count("doc2md_sk_fake-slow") == validations.count("doc2md_sk_fake-quick")
 
 
 @pytest.mark.parametrize("path", ["/", "/mcp//", "/mcp/x", "/healthz/", "//mcp"])

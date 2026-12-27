@@ -9,13 +9,20 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette.routing import Route
 
 from mcp_service.api_client import IngestifyAPI
 from mcp_service.config import Settings
-from mcp_service.key_gate import MCP_PATH, KeyGate
+from mcp_service.key_gate import KeyGate
 from mcp_service.tools import INSTRUCTIONS, add_tools
 
+MCP_PATH = "/mcp"
 HEALTH_PATH = "/healthz"
+
+
+async def health(_: Request) -> Response:
+    """This process answers. It says nothing about the API, which may pause without this service being at fault."""
+    return Response(status_code=204)
 
 
 def create_app(settings: Settings, api_transport: httpx2.AsyncBaseTransport | None = None) -> Starlette:
@@ -39,15 +46,15 @@ def create_app(settings: Settings, api_transport: httpx2.AsyncBaseTransport | No
     )
     add_tools(server, api)
 
-    @server.custom_route(HEALTH_PATH, methods=["GET"])
-    async def health(_: Request) -> Response:
-        """This process answers. It says nothing about the API, which may pause without this service being at fault."""
-        return Response(status_code=204)
-
     security = TransportSecuritySettings(
         allowed_hosts=settings.allowed_hosts, allowed_origins=settings.allowed_origins)
-    app = server.streamable_http_app(
-        streamable_http_path=MCP_PATH, stateless_http=True, json_response=True, transport_security=security)
+    # Only for the session manager it creates. Its application would serve the endpoint without the gate, and a
+    # gate in front of its router would have to guess which paths the router takes to the endpoint.
+    server.streamable_http_app(stateless_http=True, json_response=True, transport_security=security)
+    endpoint = KeyGate(server.session_manager.handle_request, api, security, settings.limits)
+    app = Starlette(
+        routes=[Route(MCP_PATH, endpoint), Route(f"{MCP_PATH}/", endpoint),
+                Route(HEALTH_PATH, health, methods=["GET"])],
+        lifespan=lambda _: server.session_manager.run())
     app.router.redirect_slashes = False  # a redirect would lose the prefix that the proxy takes out of the path
-    app.add_middleware(KeyGate, api=api, security=security, limits=settings.limits)
     return app

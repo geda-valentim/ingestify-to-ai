@@ -18,6 +18,7 @@ class Answer:
     body: Any = None                      # str or bytes: sent as it is; anything else: JSON
     headers: dict[str, str] = field(default_factory=dict)
     delay: float = 0.0
+    drip: float = 0.0                     # pause between two pieces of the body, which start at once
 
 
 @dataclass
@@ -86,7 +87,10 @@ class FakeAPI:
         headers = {"content-type": "application/json", **answer.headers}
         await send({"type": "http.response.start", "status": answer.status,
                     "headers": [(name.encode(), value.encode()) for name, value in headers.items()]})
-        await send({"type": "http.response.body", "body": raw})
+        for start in range(0, len(raw) if answer.drip else 0, 4):
+            await send({"type": "http.response.body", "body": raw[start:start + 4], "more_body": True})
+            await anyio.sleep(answer.drip)
+        await send({"type": "http.response.body", "body": b"" if answer.drip else raw})
 
     def _answer(self, call: Call) -> Answer:
         by_jwt = "authorization" in call.headers  # in the API a JWT wins over the key
