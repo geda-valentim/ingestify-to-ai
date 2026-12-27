@@ -2,6 +2,41 @@
 
 > **Registro histórico (2025-10).** Não é mantido; para mudanças posteriores use `git log`. Observação: `workers/tasks_old.py`, citado abaixo, não existe (há um `workers/tasks.py.backup`). Exceção: mudanças de comportamento intencionais que uma spec manda registrar aqui entram na seção abaixo.
 
+## 2026-12: idioma e formato validados na transcrição (API 1.25.0)
+
+**Por que é minor:** dois códigos de erro novos. Nenhuma rota ou campo muda de forma.
+
+**Novo**
+- `AUDIO_LANGUAGE_INVALID` (#191): o idioma da transcrição precisa ser um código aceito (`pt`, `en`,
+  `es`...). Maiúsculas não importam, e vazio continua sendo detecção automática. Em `/transcribe`, e em
+  `/upload` e `/convert` com áudio ou vídeo, a resposta é 422 e nenhum job é criado. Em arquivo de URL,
+  Google Drive ou Dropbox, o job falha com o mesmo código se o conteúdo for áudio ou vídeo. Documentos
+  continuam ignorando o idioma.
+- `AUDIO_CONTAINER_UNSUPPORTED` (#190): o formato do áudio ou vídeo é reconhecido pelo conteúdo, não
+  pelo nome do arquivo. Um formato fora da lista aceita falha na hora, sem nova tentativa.
+
+**Mudança de comportamento**
+- Idioma por nome ou com região, em áudio e vídeo, passa a ser recusado: troque `portuguese` ou `pt-BR`
+  por `pt`.
+- Um formato raro renomeado para uma extensão aceita (por exemplo, WavPack ou DTS com nome `.mp3`)
+  passa a ser recusado. Exporte a gravação como MP3, WAV, M4A ou MP4. Arquivos cuja extensão
+  corresponde ao formato continuam aceitos.
+- Com `openai-whisper`, a duração informada passa a ser a do arquivo inteiro, não o fim do último
+  trecho. Com `openai-api`, uma duração ausente aparece como desconhecida, e não 0 (#188).
+
+**Corrigido (#192)**
+- Os erros dos motores de transcrição, locais e remotos, são classificados pelo tipo do erro, e não pelo
+  texto dele. Falha interna de um motor remoto passa a contar como tentativa.
+
+**Interno**
+- O worker registra em `jobs.is_transcription` que o arquivo do job é mesmo áudio ou vídeo (#188).
+- `api/iam_deps` dividido por domínio, sem mudança de comportamento (#187).
+
+**Implantação:** uma coluna nova, `jobs.is_transcription` (nula, sem backfill), criada na subida da API ou
+pela migration `e6f50028b7d1`. Rebuild das imagens do backend e recriação da API e de todos os workers,
+incluindo `worker-audio`, `worker-remote` e `worker-dispatch`. Sem variável nova e sem redeploy dos
+motores no Modal.
+
 ## 2026-12: validade das API keys criadas pela tela (API 1.24.2)
 
 **Por que é patch:** correção de bug na tela; a API e o contrato não mudam.
