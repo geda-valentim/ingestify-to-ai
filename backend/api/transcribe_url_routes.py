@@ -99,6 +99,7 @@ class _CodedRoute(APIRoute):
 
 
 router = APIRouter(route_class=_CodedRoute, tags=["Conversion"])
+_HALF_CHARACTER = re.compile("[\ud800-\udfff]")
 
 
 class TranscribeUrlRequest(BaseModel):
@@ -136,7 +137,7 @@ class TranscribeUrlRequest(BaseModel):
     def _is_text(cls, value):
         """JSON can carry half of an emoji, which no answer and no column can"""
         for item in value if isinstance(value, list) else [value]:
-            if isinstance(item, str) and any("\ud800" <= c <= "\udfff" for c in item):
+            if isinstance(item, str) and _HALF_CHARACTER.search(item):
                 raise ValueError("invalid character")
         return value
 

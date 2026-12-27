@@ -152,7 +152,7 @@ def test_an_error_inside_releases_the_lock(api, monkeypatch):  # noqa: F811
     with monkeypatch.context() as patch:
         patch.setattr(url_jobs, "create", broken)
         assert code(api.ask()) == (503, "DATABASE_UNAVAILABLE")
-    monkeypatch.setattr(user_lock_module, "LOCK_WAIT_SECONDS", 0)
+    monkeypatch.setattr(user_lock_module, "LOCK_WAIT_SECONDS", 2)  # for the server to notice the close
     with ThreadPoolExecutor(1) as pool:  # at the same time as another, so not by the same connection
         with api.world.engine.connect():
             assert pool.submit(api.ask).result(5).status_code == 200
