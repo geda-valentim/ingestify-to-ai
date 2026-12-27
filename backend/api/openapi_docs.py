@@ -265,7 +265,7 @@ A seção *Responses* de cada rota lista os códigos. Os principais:
 O 422 de validação do FastAPI mantém `detail` como lista e ganha `code` no topo:
 `{"detail": [...], "code": "FILE_MISSING" | "VALIDATION_ERROR"}`. Os 404 de projeto/pasta
 (`project_id`/`folder_id` de outro usuário ou inexistente) seguem em texto, iguais ao 404
-de job.
+de job; em `POST /transcribe/url` trazem `code`.
 
 Outras recusas com código (jobs, engines, perfis de execução, acesso, IAM, root) trazem
 `{"detail": {"code": "...", "message": "...", "next_steps": [...]}}`, com `cause`

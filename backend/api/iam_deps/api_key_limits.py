@@ -10,7 +10,7 @@ from shared import rate_limit
 from shared.config import get_settings
 
 # "METHOD path" of the routes that create a job
-CREATES_JOB = frozenset({"POST /transcribe"})
+CREATES_JOB = frozenset({"POST /transcribe", "POST /transcribe/url"})
 
 
 def count(key_id: str, route: str) -> None:

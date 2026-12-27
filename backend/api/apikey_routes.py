@@ -113,9 +113,10 @@ async def create_api_key(
 
     ## Scope:
     Without `scope` the key can do everything you can. With `scope=transcription` it only
-    calls `POST /transcribe`, `GET /jobs`, `GET /jobs/{job_id}` (and `/result`,
+    calls `POST /transcribe`, `POST /transcribe/url`, `GET /jobs`, `GET /jobs/{job_id}` (and `/result`,
     `/transcript/partial`), `GET /tags` and `GET /api-keys/current`, and reads every
-    transcription of the account, nothing else (403 `API_KEY_SCOPE_DENIED`). It uses only
+    transcription of the account, nothing else (403 `API_KEY_SCOPE_DENIED`). Audio sent through
+    `POST /upload` or `POST /convert` before 1.25.0 may answer 404. It uses only
     projects and folders that exist, and its requests are limited (429, `Retry-After`).
     The scope cannot be changed later.
 

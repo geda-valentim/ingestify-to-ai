@@ -28,6 +28,7 @@ logger = logging.getLogger("api.iam_deps")
 ROUTES: Dict[str, FrozenSet[str]] = {
     key_scopes.TRANSCRIPTION: frozenset({
         "POST /transcribe",
+        "POST /transcribe/url",
         "GET /jobs/{job_id}",
         "GET /jobs/{job_id}/result",
         "GET /jobs/{job_id}/transcript/partial",
