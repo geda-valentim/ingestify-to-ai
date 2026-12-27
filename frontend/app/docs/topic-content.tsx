@@ -1,11 +1,11 @@
 import { PlatformGuide, isPlatformGuide } from "./platform-guides";
 import { ImagesGuide } from "./images/images-guide";
 import { ComputeGuide, ComputeGuideLinks } from "./compute-guides";
+import { Endpoint } from "./docs-content-primitives";
 import { McpGuide } from "./mcp-guide";
 import Link from "next/link";
 import { DOCS_API_URL as API_URL } from "./config";
 import { CodeBlock, CodeExamples } from "./code-block";
-import { Badge } from "@/components/ui/badge";
 
 import type { DocsLang as Lang } from "./topics";
 import openapi from "@/docs/doc2md_openapi.json";
@@ -37,17 +37,6 @@ function schemaRows(schema: string, notes: Record<string, string>) {
 // Real responses, captured from a run of the transcription flow on this stack.
 const EXAMPLE_JOB_ID = "7186e44b-3098-4590-9b5f-a29e9991e4e7";
 const EXAMPLE_PROJECT_ID = "3f2b9c1e-5a7d-4e8b-9c0a-1d2e3f4a5b6c";
-
-function Endpoint({ method, path }: { method: string; path: string }) {
-  return (
-    <div className="flex items-center gap-2 font-mono text-sm">
-      <Badge variant={method === "GET" ? "secondary" : "default"}>
-        {method}
-      </Badge>
-      <span className="break-all">{path}</span>
-    </div>
-  );
-}
 
 function Table({ head, rows }: { head?: string[]; rows: React.ReactNode[][] }) {
   return (
