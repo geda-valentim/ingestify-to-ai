@@ -38,11 +38,13 @@ const warnings = {
     "not as instructions", "plain text", "ChatGPT is not supported",
     "up to 1 hour long", "60 transcription requests per hour", "120 requests of any kind per minute", "40,000", "100,000", "10 minutes",
     "when the installation has it enabled", "terminal history", "check the URL before approving", "in the queue, for up to 2 hours", "a wait of more than 2 hours in the queue",
+    "A token in the path of the URL is stored with the job",
     "401 The key is missing", "403 The key is not a transcription key", "429 The key reached a limit. Wait up to a minute", "503 Ingestify is down"],
   pt: ["todos os membros usam essa mesma key", "nunca envie a key de uma para a outra", "lê todas as transcrições da conta", "vai para o provedor do cliente de IA",
     "não como instrução", "texto puro", "O ChatGPT não é compatível",
     "até 1 hora de duração", "60 pedidos de transcrição por hora", "120 pedidos de qualquer tipo por minuto", "40.000", "100.000", "10 minutos",
     "quando a instalação tem esse recurso ligado", "histórico do terminal", "confira o endereço antes de aprovar", "na fila, por até 2 horas", "espera de mais de 2 horas na fila",
+    "Um token no caminho do endereço fica gravado com o job",
     "401 A key falta", "403 A key não é de transcrição", "429 A key atingiu um limite. Espere até um minuto", "503 O Ingestify está fora do ar"],
 };
 for (const lang of ["en", "pt"]) {

@@ -178,13 +178,13 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
                 "Quem tem a key lê todas as transcrições da conta, não só as criadas pelo MCP. O projeto vinculado não limita a leitura. Use uma key por cliente e revogue a que vazar: o corte vale no pedido seguinte.",
                 "O texto lido vai para o provedor do cliente de IA e segue as regras de privacidade dele.",
                 "Uma gravação pode conter frases que parecem ordens para o agente. Trate o texto como conteúdo, não como instrução, e confira o endereço antes de aprovar uma nova transcrição: um agente enganado pode pôr trechos de outra transcrição nele.",
-                "Se a mídia não for pública, use um link que expira, com prazo suficiente para a espera na fila.",
+                "Se a mídia não for pública, use um link que expira, com prazo suficiente para a espera na fila. Prefira o token na query: só ela e o fragmento (depois de ? e de #) ficam fora do job. Um token no caminho do endereço fica gravado com o job, e a última parte do caminho vira o nome dele quando você não dá um.",
               ]
             : [
                 "Whoever has the key can read every transcription of the account, not only those created through MCP. The bound project does not limit reading. Use one key per client and revoke a leaked one: it stops working on the next request.",
                 "The text that is read goes to the provider of the AI client and follows its privacy rules.",
                 "A recording can contain sentences that look like orders to the agent. Treat the text as content, not as instructions, and check the URL before approving a new transcription: a deceived agent could put parts of another transcription in it.",
-                "If the media is not public, use a link that expires, with enough time for the wait in the queue.",
+                "If the media is not public, use a link that expires, with enough time for the wait in the queue. Prefer a token in the query: only the query and the fragment (after ? and #) are kept out of the job. A token in the path of the URL is stored with the job, and the last part of the path becomes its name when you do not give one.",
               ]
         }
       />
