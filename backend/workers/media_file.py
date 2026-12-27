@@ -3,8 +3,11 @@
 import errno
 import hashlib
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Callable
 from urllib.parse import unquote, urlsplit
 
 from shared.config import get_settings
@@ -61,6 +64,32 @@ class MediaFile:
     mime_type: str
     size: int
     checksum: str
+
+
+def folder(job_id: str) -> Path:
+    """Where the transcription of the job looks for its file"""
+    return Path(get_settings().temp_storage_path) / "audio" / job_id
+
+
+def local_copy(job_id: str, object_name: str, minio_factory: Callable) -> Path:
+    """The original of the job where the transcription looks for it, fetched from MinIO if it is not there"""
+    path = folder(job_id) / Path(object_name).name
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        minio = minio_factory()
+        with TemporaryDirectory(dir=path.parent) as own:  # two copies at once do not share a partial file
+            partial = Path(own) / path.name
+            minio.download_file(bucket_name=minio.bucket_audio, object_name=object_name, file_path=str(partial))
+            partial.replace(path)
+    return path
+
+
+def disk_has_room(downloads: int) -> bool:
+    """For that many files of the largest size accepted"""
+    settings = get_settings()
+    base = Path(settings.temp_storage_path)
+    base.mkdir(parents=True, exist_ok=True)
+    return shutil.disk_usage(base).free > downloads * settings.max_video_file_size_mb * 1024 * 1024
 
 
 def declared_type(headers) -> str:

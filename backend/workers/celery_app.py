@@ -144,6 +144,8 @@ import workers.vision_tasks  # noqa: F401,E402
 import workers.figure_tasks  # noqa: F401,E402
 # Delivery of the completion webhook of a job (callback_url)
 import workers.webhook_tasks  # noqa: F401,E402
+# The download of a transcription asked by URL
+import workers.media_download  # noqa: F401,E402
 # Per-user statistics rollup (beat round, daily reconcile, forced refresh)
 import workers.user_stats_tasks  # noqa: F401,E402
 
@@ -160,6 +162,7 @@ celery_app.conf.task_routes = {
     # Figures of a conversion: batch work, behind every interactive vision task
     "workers.vision_tasks.describe_figure_task": {"queue": settings.vision_queue, "priority": 9},
     "workers.vision_tasks.*": {"queue": settings.vision_queue},
+    "workers.media_download.*": {"queue": settings.media_queue},
     # The dispatcher's own tasks (spec 0003): only published once a feature has a route
     "workers.engines.tasks.*": {"queue": settings.dispatch_queue},
     # worker-remote (spec 0003, slice 4a): attempts on one queue, control on another,
