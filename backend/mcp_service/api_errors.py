@@ -12,6 +12,9 @@ _CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 TEMPORARY = frozenset({502, 503, 504})
 
+_UNREADABLE = ("The stored text could not be read now: try again in a minute. If the answer is the same, ask for "
+               "another format.")
+
 # By code, before the status: the API uses 503 also for what waiting does not solve. Its catalog knows the next
 # step of each code, but the routes called here answer with the code and the message only.
 ADVICE = {
@@ -20,6 +23,10 @@ ADVICE = {
     "TRANSCRIPTION_DISABLED": "Transcription is turned off on this server: trying again will not help.",
     "PROJECT_REQUIRED": "Pass `project` with the name of an existing project, or link a default project to this "
                         "API key on the API keys page of Ingestify.",
+    "INVALID_TRANSCRIPTION_OPTIONS": "Change the option the message is about: the same input will not work.",
+    # A 404 that the API also gives while its storage is down, with the transcription intact
+    "TRANSCRIPT_FORMAT_UNAVAILABLE": _UNREADABLE,
+    "RESULT_NOT_FOUND": _UNREADABLE,
     "INTERNAL_ERROR": "Try again in a minute.",
 }
 

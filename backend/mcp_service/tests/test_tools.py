@@ -146,6 +146,7 @@ async def test_a_refused_submission_keeps_the_code_of_the_api(said, code, messag
     # The API answers this one without a message
     (Answer(503, {"detail": {"code": "DIARIZATION_NOT_READY"}}), "with `diarize` set to false", "temporary"),
     (coded(503, "TRANSCRIPTION_DISABLED"), "will not help", "temporary"),
+    (coded(422, "INVALID_TRANSCRIPTION_OPTIONS"), "Change the option", "try again"),
     (coded(500, "JOB_CREATE_FAILED"), "Wait a minute, then call transcribe_url again", "not help"),
     (coded(503, "QUEUE_UNAVAILABLE"), "Wait a minute, then call transcribe_url again", "not help"),
     (coded(500, "SOME_NEW_CODE"), "Wait a minute, then call transcribe_url again", "not help"),
@@ -170,12 +171,15 @@ async def test_an_unknown_job_is_job_not_found(tool, arguments, version, monkeyp
     assert result.is_error and "JOB_NOT_FOUND: Job not found" in text_of(result)
 
 
-async def test_a_missing_format_keeps_its_own_code(version, monkeypatch):
+@pytest.mark.parametrize("code", ["TRANSCRIPT_FORMAT_UNAVAILABLE", "RESULT_NOT_FOUND"])
+async def test_a_text_that_cannot_be_read_now_is_worth_another_try(code, version, monkeypatch):
+    """The API gives this 404 also while its storage is down"""
     api = FakeAPI()
-    api.answers[f"GET /jobs/{JOB}/result"] = [coded(404, "TRANSCRIPT_FORMAT_UNAVAILABLE")]
+    api.answers[f"GET /jobs/{JOB}/result"] = [coded(404, code)]
     async with serving(api) as app:
         result = await call(app, version, monkeypatch, RESULT, {"job_id": JOB, "format": "srt"})
-    assert result.is_error and "TRANSCRIPT_FORMAT_UNAVAILABLE: " in text_of(result)
+    assert result.is_error and f"{code}: " in text_of(result)
+    assert "try again in a minute" in text_of(result) and "will not help" not in text_of(result)
 
 
 @pytest.mark.parametrize("job_id", ["../api-keys", "..%2Fapi-keys", f"{JOB}/source", f"{JOB}?x=1", "", "1"])
@@ -209,3 +213,11 @@ async def test_the_result_of_a_failed_job_says_why(version, monkeypatch):
         followed = await call(app, version, monkeypatch, STATUS, {"job_id": JOB})
     assert result.is_error and "JOB_FAILED: The file has no audio." in text_of(result)
     assert followed.structured_content["error"] == "The file has no audio."
+
+
+async def test_a_job_that_waits_for_another_attempt_has_no_error_yet(version, monkeypatch):
+    api = FakeAPI()
+    api.job = job("queued", 20, error="The worker stopped.")
+    async with serving(api) as app:
+        followed = await call(app, version, monkeypatch, STATUS, {"job_id": JOB})
+    assert (followed.structured_content["status"], followed.structured_content["error"]) == ("queued", None)

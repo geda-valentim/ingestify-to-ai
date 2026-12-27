@@ -201,7 +201,7 @@ class TwoOwners(FakeAPI):
         key = call.headers["x-api-key"]
         if call.path == "/api-keys/current":
             return replace(super()._answer(call), delay=self.keys[key])
-        return Answer(body=job("processing", 1, error=f"asked with {key}"))
+        return Answer(body=job("failed", 1, error=f"asked with {key}"))
 
 
 @pytest.mark.parametrize("version", VERSIONS)

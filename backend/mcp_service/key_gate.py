@@ -79,7 +79,8 @@ class KeyGate:
                     await _refuse(500, "Internal error.")(scope, receive, send_and_note)
         if not status:
             await _unavailable()(scope, receive, send_and_note)
-        logger.info("%s status=%d ms=%d", scope["method"], status, (anyio.current_time() - started) * 1000)
+        method = scope["method"] if scope["method"] in ("GET", "POST", "DELETE", "OPTIONS", "HEAD") else "OTHER"
+        logger.info("%s status=%d ms=%d", method, status, (anyio.current_time() - started) * 1000)
 
     async def _screen(self, scope: Scope, receive: Receive, send: Send, started: float) -> None:
         """Everything that can be refused without asking the API."""

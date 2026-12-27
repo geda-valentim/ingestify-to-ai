@@ -115,6 +115,15 @@ async def test_a_code_from_the_api_cannot_carry_text_into_the_log(log, monkeypat
     assert "tool error HTTP_422" in assert_clean(log)
 
 
+async def test_a_method_is_logged_only_when_it_is_a_known_one(log):
+    async with serving(FakeAPI()) as app, http_to(app) as http:
+        assert (await http.request(KEY, ENDPOINT)).status_code == 405
+        assert (await http.get(ENDPOINT)).status_code == 405
+    assert KEY.upper() not in log.getvalue().upper()
+    written = assert_clean(log)
+    assert "OTHER status=405" in written and "GET status=405" in written
+
+
 async def test_a_refused_host_or_key_is_not_repeated(log):
     async with serving(FakeAPI()) as app, http_to(app) as http:
         await http.post(ENDPOINT, json=TOOLS_LIST, headers={"Host": SPOKEN})

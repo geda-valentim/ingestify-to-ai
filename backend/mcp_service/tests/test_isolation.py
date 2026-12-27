@@ -88,8 +88,8 @@ def test_the_fake_answers_have_the_fields_of_the_real_ones(schema, body, openapi
 ])
 def test_the_routes_it_calls_exist_in_the_api(method, path, uses, openapi):
     route = openapi["paths"].get(path, {}).get(method)
-    if route is None and path in ("/api-keys/current", "/transcribe/url"):
-        pytest.skip(f"{path} is not in the API yet: specs 0028 P3 and 0029 M2")
+    if route is None and path == "/transcribe/url":
+        pytest.skip(f"{path} is not in the API yet: spec 0029 M2")
     names = {parameter["name"] for parameter in route.get("parameters", [])}
     body = route.get("requestBody") or route["responses"]["200"]
     reference = body["content"]["application/json"]["schema"].get("$ref", "").rpartition("/")[2]

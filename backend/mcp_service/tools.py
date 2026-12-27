@@ -113,9 +113,11 @@ async def _status(api: IngestifyAPI, caller: Caller, job_id: UUID) -> Status:
     if answer.status_code != 200:
         raise refusal(answer, not_found="JOB_NOT_FOUND")
     try:
-        return Status.model_validate(json_object(answer))
+        job = Status.model_validate(json_object(answer))
     except ValidationError:
         raise _unexpected() from None
+    # A job that waits for another attempt still carries the error of the last one
+    return job if job.status == "failed" else job.model_copy(update={"error": None})
 
 
 def _transcript(answer: httpx2.Response, format: str) -> str:
