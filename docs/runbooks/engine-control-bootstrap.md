@@ -138,7 +138,7 @@ Se qualquer passo não confirmar, não libere: recuse e tente a operação de no
 
    ```bash
    docker compose <os mesmos -f> ps -a --format '{{.Service}} {{.ID}} {{.State}}' \
-     | grep -E '^(worker|worker-audio|worker-vision|worker-remote|worker-dispatch|worker-control) ' \
+     | grep -E '^(worker|worker-audio|worker-faces|worker-media|worker-vision|worker-remote|worker-dispatch|worker-control) ' \
      > /tmp/celery-containers.txt
    cat /tmp/celery-containers.txt
    ```

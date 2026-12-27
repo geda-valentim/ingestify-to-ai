@@ -14,7 +14,7 @@ export DOCKER_BUILDKIT=1
 AGENT_DIR="${DEPLOY_AGENT_DIR:-/var/lib/ingestify-engine-agent}"
 
 # Services whose code is bind-mounted from backend/ (a restart loads the pulled code).
-CODE_SERVICES="api beat worker worker-audio worker-control worker-control-watchdog worker-dispatch worker-remote worker-vision"
+CODE_SERVICES="api beat worker worker-audio worker-control worker-control-watchdog worker-dispatch worker-faces worker-media worker-remote worker-vision"
 # api/beat have container_name and a single replica: never --scale.
 NO_SCALE=" api beat "
 
@@ -220,13 +220,13 @@ done < <(cat "$INV_FILE" 2>/dev/null || true)
 
 active_tasks_warning() {   # best effort, never blocks
   local s id out pfx
-  for s in worker worker-audio; do
+  for s in worker worker-audio worker-faces worker-media; do
     id="${IDS[$s]:-}"; id="${id%% *}"; [ -n "$id" ] || continue
-    case "$s" in worker) pfx=ingestify-worker;; *) pfx=ingestify-audio;; esac
+    case "$s" in worker) pfx=ingestify-worker;; *) pfx="ingestify-${s#worker-}";; esac
     # -d: only this container's node (a broadcast reports other workers' tasks too)
     out="$(timeout 15 docker exec "$id" sh -c "celery -A workers.celery_app inspect active -d \"$pfx@\$(hostname)\" --timeout 3" 2>&1 || true)"
     if printf '%s' "$out" | grep -q "'id'\|\"id\""; then
-      warn "$s has ACTIVE tasks; recreating/restarting it interrupts them (they are redelivered)."
+      warn "$s has ACTIVE tasks; recreating/restarting it waits its stop_grace_period, then interrupts them (they are redelivered)."
     fi
   done
 }

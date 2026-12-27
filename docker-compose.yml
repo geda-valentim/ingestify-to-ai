@@ -160,6 +160,9 @@ services:
       # worker-vision; see the worker-vision service and docs/GPU.md.
       - ENABLE_IMAGE_DESCRIPTION=${ENABLE_IMAGE_DESCRIPTION:-true}
       - FACE_ANALYSIS_ENABLED=${FACE_ANALYSIS_ENABLED:-false}
+      # Media asked by URL (spec 0029): the same values on the api and worker-media
+      - MEDIA_QUEUE=${MEDIA_QUEUE:-ingestify-media}
+      - MEDIA_DOWNLOAD_TIMEOUT_SECONDS=${MEDIA_DOWNLOAD_TIMEOUT_SECONDS:-480}
       # Service tiers (spec 0025): off = every request runs as standard, routing as before
       - ENGINE_SERVICE_TIERS_ENABLED=${ENGINE_SERVICE_TIERS_ENABLED:-false}
       - FACE_MODEL_CACHE_DIR=${FACE_MODEL_CACHE_DIR:-/models/faces}
@@ -317,6 +320,33 @@ services:
     memswap_limit: ${AUDIO_WORKER_MEM_LIMIT:-6g}
     deploy:
       replicas: ${AUDIO_WORKER_REPLICAS:-1}
+
+  # Downloads of media asked by URL (queue ingestify-media), then hands each file to
+  # transcription. No model runs here: a slow server holds one of these two slots, and
+  # never one of the workers that convert or transcribe. ./tmp (from `worker`) is the
+  # directory where worker-audio finds the file.
+  worker-media:
+    extends:
+      service: worker
+    command: celery -A workers.celery_app worker --loglevel=info --concurrency=2 -Q ${MEDIA_QUEUE:-ingestify-media} -n ingestify-media@%h
+    environment:
+      - CELERY_WORKER_NAME=ingestify-media
+      - DEVICE=cpu
+      - MEDIA_QUEUE=${MEDIA_QUEUE:-ingestify-media}
+      - MEDIA_DOWNLOAD_TIMEOUT_SECONDS=${MEDIA_DOWNLOAD_TIMEOUT_SECONDS:-480}
+      - OMP_NUM_THREADS=1
+      - OPENBLAS_NUM_THREADS=1
+      - MKL_NUM_THREADS=1
+    # Time for a short download to end. Not for the longest one (660 s): `compose up` starts
+    # nothing before every old container has stopped, so a deploy would keep the API down.
+    stop_grace_period: 60s
+    # Per-replica caps on a shared host; equal memswap_limit = no swap
+    cpus: ${MEDIA_WORKER_CPUS:-1.0}
+    mem_limit: ${MEDIA_WORKER_MEM_LIMIT:-1g}
+    memswap_limit: ${MEDIA_WORKER_MEM_LIMIT:-1g}
+    # One replica, two slots: the task reserves disk for that many downloads at once
+    deploy:
+      replicas: 1
 
   # Dedicated worker for the synchronous vision endpoints (/images/*).
   #
