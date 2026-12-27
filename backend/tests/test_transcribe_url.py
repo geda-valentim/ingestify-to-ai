@@ -17,6 +17,7 @@ from api import transcribe_url_routes as url_routes
 from shared.config import get_settings
 from shared.database import Base
 from shared.models import APIKey, Folder, Job, JobStatus, Project
+from shared.redis_client import RedisClient
 from tests.test_key_scope import OTHER, OWNER, PLAIN, SCOPED, code, engine, world  # noqa: F401
 
 SECRET = "sig-0123456789"
@@ -327,10 +328,12 @@ def test_a_job_that_could_not_be_queued_fails_and_the_next_request_creates_anoth
     assert api.created() != job.id
 
 
-def test_a_job_a_worker_already_took_goes_on(api, monkeypatch):
+@pytest.mark.parametrize("taken", [
+    {"status": JobStatus.PROCESSING}, {"status": JobStatus.PENDING, "minio_upload_path": "audio/x/source.mp3"}])
+def test_a_job_a_worker_already_took_goes_on(api, monkeypatch, taken):
     """The publication reported an error, and the message was delivered all the same"""
     def deliver_and_break(name, kwargs, **kw):
-        api.edit(kwargs["job_id"], status=JobStatus.PROCESSING)
+        api.edit(kwargs["job_id"], **taken)
         raise ConnectionError("lost while waiting for the answer")
 
     monkeypatch.setattr("workers.celery_app.celery_app.send_task", deliver_and_break)
@@ -351,7 +354,7 @@ def test_a_redis_that_does_not_answer_is_waited_for_once(api, monkeypatch):
                 raise ConnectionError("timed out")
             return call
 
-    monkeypatch.setattr(url_routes, "get_redis_client", lambda: SimpleNamespace(client=Down()))
+    monkeypatch.setattr(url_routes, "get_redis_client", lambda: RedisClient(client=Down()))
     assert code(api.ask()) == (503, "QUEUE_UNAVAILABLE")
     assert len(calls) == 1 and api.published == []
     with api.world.Session() as db:

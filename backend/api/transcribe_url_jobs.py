@@ -113,12 +113,12 @@ def create(db: Session, job_id: str, wanted: Wanted, created_at: datetime) -> No
 
 def fail_unpublished(db: Session, job_id: str, error: str) -> bool:
     """
-    The job could not be handed to a worker. Only while it is pending: a publication that
-    seemed to fail may have reached one, and then it is False.
+    The job could not be handed to a worker. False when a worker had it all the same (the
+    publication only seemed to fail): it is not pending, or is again, with the file stored.
     """
     db.rollback()
     job = db.query(Job).filter(Job.id == job_id).with_for_update().populate_existing().first()
-    failed = job is not None and job.status == JobStatus.PENDING
+    failed = job is not None and job.status == JobStatus.PENDING and not job.minio_upload_path
     if failed:
         job.status = JobStatus.FAILED
         job.error_message = error

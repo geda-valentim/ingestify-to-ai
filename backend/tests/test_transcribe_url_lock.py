@@ -67,15 +67,31 @@ def test_nothing_is_read_between_the_start_of_the_transaction_and_the_lock(api):
     assert "FOR UPDATE" not in seen[search]
 
 
+def _wait_for_locks(engine, seconds):  # noqa: F811
+    @event.listens_for(engine, "checkout")
+    def _set(dbapi_connection, *_):
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute(f"SET SESSION innodb_lock_wait_timeout = {seconds}")
+
+
 @on_innodb
 @pytest.mark.parametrize("asked", [{}, {"purge_source": True}])
-def test_two_equal_requests_at_the_same_time_create_one_job(api, held_create, asked):  # noqa: F811
+def test_two_equal_requests_at_the_same_time_create_one_job(api, held_create, asked, monkeypatch):  # noqa: F811
     entered, go_on = held_create
+    _wait_for_locks(api.world.engine, 15)
+    at_the_lock, lock_user = threading.Semaphore(0), url_jobs.lock_user
+
+    def lock(*args):
+        at_the_lock.release()
+        lock_user(*args)
+
+    monkeypatch.setattr(url_jobs, "lock_user", lock)
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(api.ask, headers=PLAIN, **asked)
         assert entered.wait(10)
         entered.clear()
         second = pool.submit(api.ask, headers=SCOPED, **asked)
+        assert at_the_lock.acquire(timeout=10) and at_the_lock.acquire(timeout=10)
         assert not entered.wait(WAIT) and not second.done()  # it waits, and creates nothing of its own
         go_on.set()
         first, second = first.result(20).json(), second.result(20).json()
@@ -99,11 +115,7 @@ def test_a_job_a_worker_holds_does_not_make_the_request_wait(api):  # noqa: F811
 
 @on_innodb
 def test_a_lock_that_does_not_come_is_a_503_with_a_code(api):  # noqa: F811
-    @event.listens_for(api.world.engine, "checkout")
-    def _short_wait(dbapi_connection, *_):
-        with dbapi_connection.cursor() as cursor:
-            cursor.execute("SET SESSION innodb_lock_wait_timeout = 1")
-
+    _wait_for_locks(api.world.engine, 1)
     with api.world.Session() as other:
         other.execute(select(User.id).where(User.id == OWNER).with_for_update())
         answer = api.ask()

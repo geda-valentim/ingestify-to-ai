@@ -76,7 +76,7 @@ def _without_content(error: dict) -> dict:
 
 
 class _CodedRoute(APIRoute):
-    """Every refusal of this route has a `code`, and none repeats what was sent"""
+    """Every refusal of this route has a `code`, and none repeats the URL"""
 
     def get_route_handler(self):
         handler = super().get_route_handler()
@@ -176,7 +176,7 @@ def _hand_over(db: Session, redis_client, job_id: str, wanted: url_jobs.Wanted, 
         error = render("QUEUE_UNAVAILABLE", lang="en")
         try:
             if not url_jobs.fail_unpublished(db, job_id, error):
-                return  # the message did arrive: a worker has the job, and needs its URL
+                return  # a worker had the job: it may still need the URL, which expires by itself
             if stored:
                 drop_media_url(redis_client, job_id)
                 redis_client.set_job_status(job_id=job_id, job_type="main", status="failed", progress=0, error=error)
