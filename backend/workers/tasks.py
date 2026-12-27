@@ -839,9 +839,9 @@ def process_conversion(
         if not (is_audio or file_ext in audio_extensions or is_media_filename(file_path.name)) and options.get('diarization_explicit'):
             raise ValueError('DIARIZATION_MEDIA_REQUIRED')
         if is_audio or file_ext in audio_extensions or is_media_filename(file_path.name):
-            # With a transcription route, audio that only revealed itself here (URL,
-            # Drive, Dropbox, or a route created after the upload) joins the backlog
-            # instead of transcribing in this worker. No route: nothing changes.
+            transcription_language.language_of(options)  # refused before it waits for an engine
+            # With a transcription route, audio that only revealed itself here (URL, Drive, Dropbox, or
+            # a route created after the upload) joins the backlog instead. No route: nothing changes.
             diverted, file_path = _divert_audio_to_backlog(job_id, file_path, options, redis_client)
             if diverted:
                 return {"job_id": job_id, "status": "queued"}
