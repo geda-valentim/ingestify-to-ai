@@ -33,7 +33,8 @@ def user_lock(db: Session, purpose: str, user_id: str) -> Iterator[Session]:
     block has a connection to itself. It keeps the lock until after the commit; the next holder
     therefore sees the committed rows. `db` is rolled back first: a caller never holds one
     connection while it waits for another. An error of the database ends the block: let it pass,
-    as the lock may have gone with the connection. Take plain values out of the block, not rows.
+    as the lock may have gone with the connection. Any exception costs the connection, so leave
+    with a value for an expected outcome; and take plain values out of the block, not rows.
 
     Raises SQLAlchemyError (UserLockUnavailable when the wait ends; the wait for a connection of
     the pool comes before it). SQLite, in the tests, has no such lock: there the block only gets
