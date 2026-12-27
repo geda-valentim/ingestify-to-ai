@@ -37,14 +37,15 @@ def wait_for_output(adapter, call, call_id: str, ctx: ExecutionContext, spawned_
         if remaining <= 0:
             raise EngineError(ErrorCode.TIMEOUT, "deadline_at passed",
                               adapter._partial_usage(ctx, spawned_at), adapter.stopper(ctx.attempt_key, call_id))
-        lost = False
+        lost = asked = False
         try:
             if call is None:
                 call = adapter._call(call_id)
+            asked = True
             return call.get(timeout=max(min(slice_seconds, remaining), 0.01))
         except Exception as e:
-            if not is_wait_timeout(e):
-                code = classify_error(e, spawned=True)
+            if not (asked and is_wait_timeout(e)):
+                code = classify_error(e, spawned=asked)
                 lost = ctx.deadline_at is not None and is_a_lost_connection(e, code)  # never without an end
                 if not lost:
                     stop = None if proves_the_call_ended(e) else adapter.stopper(ctx.attempt_key, call_id)

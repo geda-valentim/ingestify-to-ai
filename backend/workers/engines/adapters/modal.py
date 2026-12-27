@@ -237,8 +237,9 @@ class ModalAdapter:
                 budget_seconds = float(at_spawn())
             try:
                 data = media() if callable(media) else media
-            except OSError as e:  # our disk, not the provider: counted
-                raise EngineError(ErrorCode.INTERNAL, f"the media could not be read ({type(e).__name__})") from None
+            except OSError as e:  # our disk, not the provider: counted, unless the file was removed meanwhile
+                code = ErrorCode.TRANSIENT if isinstance(e, FileNotFoundError) else ErrorCode.INTERNAL
+                raise EngineError(code, f"the media could not be read ({type(e).__name__})") from None
             try:
                 now = self._clock()
                 request = self.app.protocol.build_request(attempt_key=ctx.attempt_key,

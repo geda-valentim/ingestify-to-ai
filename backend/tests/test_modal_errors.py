@@ -8,9 +8,11 @@ last test compares them with the real ones where the SDK is installed.
 import importlib.util
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
+from tests._fake_modal import tripped
 from tests.test_modal_adapter import TOKEN_ID, adapter, context
 from workers.engines.adapters.modal_errors import (
     classify_error,
@@ -88,7 +90,7 @@ def test_the_transport_s_connection_errors_are_transient(name, text, base, spawn
 
 @pytest.mark.parametrize("name, module", [
     ("ServerDisconnectedError", "aiohttp.client_exceptions"), ("ClientPayloadError", "aiohttp.client_exceptions"),
-    ("StreamTerminatedError", "grpclib.exceptions"),
+    ("StreamTerminatedError", "grpclib.exceptions"), ("ClientConnectionError", "aiohttp.client_exceptions"),
 ])
 def test_a_connection_the_transport_lost_is_transient_unless_the_container_s(name, module):
     assert classify_error(_sdk(name, "x", module)) == ErrorCode.TRANSIENT
@@ -100,10 +102,34 @@ def test_the_transport_s_other_errors_are_read_as_the_provider_s():
         assert classify_error(_sdk("ClientError", "connection closed", module)) == ErrorCode.TRANSIENT
 
 
+def test_a_connection_that_is_closing_trips_the_transport_with_errors_that_are_not_its_own():
+    for error in (AttributeError("x"), AssertionError("x")):
+        for spawned in (False, True):
+            assert classify_error(tripped(error), spawned=spawned) == ErrorCode.TRANSIENT
+        for modules in (("grpclib.protocol", "asyncio.sslproto"), ("grpclib.protocol", "h2.connection")):
+            assert classify_error(tripped(type(error)("x"), *modules)) == ErrorCode.TRANSIENT
+        for modules in (("workers.engines.adapters.modal",), ("grpclib.client", "modal._utils.grpc_utils")):
+            assert classify_error(tripped(type(error)("x"), *modules)) == ErrorCode.INTERNAL
+        assert classify_error(type(error)("x"), spawned=True) == ErrorCode.INTERNAL
+        assert classify_error(_from_container(tripped(type(error)("x"))), spawned=True) == ErrorCode.INTERNAL
+    assert classify_error(tripped(TypeError("x"))) == ErrorCode.INTERNAL  # a message it cannot encode: not the network
+    assert classify_error(_sdk("ProtocolError", "x", "h2.exceptions")) == ErrorCode.TRANSIENT
+    assert classify_error(_from_container(_sdk("ProtocolError", "x", "h2.exceptions"))) == ErrorCode.INTERNAL
+
+
+def test_a_file_removed_while_the_item_waited_is_transient():
+    engine, fake = adapter()
+    with pytest.raises(EngineError) as raised:
+        engine.execute(media=Path("/nowhere/a.mp3").read_bytes, suffix=".mp3", options={}, ctx=context()[0],
+                       budget_seconds=100)
+    assert raised.value.code == ErrorCode.TRANSIENT and raised.value.on_settled is None
+    assert fake.account(TOKEN_ID).spawned == []
+
+
 @pytest.mark.parametrize("where", ["media", "container"])
 def test_a_file_that_cannot_be_read_is_internal_on_both_sides_of_the_spawn(where):
     def fail(*_):
-        raise FileNotFoundError(2, "No such file or directory", "/x/a.mp3")
+        raise PermissionError(13, "Permission denied", "/x/a.mp3")
 
     engine, fake = adapter()
     fake.account(TOKEN_ID).behaviour = lambda request: (0, FileNotFoundError(2, "No such file or directory"))

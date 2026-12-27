@@ -11,6 +11,7 @@ Where the exception comes from decides which codes it can give:
 """
 
 import re
+import traceback
 
 from workers.engines.base import EngineError, ErrorCode
 from workers.engines.modal_apps import protocol
@@ -34,6 +35,7 @@ _BY_TYPE = {
     "ServerDisconnectedError": ErrorCode.TRANSIENT,
     "ClientPayloadError": ErrorCode.TRANSIENT,
     "StreamTerminatedError": ErrorCode.TRANSIENT,
+    "ClientConnectionError": ErrorCode.TRANSIENT,
 }
 # SDK types that stand for a container's exception and carry its text
 _CONTAINER_TEXT = ("RemoteError", "SerializationError")
@@ -62,6 +64,21 @@ def from_provider(exc: BaseException) -> bool:
     return name not in _CONTAINER_TEXT and not (name == "ExecutionError" and str(exc).startswith(_PACKED))
 
 
+def _transport_tripped(exc: BaseException) -> bool:
+    """
+    The transport used a connection that was already closing: h2 refuses with its own types,
+    and grpclib runs into a bare error, its own or of the TLS transport it writes to
+    """
+    if _rebuilt(exc):
+        return False
+    if _package(exc) == "h2":
+        return True
+    raised_in = [str(frame.f_globals.get("__name__")).partition(".")[0]
+                 for frame, _ in traceback.walk_tb(exc.__traceback__)]
+    return (type(exc) in (AttributeError, AssertionError) and "grpclib" in raised_in
+            and raised_in[-1] in ("grpclib", "h2", "asyncio"))
+
+
 def classify_error(exc: BaseException, *, spawned: bool = False) -> str:
     """`spawned`: raised while waiting for the call, so it may be the container's"""
     if isinstance(exc, EngineError):
@@ -69,6 +86,8 @@ def classify_error(exc: BaseException, *, spawned: bool = False) -> str:
     name = type(exc).__name__
     if protocol.INPUT_REJECTED_PREFIX in str(exc) or name in ("InputRejected", "RequestSizeError"):
         return ErrorCode.INPUT_REJECTED
+    if _transport_tripped(exc):
+        return ErrorCode.TRANSIENT
     if from_provider(exc):
         if isinstance(exc, OSError):  # the transport's connection errors (media and results travel as blobs)
             return ErrorCode.TRANSIENT

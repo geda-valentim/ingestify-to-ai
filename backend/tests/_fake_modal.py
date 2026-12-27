@@ -346,6 +346,19 @@ class FakeModal:
         return self.accounts.setdefault(token_id, Account(token_id))
 
 
+def tripped(error, *modules):
+    """`error` with the traceback of a call through `modules`, raised in the last one (default: in grpclib)"""
+    call = None
+    for module in reversed(modules or ("grpclib.protocol",)):
+        scope = {"__name__": module, "error": error, "call": call}
+        exec("def write():\n    if call:\n        call()\n    raise error", scope)
+        call = scope["write"]
+    try:
+        call()
+    except type(error) as raised:
+        return raised
+
+
 class Clock:
     """time.time() stand-in that moves forward on every read"""
 

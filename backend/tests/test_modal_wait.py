@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tests._fake_modal import Clock, FakeCall, FakeModal, response_for
+from tests._fake_modal import Clock, FakeCall, FakeModal, response_for, tripped
 from tests.test_modal_adapter import TOKEN_ID, TOKEN_SECRET, context
 from workers.engines import remote
 from workers.engines.adapters import modal as modal_adapter
@@ -28,6 +28,8 @@ DROPS = [
     _lost(), _lost("ConnectionError"), _lost("ServerDisconnectedError", "aiohttp.client_exceptions"),
     _lost("ClientPayloadError", "aiohttp.client_exceptions"), _lost("StreamTerminatedError", "grpclib.exceptions"),
     _lost("ClientConnectorError", "aiohttp.client_exceptions", OSError), ConnectionResetError("x"),
+    _lost("ProtocolError", "h2.exceptions"), tripped(AttributeError("x")),
+    tripped(AttributeError("x"), "grpclib.protocol", "asyncio.sslproto"),
 ]
 ASKED_AGAIN = [*DROPS, _lost("ResourceExhaustedError"), _lost("InternalError")]
 
@@ -211,6 +213,35 @@ def test_a_client_closed_at_the_spawn_is_opened_again_to_stop_the_call():
         wait.execute()
     raised.value.on_settled()
     assert len(wait.fake.clients) == 2 and wait.account.state[protocol.cancel_entry("attempt-1")] is True
+
+
+@pytest.mark.parametrize("drop", DROPS, ids=lambda e: type(e).__name__)
+def test_every_lost_connection_at_the_spawn_stops_the_call_it_may_have_left(drop):
+    wait = Wait([])
+    wait.account.spawn_lost = drop
+    with pytest.raises(EngineError) as raised:
+        wait.execute()
+    raised.value.on_settled()
+    assert raised.value.code == ErrorCode.TRANSIENT
+    assert wait.account.state[protocol.cancel_entry("attempt-1")] is True
+
+
+def test_a_timeout_while_attaching_is_a_lost_connection(monkeypatch):
+    wait = Wait([None])
+    wait.account.behaviour = lambda request: (0, response_for(request))
+    call = wait.adapter._runner().transcribe.spawn(protocol.build_request(
+        attempt_key="attempt-1", media=b"a", suffix=".mp3", options={}, deadline_unix=START + 600))
+    attach, failures = wait.adapter._call, [TimeoutError(), TimeoutError()]
+
+    def flaky(call_id):
+        if failures:
+            raise failures.pop()
+        return attach(call_id)
+
+    monkeypatch.setattr(wait.adapter, "_call", flaky)
+    wait.ctx.deadline_at = datetime.utcfromtimestamp(START + 600)
+    assert wait.adapter.resume(call.object_id, wait.ctx, datetime.utcfromtimestamp(START)).output["text"]
+    assert wait.pauses == [1.0, 2.0]
 
 
 def test_a_stop_that_cannot_be_written_is_logged_and_keeps_the_error(monkeypatch, caplog):
