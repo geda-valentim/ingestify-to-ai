@@ -112,7 +112,10 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 #   24 h Redis status expired, instead of 404 JOB_NOT_FOUND_OR_EXPIRED; #183)
 # 1.24.2: patch (web app only: the API Keys page sends the expiry typed by the user; the API
 #   contract does not change; #185)
-API_VERSION = "1.24.2"
+# 1.25.0: minor (new codes AUDIO_LANGUAGE_INVALID, 422 on /transcribe, /upload and /convert, and
+#   AUDIO_CONTAINER_UNSUPPORTED, a job error; a language name or region is refused for audio and
+#   video; engine errors classified by type; #187 #188 #190 #191 #192)
+API_VERSION = "1.25.0"
 
 API_DESCRIPTION = """
 API assíncrona que converte documentos (PDF, DOCX, HTML, PPTX, XLSX...) em Markdown,
