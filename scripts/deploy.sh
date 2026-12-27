@@ -19,7 +19,7 @@ CODE_SERVICES="api beat worker worker-audio worker-control worker-control-watchd
 NO_SCALE=" api beat "
 
 # Files really copied into the images (docker/Dockerfile.*).
-IMAGE_RE='^(backend/requirements[^/]*\.(txt|lock)|docker/(Dockerfile\.(api|audio|live-whisperx|remote|worker)|entrypoint\.sh)|scripts/(make_admin|engines|seed_execution_profiles)\.py)$'
+IMAGE_RE='^(backend/requirements[^/]*\.(txt|lock)|docker/(Dockerfile\.(api|audio|live-whisperx|mcp|remote|worker)|entrypoint\.sh)|scripts/(make_admin|engines|seed_execution_profiles)\.py)$'
 CODE_RE='^backend/(api|shared|workers)/'
 COMPOSE_RE='^docker-compose[^/]*\.yml$'
 FRONTEND_RE='^(frontend/|docker/Dockerfile\.frontend$)'
