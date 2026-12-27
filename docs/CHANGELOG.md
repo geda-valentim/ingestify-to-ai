@@ -11,14 +11,14 @@
   a mesma chamada até o prazo dela, em vez de enviar o item de novo.
 - Uma chamada que ainda pode estar rodando quando a tentativa termina (prazo vencido, envio sem
   resposta) recebe um pedido de parada.
-- Um job apagado enquanto o arquivo espera o envio não conta mais como falha do motor.
+- Um arquivo que o worker não consegue ler do disco antes do envio passa a contar como tentativa do job.
 
 **Interno (#189)**
 - Base para API keys com escopo: o que uma key assim poderá acessar. Ainda não é possível criar nem usar
   uma; sessões e keys atuais continuam iguais.
 
-**Implantação:** reiniciar a API e todos os workers com o código novo. Sem migration, variável nova ou
-redeploy dos motores no Modal.
+**Implantação:** rebuild das imagens do backend e recriação da API e de todos os workers. Sem migration,
+variável nova ou redeploy dos motores no Modal.
 
 ## 2026-12: idioma e formato validados na transcrição (API 1.25.0)
 

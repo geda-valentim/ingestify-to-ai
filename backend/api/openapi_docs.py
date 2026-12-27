@@ -115,7 +115,7 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 # 1.25.0: minor (new codes AUDIO_LANGUAGE_INVALID, 422 on /transcribe, /upload and /convert, and
 #   AUDIO_CONTAINER_UNSUPPORTED, a job error; a language name or region is refused for audio and
 #   video; engine errors classified by type; #187 #188 #190 #191 #192)
-# 1.25.1: patch (a lost connection to a remote engine no longer sends the item twice; internal
+# 1.25.1: patch (a lost connection while waiting for a remote engine asks the same call again; internal
 #   groundwork for API keys with a scope, which cannot be created yet; #189 #194)
 API_VERSION = "1.25.1"
 
