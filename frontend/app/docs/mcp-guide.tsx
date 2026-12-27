@@ -1,4 +1,4 @@
-import { claudeCodeCommand } from "@/lib/mcp-connection";
+import { claudeCodeCommand, EXAMPLE_MCP_URL } from "@/lib/mcp-connection";
 import { CodeBlock } from "./code-block";
 import { DOCS_MCP_URL } from "./config";
 import { A, C, P, Section, Subheading, Table } from "./docs-content-primitives";
@@ -29,6 +29,7 @@ function ToolInputs({ tool, inputs }: { tool: string; inputs: string }) {
 /** The transcription MCP server: connecting a client, its tools, limits and what to be careful with. */
 export function McpGuide({ lang }: { lang: DocsLang }) {
   const pt = lang === "pt";
+  const url = DOCS_MCP_URL ?? EXAMPLE_MCP_URL;
   const copyLabel = pt ? "Copiar código" : "Copy code";
 
   return (
@@ -38,7 +39,14 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
           ? "O servidor MCP do Ingestify deixa um cliente de IA pedir a transcrição de um áudio ou vídeo publicado num endereço, acompanhar o job e ler o texto, tudo pela conversa. Ele só trata de transcrição: documentos, imagens e busca continuam na API."
           : "The Ingestify MCP server lets an AI client ask for the transcription of audio or video at a URL, follow the job and read the text, all from the conversation. It covers transcription only: documents, images and search stay in the API."}
       </P>
-      <CodeBlock code={DOCS_MCP_URL} copyLabel={pt ? "Copiar endereço" : "Copy address"} />
+      <CodeBlock code={url} copyLabel={pt ? "Copiar endereço" : "Copy address"} />
+      {!DOCS_MCP_URL && (
+        <P>
+          {pt
+            ? "Este endereço é um exemplo: troque ingestify.example.com pelo host da sua instalação. O servidor MCP só responde onde a API é publicada em /api, com https."
+            : "This address is an example: replace ingestify.example.com with the host of your installation. The MCP server answers only where the API is published under /api, over https."}
+        </P>
+      )}
       <P small>
         {pt
           ? "Use uma key criada nesta mesma instalação. Se você usa outra instalação do Ingestify, troque o endereço pelo dela: nunca envie a key de uma para a outra."
@@ -62,7 +70,7 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
           ? "Rode no terminal, trocando a key. O servidor fica disponível em todos os seus projetos deste computador:"
           : "Run this in a terminal, with your key. The server becomes available in all your projects on this computer:"}
       </P>
-      <CodeBlock code={claudeCodeCommand(DOCS_MCP_URL, pt ? "SUA_CHAVE" : "YOUR_KEY")} copyLabel={copyLabel} />
+      <CodeBlock code={claudeCodeCommand(url, pt ? "SUA_CHAVE" : "YOUR_KEY")} copyLabel={copyLabel} />
       <P small>
         {pt ? "Confira com " : "Check it with "}
         <C>claude mcp list</C>
@@ -197,7 +205,7 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
           ],
           [
             <C key="c">429</C>,
-            pt ? "O limite da key foi atingido. Espere o tempo indicado em Retry-After." : "The key reached its limit. Wait for the time in Retry-After.",
+            pt ? "A key atingiu um limite. Espere até um minuto, se for o de pedidos, ou até uma hora, se for o de transcrições." : "The key reached a limit. Wait up to a minute for the request limit, or up to an hour for the transcription limit.",
           ],
           [
             <C key="c">503</C>,
@@ -220,8 +228,26 @@ export function McpGuide({ lang }: { lang: DocsLang }) {
               <C>INVALID_TRANSCRIPTION_OPTIONS</C> <C>DIARIZATION_NOT_READY</C>
             </span>,
             pt
-              ? "Se o pedido separa falantes, esta instalação não tem o recurso ligado ou pronto. Peça de novo sem diarize."
-              : "If the request separates speakers, this installation does not have it enabled or ready. Ask again without diarize.",
+              ? "Se o pedido separa falantes, esta instalação não tem o recurso ligado ou pronto. Peça de novo com diarize=false."
+              : "If the request separates speakers, this installation does not have it enabled or ready. Ask again with diarize=false.",
+          ],
+          [
+            <C key="c">AUDIO_LANGUAGE_INVALID</C>,
+            pt
+              ? "O idioma pedido não é aceito. Use o código sem a região, como pt, ou deixe language vazio."
+              : "The requested language is not accepted. Use the code without the region, such as pt, or leave language out.",
+          ],
+          [
+            <C key="c">JOB_NOT_FOUND</C>,
+            pt
+              ? "O job_id está errado, foi apagado ou não é de uma transcrição desta conta."
+              : "The job_id is wrong, was deleted or is not a transcription of this account.",
+          ],
+          [
+            <C key="c">QUEUE_UNAVAILABLE</C>,
+            pt
+              ? "A fila não aceitou o pedido, ou o job esperou mais de 2 horas nela. Peça a transcrição de novo mais tarde."
+              : "The queue did not accept the request, or the job waited in it for more than 2 hours. Ask for the transcription again later.",
           ],
           [
             pt ? "O job falhou" : "The job failed",

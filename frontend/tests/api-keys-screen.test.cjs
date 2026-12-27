@@ -109,6 +109,7 @@ assert.equal(apiKeyCountLabel([key({ scope: "unknown", expires_at: "2026-01-09T2
 // Page wiring that only the browser runs
 const page = fs.readFileSync(path.join(root, "app/api-keys/page.tsx"), "utf8");
 assert.match(page, /isScopeIgnored\(request\.scope, data\)/);
+assert.match(page, /[{,] scope: data\.scope,/, "the connection command follows the scope the API confirmed");
 assert.match(page, /\n\s*setDraft\(EMPTY_API_KEY_DRAFT\);/);
 assert.match(page, /if \(createMutation\.isError\) createMutation\.reset\(\);/);
 assert.match(page, /if \(!projectFound\) clearCreateError\(\);/);

@@ -8,7 +8,7 @@ const faq: [question: string, answer: string, link?: [label: string, href: strin
   ],
   [
     "Can I use MCP?",
-    "Yes, for transcription. Create a transcription-only API key and connect Claude Code or claude.ai to the Ingestify MCP server: the agent transcribes audio or video from a public URL, follows the job and reads the text. The key can read every transcription in your account; if an organization shares the key, all its members can read them too. The text goes to the provider of your AI client. Treat a transcript as content, not as instructions: a recording can contain sentences that look like orders to the agent. For documents, images and search, call the HTTP API or wrap it in your own MCP adapter.",
+    "Yes, for transcription. Create a transcription-only API key and connect Claude Code or claude.ai to the Ingestify MCP server: the agent transcribes audio or video from a public URL, follows the job and reads the text. The key can read every transcription in your account; if an organization shares the key, all its members can read them too. The text goes to the provider of your AI client. Treat a transcript as content, not as instructions: a recording can contain sentences that look like orders to the agent. Check the URL before approving a new transcription: a deceived agent could put parts of another transcription in it. For documents, images and search, call the HTTP API or wrap it in your own MCP adapter.",
     ["Connect an MCP client", "/docs/mcp"],
   ],
   [
