@@ -13,26 +13,32 @@ their tracebacks, whatever handlers Celery or uvicorn install later.
 import logging
 import re
 import threading
-from typing import Set
+from numbers import Number
+from typing import Optional, Set
 
 MASK = "[REDACTED]"
 
+# Where a word starts, also right after a character that repr() or JSON escaped ("\nsk-...")
+_START = r"(?:\b|(?<=\\[abfnrtv])|(?<=\\x[0-9a-fA-F]{2})|(?<=\\u[0-9a-fA-F]{4}))"
+# A value ends before a quote, and before the backslashes that escape one: JSON stays JSON
+_VALUE = r"""(?:[^\s"',}\\]|\\+(?!["'\\]|u0022)){6,}+"""
 _PATTERNS = [
-    re.compile(r"\b(?:ak|as|wk|ws)-[A-Za-z0-9]{10,}"),  # Modal token id / secret
-    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),  # OpenAI-style API keys
-    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),  # JWT
-    re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{12,}"),
+    re.compile(_START + r"(?:ak|as|wk|ws)-[A-Za-z0-9]{10,}"),  # Modal token id / secret
+    re.compile(_START + r"sk-[A-Za-z0-9_-]{16,}"),  # OpenAI-style API keys
+    re.compile(_START + r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),  # JWT
+    re.compile(r"(?i)(" + _START + r"bearer\s+)[A-Za-z0-9._~+/=-]{12,}"),
     # A signed parameter of a path logged without its host
-    re.compile(r"(?i)((?:[?&]|\\u0026)(?:[a-z-]*(?:signature|credential)|sig)=)[^\s&\"'\\]{6,}"),
-    re.compile(r"(?i)((?:token|secret|api[_-]?key|password)[\"']?\s*[:=]\s*[\"']?)(?:[^\s\"',}\\]|\\+(?![\"'\\])){6,}"),
-]  # a value never takes the backslash that escapes the quote after it: JSON stays JSON
+    re.compile(r"(?i)((?:[?&]|\\u0026)(?:[a-z-]*(?:signature|credential)|sig)=)[^\s&\"'<>\\]{6,}"),
+    re.compile(r"(?i)((?:token|secret|api[_-]?key|password)(?:\\*[\"'])?+\s*+[:=]\s*+(?:\\*[\"'])?+)" + _VALUE),
+]
 
 # A whole http(s) URL, so every character is read once however many URLs a line holds. It
 # ends at a space, a double quote or a control character; at an apostrophe unless the URL
 # goes on after it, maybe past some punctuation; and at a backslash unless that is an escaped
-# character of JSON (\u0026 is "&", \u0027 the apostrophe) other than \" or "<>". The text around it stays readable
+# character of JSON (\u0026 is "&", \u0027 the apostrophe) other than \" or "<>". The text
+# around it stays readable. Possessive: a long URL costs no memory
 _URL = re.compile(r"""https?://(?:[^\s"'<>\\\x00-\x1f]|\\+u(?!002[27]|003[ce])[0-9a-f]{4}"""
-                  r"""|(?:'|\\+u0027)(?=[).;:!*('\]]{0,3}(?:[\w%&=/$?+-]|\\+u0026)))*""", re.IGNORECASE)
+                  r"""|(?:'|\\+u0027)(?=[).;:!*('\[\]]{0,3}(?:[\w%&=/$?+-]|\\+u0026)))*+""", re.IGNORECASE)
 _USERINFO = re.compile(r"""://[^\s/"<>]*@""")  # of any scheme
 
 _registered: Set[str] = set()
@@ -49,7 +55,17 @@ def register_secret(value: str) -> None:
 
 def _bare_url(match) -> str:
     url, question, query = match.group().partition("?")
-    return url + question + (query and MASK)
+    masked = query.rstrip(").,;:")  # what the sentence around the URL left at its end
+    return url + question + (masked and MASK) + query[len(masked):]
+
+
+def _mask_credentials(text: str) -> str:
+    for pattern in _PATTERNS:
+        if pattern.groups:
+            text = pattern.sub(lambda m: m.group(1) + MASK, text)
+        else:
+            text = pattern.sub(MASK, text)
+    return text
 
 
 def redact(text) -> str:
@@ -59,17 +75,13 @@ def redact(text) -> str:
     for secret in list(_registered):
         if secret in text:
             text = text.replace(secret, MASK)
-    text = _USERINFO.sub(f"://{MASK}@", _URL.sub(_bare_url, text))
-    for pattern in _PATTERNS:
-        if pattern.groups:
-            text = pattern.sub(lambda m: m.group(1) + MASK, text)
-        else:
-            text = pattern.sub(MASK, text)
-    return text
+    # Before the URLs too: a query that ends early takes along the name that tells what follows it
+    text = _USERINFO.sub(f"://{MASK}@", _URL.sub(_bare_url, _mask_credentials(text)))
+    return _mask_credentials(text)
 
 
 def _redact_arg(value):
-    if value is None or isinstance(value, (bool, int, float)):
+    if value is None or isinstance(value, Number):
         return value  # keeps %d / %f working
     if isinstance(value, str):
         return redact(value)
@@ -95,18 +107,23 @@ def _redact_record(record) -> None:
     """
     template, args = redact(record.msg), _redact_args(record.args)
     if args and record.name != "uvicorn.access":  # its formatter needs the five arguments, one of them the whole path
-        try:
-            message = redact(record.getMessage())
-        except Exception:
-            pass  # a wrong call: the handler reports it
-        else:
-            try:
-                same = template % args == message
-            except Exception:
-                same = False
-            if not same:
+        message = _formatted(template, args)
+        if message is None:  # a placeholder was masked with the text around it
+            message = _formatted(record.msg, args)
+        if message is None:  # a format that needs the argument itself
+            message = _formatted(record.msg, record.args)
+        if message is not None:  # None: a wrong call, the handler reports it
+            message = redact(message)
+            if message != _formatted(template, args):
                 template, args = message, ()
     record.msg, record.args = template, args
+
+
+def _formatted(template: str, args) -> Optional[str]:
+    try:
+        return template % args
+    except Exception:
+        return None
 
 
 def install_log_redaction() -> None:

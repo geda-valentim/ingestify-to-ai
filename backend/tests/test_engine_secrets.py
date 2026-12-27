@@ -10,6 +10,7 @@ a log line, a traceback or the CLI's output.
 import io
 import json
 import logging
+import re
 import subprocess
 import sys
 import time
@@ -132,6 +133,7 @@ def test_registered_values_are_redacted_whatever_their_shape():
     ("https://b.example/k?f['a']=1&key=0123456789", "https://b.example/k?[REDACTED]"),
     (r"https://b.example/k?filter=has(name,'x')\u0026key=0123456789", "https://b.example/k?[REDACTED]"),
     (r"https://b.example/O\u0027Brien.pdf?key=0123456789", r"https://b.example/O\u0027Brien.pdf?[REDACTED]"),
+    ("https://b.example/k?filter=eq(token='0123456789')&key=0123456789", "https://b.example/k?[REDACTED]"),
     ("https://b.example/O'?key=0123456789", "https://b.example/O'?[REDACTED]"),
     ("http://user:p'0123456789@b.example/k", "http://[REDACTED]@b.example/k"),
     ("redis://:0123456789@b.example:6379/0", "redis://[REDACTED]@b.example:6379/0"),
@@ -154,9 +156,80 @@ def test_json_that_holds_a_url_is_still_json():
                        "n": 2}
 
 
+# The credential shapes as they were before URLs were redacted: what they mask must stay masked
+_CREDENTIALS = [
+    re.compile(r"\b(?:ak|as|wk|ws)-[A-Za-z0-9]{10,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{12,}"),
+    re.compile(r"(?i)((?:token|secret|api[_-]?key|password)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]{6,}"),
+]
+_SECRET = "Zz0123456789abcdefghij"
+_SHAPES = [
+    f"ak-{_SECRET}", f"sk-{_SECRET}", f"eyJ{_SECRET}.{_SECRET}.{_SECRET}", f"Bearer {_SECRET}", f"token={_SECRET}",
+    f"password: {_SECRET}", f'token="{_SECRET}"', f"token='{_SECRET}'", f'"api_key": "{_SECRET}"',
+    f"secret=ab\\{_SECRET}",
+    f"token=ab<{_SECRET}>", f"token=ab\\xc3\\xa7{_SECRET}", f"token=ab\\/{_SECRET}",
+]
+_AROUND = ["%s", "https://b.example/k?%s", "https://b.example/k?a=1&%s", "https://b.example/%s",
+           "http://u:p@b.example/?%s",
+           "GET /k?%s HTTP/1.1", "for url 'https://b.example/k?%s' failed", "<https://b.example/k?a=%s>", "x\n%s\ny",
+           "redis://%s@b.example/0", "a: https://b.example/k?a='%s', b"]
+
+
+def _hides(mask, text):
+    return _SECRET[-10:] not in mask(text)
+
+
+def _as_before(text):
+    for pattern in _CREDENTIALS:
+        text = pattern.sub(lambda m: (m.group(1) if pattern.groups else "") + redact.MASK, text)
+    return text
+
+
+@pytest.mark.parametrize("around", _AROUND)
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_what_was_masked_before_the_urls_were_stays_masked(shape, around):
+    redact.install_log_redaction()
+    text = around % shape
+
+    def logged(template, *args):
+        return logging.getLogger("tests.kept").makeRecord(
+            "tests.kept", logging.INFO, __file__, 1, template, args, None).getMessage()
+
+    for form in (text, repr(text), json.dumps(text), json.dumps({"a": json.dumps({"b": text})}), str({"a": text})):
+        assert _hides(redact.redact, form) or not _hides(_as_before, form), redact.redact(form)
+    if _hides(_as_before, text):  # each argument was masked before it was formatted
+        for template, args in (("%s", (text,)), ("%r", (text,)), ("%r", (RuntimeError(text),)), ("%s", ({"a": text},)),
+                               ("%s %.1f", (RuntimeError(text), Decimal("1.5"))), ("%(a)r", ({"a": text},))):
+            assert _SECRET[-10:] not in logged(template, *args), logged(template, *args)
+
+
+@pytest.mark.parametrize("value", ["it's-my-pass", "a b 0123456789", "12345"])
+def test_a_named_placeholder_after_a_credential_name_is_masked_whatever_its_value(value):
+    redact.install_log_redaction()
+    record = logging.getLogger("tests.named").makeRecord(
+        "tests.named", logging.INFO, __file__, 1, "password=%(password)s", ({"password": value},), None)
+    assert record.getMessage() == "password=[REDACTED]"
+
+
+@pytest.mark.parametrize("text", [
+    "ctx {'err': 'x\\nsk-0123456789abcdefghij'}", r"x RuntimeError('d:\tsk-0123456789abcdefghij')",
+    r'{"a": "{\"token\": \"0123456789abcdefghij\"}"}', r"\x1bak-0123456789abcdefghij",
+])
+def test_a_credential_after_an_escaped_character_is_masked(text):
+    assert "0123456789abcdefghij" not in redact.redact(text)
+
+
+def test_the_text_around_a_url_is_kept():
+    assert redact.redact("(https://b.example/k?a=1): disk full") == "(https://b.example/k?[REDACTED]): disk full"
+    assert redact.redact("see https://b.example/k?a=1.") == "see https://b.example/k?[REDACTED]."
+
+
 @pytest.mark.parametrize("value", [
+    "https://b.example/k?a=1&token=0123456789",
     "https://b.example/k?a=1&sig=0123456789", "http://user:0123456789@b.example/k", "redis://:0123456789@b.example",
-    "/k?a=1&sig=0123456789", "/k?a=1&token=0123456789",
+    "/k?a=1&sig=0123456789", "/k?a=1&token=0123456789", "password=\u00e90123456789", "password: '\u00e90123456789'",
 ])
 def test_json_inside_json_is_still_json(value):
     text = json.dumps({"value": value, "n": 2})
@@ -170,8 +243,9 @@ def test_json_inside_json_is_still_json(value):
 
 
 def test_an_escaped_quote_ends_a_url():
-    text = r'{\u0022url\u0022:\u0022https://b.example/k?a=1\u0022,\u0022n\u0022:2}'
-    assert redact.redact(text) == text.replace("a=1", redact.MASK)
+    for query in ("a=1", "token=1234567"):
+        text = r'{\u0022url\u0022:\u0022https://b.example/k?%s\u0022,\u0022n\u0022:2}'
+        assert redact.redact(text % query) == text % redact.MASK
 
 
 def test_a_signed_path_without_its_host_loses_the_signature():
@@ -179,11 +253,14 @@ def test_a_signed_path_without_its_host_loses_the_signature():
     assert out == "GET /k?a=1&X-Amz-Signature=[REDACTED] HTTP/1.1"
 
 
-@pytest.mark.parametrize("piece", ["http://", "http://a@", "http://a?", "http://a:b@c/?x ", "https://?http://@", "h",
-                                   "://", "x://a", "http://a'", "http://" + "\\" * 3, "?a-", "http://'(.", "password=\\"])
-def test_a_long_line_is_redacted_in_linear_time(piece):
+@pytest.mark.parametrize("start, piece", [
+    ("", "http://"), ("", "http://a@"), ("", "http://a?"), ("", "http://a:b@c/?x "), ("", "https://?http://@"),
+    ("", "h"), ("", "://"), ("", "x://a"), ("", "http://a'"), ("", "http://" + "\\" * 3), ("", "?a-"), ("", "http://'(."),
+    ("", "password=\\"), ("", r"\n"), ("", "bearer "), ("password=", "\\"), ("token", " "), ("http://a?", "'"),
+])
+def test_a_long_line_is_redacted_in_linear_time(start, piece):
     def seconds(size):
-        text = piece * (size // len(piece))
+        text = start + piece * (size // len(piece))
         best = float("inf")
         for _ in range(3):
             started = time.process_time()
@@ -208,7 +285,7 @@ def test_ordinary_text_is_left_alone():
     ("get https://b.example/k?page=%(p)s now", ({"p": "0123456789"},), "get https://b.example/k?[REDACTED] now"),
     ("get https://b.example/%s took %d ms", ("k?sig=0123456789", 5), "get https://b.example/k?[REDACTED] took 5 ms"),
     ("%s?%s", ("https://b.example/k", "sig=0123456789"), "https://b.example/k?[REDACTED]"),
-    ("failed: %r after %.1f s", (ValueError("x"), Decimal("1.25")), "failed: ValueError('x') after 1.2 s"),
+    ("failed: %r after %.1f s", (ValueError("x"), Decimal("1.25")), "failed: 'x' after 1.2 s"),
     ("get %s took %d ms", ("https://b.example/k?sig=0123456789", 5), "get https://b.example/k?[REDACTED] took 5 ms"),
     ("100% of https://b.example/k?a=1", (), "100% of https://b.example/k?[REDACTED]"),
 ])
