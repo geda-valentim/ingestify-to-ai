@@ -79,11 +79,11 @@ def is_gpu_error(error: BaseException) -> bool:
     """
     seen = set()
     while error.__cause__ is not None and id(error) not in seen:
-        if type(error).__module__.startswith("torch.cuda"):
+        if (type(error).__module__ or "").startswith("torch.cuda"):
             return True  # its cause may not mention CUDA
         seen.add(id(error))
         error = error.__cause__
-    if type(error).__module__.startswith("av.") or isinstance(getattr(error, "code", None), str):
+    if (type(error).__module__ or "").startswith("av.") or isinstance(getattr(error, "code", None), str):
         return False
     if type(error) is ValueError and str(error).startswith("unsupported device cuda"):
         return True  # DEVICE=cuda:N, which CTranslate2 does not take

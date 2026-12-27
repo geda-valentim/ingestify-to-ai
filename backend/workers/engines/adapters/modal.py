@@ -9,7 +9,7 @@ environment built from scratch with the token as variables, never in argv.
 
     test_connection()   auth + workspace + is the app deployed; no container, no GPU
     ensure_ready()      compares the recorded deploy with the expected fingerprint; no network
-    execute()           spawn, persist the call id, wait in 15 s slices (heartbeat), cancel at
+    execute()           spawn, persist the call id, wait in 15 s slices (heartbeat) until
                         deadline_at; validate the output against protocol.py. With live
                         captions (ctx.on_segments) it waits in 3 s slices and drains the
                         attempt's partition of the live Queue between them (protocol 3)
@@ -35,13 +35,15 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, Mapping, Optional, Union
 
 from shared.engines.redact import redact, register_secret
-from workers.engines.adapters.modal_errors import classify_error
+from workers.engines.adapters.modal_errors import classify_error, is_a_lost_connection
+from workers.engines.adapters.modal_wait import wait_for_output
 from workers.engines.base import EngineError, ErrorCode, ExecResult, ExecutionContext, HealthReport, Usage
 from workers.engines.modal_apps import protocol
 from workers.engines.modal_apps.apps import WHISPER, ModalApp, app_for
@@ -51,17 +53,11 @@ logger = logging.getLogger(__name__)
 BILLING_TIMEOUT_SECONDS = 60
 CREDENTIAL_FIELDS = ("token_id", "token_secret")
 
+STOP_WAIT_SECONDS = 5.0
+
 
 class BillingError(Exception):
     """The billing report could not be read or did not have the expected shape (fail closed)"""
-
-
-def _is_wait_timeout(exc: BaseException) -> bool:
-    """FunctionCall.get(timeout=...) found no output yet (not the function's own timeout)"""
-    name = type(exc).__name__
-    if name in ("FunctionTimeoutError", "OutputExpiredError"):
-        return False
-    return isinstance(exc, TimeoutError) or name == "TimeoutError"
 
 
 # --- billing ----------------------------------------------------------------------------------
@@ -114,7 +110,8 @@ class ModalAdapter:
     type_name = "modal"
 
     def __init__(self, engine: Mapping[str, Any], credentials: Mapping[str, str], *, modal_module=None,
-                 clock: Callable[[], float] = time.time, run: Callable = subprocess.run, app: ModalApp = WHISPER):
+                 clock: Callable[[], float] = time.time, run: Callable = subprocess.run, app: ModalApp = WHISPER,
+                 sleep: Callable[[float], None] = time.sleep):
         missing = [f for f in CREDENTIAL_FIELDS if not (credentials or {}).get(f)]
         if missing:
             raise EngineError(ErrorCode.AUTH, f"credentials lack {', '.join(missing)}")
@@ -126,6 +123,7 @@ class ModalAdapter:
         self._modal = modal_module
         self._client = None
         self._clock = clock
+        self._sleep = sleep
         self._run = run
         self.app = app
 
@@ -158,6 +156,9 @@ class ModalAdapter:
         if self._client is None:
             self._client = self.modal.Client.from_credentials(self._token_id, self._token_secret)
         return self._client
+
+    def drop_client(self) -> None:
+        self._client = None  # closed under us: the next use opens another
 
     def _state(self):
         return self.modal.Dict.from_name(self.app.state_dict, environment_name=self.environment,
@@ -235,9 +236,14 @@ class ModalAdapter:
             if at_spawn is not None:
                 budget_seconds = float(at_spawn())
             try:
+                data = media() if callable(media) else media
+            except OSError as e:  # our disk, not the provider: counted, unless the file was removed meanwhile
+                code = ErrorCode.TRANSIENT if isinstance(e, FileNotFoundError) else ErrorCode.INTERNAL
+                raise EngineError(code, f"the media could not be read ({type(e).__name__})") from None
+            try:
                 now = self._clock()
                 request = self.app.protocol.build_request(attempt_key=ctx.attempt_key,
-                                                          media=media() if callable(media) else media, suffix=suffix,
+                                                          media=data, suffix=suffix,
                                                           options=options, deadline_unix=now + budget_seconds,
                                                           max_media_bytes=max_media_bytes,
                                                           live=ctx.on_segments is not None)
@@ -245,21 +251,40 @@ class ModalAdapter:
             except self.app.protocol.ProtocolError as e:
                 raise EngineError(ErrorCode.INPUT_REJECTED, str(e)) from None
             except Exception as e:
-                raise EngineError(classify_error(e), redact(str(e))[:500]) from None
-        del request
+                code = classify_error(e)
+                if type(e).__name__ == "ClientClosed":
+                    self.drop_client()
+                raise EngineError(code, redact(str(e))[:500], on_settled=self.stopper(ctx.attempt_key)
+                                  if is_a_lost_connection(e, code) else None) from None
+        del request, data
         spawned_at = datetime.utcfromtimestamp(now)
         deadline_at = spawned_at + timedelta(seconds=budget_seconds)
         ctx.deadline_at = deadline_at
-        ctx.record_call_id(call.object_id, spawned_at, deadline_at)
+        try:
+            ctx.record_call_id(call.object_id, spawned_at, deadline_at)
+        except Exception as e:  # the call runs, and only this process knows its id
+            logger.error(f"[ENGINES] Usage {ctx.usage_id}: call {call.object_id} could not be recorded: "
+                         f"{redact(str(e))[:500]}")
+            raise EngineError(ErrorCode.INTERNAL, f"the call could not be recorded ({type(e).__name__})",
+                              on_settled=self.stopper(ctx.attempt_key, call.object_id)) from e
         return self._wait(call, call.object_id, ctx, spawned_at)
 
     def resume(self, call_id: str, ctx: ExecutionContext, spawned_at: datetime) -> ExecResult:
         """Re-attach to a call recorded by an earlier worker (its deadline still applies)"""
-        try:
-            call = self._call(call_id)
-        except Exception as e:
-            raise EngineError(classify_error(e), redact(str(e))[:500]) from None
-        return self._wait(call, call_id, ctx, spawned_at)
+        return self._wait(None, call_id, ctx, spawned_at)
+
+    def stopper(self, attempt_key: str, call_id: Optional[str] = None) -> Callable[[], None]:
+        """
+        EngineError.on_settled of an attempt whose call may still run (call_id None: the
+        spawn lost its answer, so the call may exist under an id nobody knows). It waits a
+        few seconds at most; a slower provider gets the request in the background, unless
+        this process ends first (the call then runs to its own deadline).
+        """
+        def stop() -> None:
+            thread = threading.Thread(target=self.cancel, args=(call_id, attempt_key), daemon=True)
+            thread.start()
+            thread.join(STOP_WAIT_SECONDS)
+        return stop
 
     def _partial_usage(self, ctx: ExecutionContext, spawned_at: datetime) -> Usage:
         usage = Usage(measured_seconds=max((datetime.utcfromtimestamp(self._clock()) - spawned_at).total_seconds(), 0))
@@ -302,34 +327,8 @@ class ModalAdapter:
 
     def _wait(self, call, call_id: str, ctx: ExecutionContext, spawned_at: datetime) -> ExecResult:
         live = ctx.on_segments is not None
-        slice_seconds = min(ctx.live_poll_seconds, ctx.poll_seconds) if live else ctx.poll_seconds
-        beat_at = self._clock()
         try:  # the partition is dropped once the attempt is over, never when this thread just dies
-            while True:
-                now = datetime.utcfromtimestamp(self._clock())
-                remaining = (ctx.deadline_at - now).total_seconds() if ctx.deadline_at else slice_seconds
-                if remaining <= 0:
-                    self.cancel(call_id, ctx.attempt_key)
-                    raise EngineError(ErrorCode.TIMEOUT, "deadline_at passed: the call was cancelled",
-                                      self._partial_usage(ctx, spawned_at))
-                try:
-                    raw = call.get(timeout=max(min(slice_seconds, remaining), 0.01))
-                    break
-                except Exception as e:
-                    if _is_wait_timeout(e):
-                        if live:
-                            self.drain_live(ctx.attempt_key, ctx.on_segments)
-                        # With live captions the slices are short; the heartbeat keeps its cadence
-                        if not live or self._clock() - beat_at >= ctx.poll_seconds - slice_seconds / 2:
-                            beat_at = self._clock()
-                            if not ctx.heartbeat():
-                                logger.warning(f"[ENGINES] Usage {ctx.usage_id} is no longer ours; still waiting "
-                                               f"for the call so its output is not lost")
-                            if ctx.on_progress:
-                                ctx.on_progress((now - spawned_at).total_seconds())
-                        continue
-                    raise EngineError(classify_error(e, spawned=True), redact(str(e))[:500],
-                                      self._partial_usage(ctx, spawned_at)) from None
+            raw = wait_for_output(self, call, call_id, ctx, spawned_at)
         except EngineError:
             if live:
                 self.clear_live(ctx.attempt_key)

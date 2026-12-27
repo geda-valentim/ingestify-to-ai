@@ -8,11 +8,18 @@ last test compares them with the real ones where the SDK is installed.
 import importlib.util
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
+from tests._fake_modal import tripped
 from tests.test_modal_adapter import TOKEN_ID, adapter, context
-from workers.engines.adapters.modal_errors import classify_error, from_provider
+from workers.engines.adapters.modal_errors import (
+    classify_error,
+    from_provider,
+    is_a_lost_connection,
+    proves_the_call_ended,
+)
 from workers.engines.base import EngineError, ErrorCode
 from workers.engines.modal_apps import docling_runner, faces_runner, protocol
 from workers.engines.whisperx_core import WhisperXError
@@ -81,22 +88,56 @@ def test_the_transport_s_connection_errors_are_transient(name, text, base, spawn
     assert classify_error(error, spawned=spawned) == ErrorCode.TRANSIENT
 
 
+@pytest.mark.parametrize("name, module", [
+    ("ServerDisconnectedError", "aiohttp.client_exceptions"), ("ClientPayloadError", "aiohttp.client_exceptions"),
+    ("StreamTerminatedError", "grpclib.exceptions"), ("ClientConnectionError", "aiohttp.client_exceptions"),
+])
+def test_a_connection_the_transport_lost_is_transient_unless_the_container_s(name, module):
+    assert classify_error(_sdk(name, "x", module)) == ErrorCode.TRANSIENT
+    assert classify_error(_from_container(_sdk(name, "x", module)), spawned=True) == ErrorCode.INTERNAL
+
+
 def test_the_transport_s_other_errors_are_read_as_the_provider_s():
     for module in ("grpclib.exceptions", "aiohttp.client_exceptions"):
         assert classify_error(_sdk("ClientError", "connection closed", module)) == ErrorCode.TRANSIENT
 
 
-@pytest.mark.parametrize("where, code", [("media", ErrorCode.TRANSIENT), ("container", ErrorCode.INTERNAL)])
-def test_the_adapter_says_which_side_of_the_spawn_it_is(where, code):
+def test_a_connection_that_is_closing_trips_the_transport_with_errors_that_are_not_its_own():
+    for error in (AttributeError("x"), AssertionError("x")):
+        for spawned in (False, True):
+            assert classify_error(tripped(error), spawned=spawned) == ErrorCode.TRANSIENT
+        for modules in (("grpclib.protocol", "asyncio.sslproto"), ("grpclib.protocol", "h2.connection")):
+            assert classify_error(tripped(type(error)("x"), *modules)) == ErrorCode.TRANSIENT
+        for modules in (("workers.engines.adapters.modal",), ("grpclib.client", "modal._utils.grpc_utils")):
+            assert classify_error(tripped(type(error)("x"), *modules)) == ErrorCode.INTERNAL
+        assert classify_error(type(error)("x"), spawned=True) == ErrorCode.INTERNAL
+        assert classify_error(_from_container(tripped(type(error)("x"))), spawned=True) == ErrorCode.INTERNAL
+    assert classify_error(tripped(TypeError("x"))) == ErrorCode.INTERNAL  # a message it cannot encode: not the network
+    assert classify_error(_sdk("ProtocolError", "x", "h2.exceptions")) == ErrorCode.TRANSIENT
+    assert classify_error(_from_container(_sdk("ProtocolError", "x", "h2.exceptions"))) == ErrorCode.INTERNAL
+
+
+def test_a_file_removed_while_the_item_waited_is_transient():
+    engine, fake = adapter()
+    with pytest.raises(EngineError) as raised:
+        engine.execute(media=Path("/nowhere/a.mp3").read_bytes, suffix=".mp3", options={}, ctx=context()[0],
+                       budget_seconds=100)
+    assert raised.value.code == ErrorCode.TRANSIENT and raised.value.on_settled is None
+    assert fake.account(TOKEN_ID).spawned == []
+
+
+@pytest.mark.parametrize("where", ["media", "container"])
+def test_a_file_that_cannot_be_read_is_internal_on_both_sides_of_the_spawn(where):
     def fail(*_):
-        raise FileNotFoundError(2, "No such file or directory", "/x/a.mp3")
+        raise PermissionError(13, "Permission denied", "/x/a.mp3")
 
     engine, fake = adapter()
     fake.account(TOKEN_ID).behaviour = lambda request: (0, FileNotFoundError(2, "No such file or directory"))
     with pytest.raises(EngineError) as raised:
         engine.execute(media=fail if where == "media" else b"a", suffix=".mp3", options={}, ctx=context()[0],
                        budget_seconds=100)
-    assert raised.value.code == code
+    assert raised.value.code == ErrorCode.INTERNAL
+    assert len(fake.account(TOKEN_ID).spawned) == (0 if where == "media" else 1)
 
 
 @pytest.mark.parametrize("name, code", [
@@ -148,9 +189,66 @@ def test_this_process_s_own_socket_errors_are_transient(spawned):
         assert classify_error(error, spawned=spawned) == ErrorCode.TRANSIENT
 
 
-def test_the_media_file_is_read_before_the_spawn():
-    error = FileNotFoundError(2, "No such file or directory", "/x/a.mp3")
+def test_an_os_error_before_the_spawn_is_a_socket_s():
+    error = OSError(113, "No route to host")
     assert classify_error(error) == ErrorCode.TRANSIENT and classify_error(error, spawned=True) == ErrorCode.INTERNAL
+
+
+def test_a_timeout_of_the_container_ends_the_wait():
+    engine, fake = adapter()
+    fake.account(TOKEN_ID).behaviour = lambda request: (2, _from_container(TimeoutError("x")))
+    beats = []
+
+    def heartbeat():
+        beats.append(1)
+        assert len(beats) <= 2, "still waiting for a call that has ended"
+        return True
+
+    with pytest.raises(EngineError) as raised:
+        engine.execute(media=b"a", suffix=".mp3", options={}, ctx=context(heartbeat=heartbeat)[0], budget_seconds=100)
+    assert raised.value.code == ErrorCode.INTERNAL and len(beats) == 2  # one per poll without an output
+
+
+@pytest.mark.parametrize("name", ["AuthError", "NotFoundError", "ServiceError", "ConnectionError"])
+def test_an_sdk_type_raised_in_the_container_is_the_container_s(name):
+    assert classify_error(_from_container(_sdk(name, "x")), spawned=True) == ErrorCode.INTERNAL
+
+
+@pytest.mark.parametrize("opening, code", [
+    ("Get from url failed with status 404", ErrorCode.INTERNAL),
+    ("Get from url failed with status 503", ErrorCode.TRANSIENT),
+    ("Put to url https://x failed with status 403", ErrorCode.INTERNAL),
+    ("Put to url https://x failed with status 429", ErrorCode.TRANSIENT),
+    ("Error when completing multipart upload: 500", ErrorCode.TRANSIENT),
+    ("Error when completing multipart upload: 400", ErrorCode.INTERNAL),
+])
+def test_only_the_status_of_the_blob_storage_is_read(opening, code):
+    texts = [*TEXTS, "failed with status 503", "failed with status 404"]
+    assert {classify_error(_sdk("ExecutionError", f"{opening}\n{text}")) for text in texts} == {code}
+
+
+def test_which_errors_prove_that_the_call_ended():
+    packed = "Could not deserialize remote exception due to x"
+    for error in (_from_container(ValueError("x")), _from_container(_sdk("AuthError")), _sdk("RemoteError"),
+                  _sdk("ExecutionError", packed), _sdk("FunctionTimeoutError"), _sdk("OutputExpiredError"),
+                  _sdk("InternalFailure")):
+        assert proves_the_call_ended(error), repr(error)
+    for error in (_sdk("AuthError"), _sdk("NotFoundError"), _sdk("InternalError"), _sdk("ExecutionError", "x"),
+                  _sdk("ServiceError"), ValueError("x")):
+        assert not proves_the_call_ended(error), repr(error)
+
+
+def test_which_errors_are_about_reaching_the_provider():
+    def lost(error):
+        return is_a_lost_connection(error, classify_error(error, spawned=True))
+
+    for error in (_sdk("ServiceError"), _sdk("InternalError"), _sdk("InternalError", "deadline exceeded"),
+                  _sdk("ResourceExhaustedError"), _sdk("Error", "too many requests"), ConnectionResetError("x")):
+        assert lost(error), repr(error)
+    for error in (_sdk("ResourceExhaustedError", "Workspace spending limit reached"), _sdk("InternalFailure"),
+                  _from_container(_sdk("InternalError")), _from_container(ConnectionError("x")), _sdk("AuthError"),
+                  _sdk("FunctionTimeoutError"), ValueError("x")):
+        assert not lost(error), repr(error)
 
 
 def test_an_engine_error_keeps_its_code():
