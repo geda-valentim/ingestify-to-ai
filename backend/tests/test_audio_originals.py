@@ -8,9 +8,11 @@ The bucket is a dict, so the tests read what is left in it and not which calls w
 import socket
 import time
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from billiard.exceptions import SoftTimeLimitExceeded
+from sqlalchemy.orm import Query
 
 from api import routes
 from shared import audio_originals
@@ -25,6 +27,8 @@ OTHER_JOB = "11111111-2222-4333-8444-555555555556"
 ORIGINAL = f"audio/{JOB_ID}/source.mp3"
 OTHERS = {(AUDIO, f"audio/{OTHER_JOB}/source.mp3"), (AUDIO, f"transcripts/{OTHER_JOB}/transcript.txt"),
           (AUDIO, f"audio/{JOB_ID}x/source.mp3"), ("ingestify-uploads", f"audio/{JOB_ID}/source.mp3")}
+
+REAL_CLEANUP_CLIENT = audio_originals.cleanup_client  # the fixture replaces it
 
 
 class Bucket(FakeMinio):
@@ -214,15 +218,17 @@ def test_a_recorded_original_and_other_kinds_of_job_are_left_alone(monitor, buck
 def test_the_monitor_deletes_under_the_row_lock(monitor, bucket, Session, monkeypatch):  # noqa: F811
     """So that no worker records the path of an object that is about to go"""
     _stuck(Session, source_type="audio", path=None)
-    steps, lock_job = [], audio_originals.lock_job
+    steps, lock = [], Query.with_for_update
 
-    def lock(db, job_id):
+    def lock_and_note(query, **options):
+        if not options.get("skip_locked"):
+            return lock(query, **options)
         steps.append("lock")
-        rollback = db.rollback
-        monkeypatch.setattr(db, "rollback", lambda: (steps.append("release"), rollback()))
-        return lock_job(db, job_id)
+        rollback = query.session.rollback
+        monkeypatch.setattr(query.session, "rollback", lambda: (steps.append("release"), rollback()))
+        return lock(query, **options)
 
-    monkeypatch.setattr(audio_originals, "lock_job", lock)
+    monkeypatch.setattr(Query, "with_for_update", lock_and_note)
     bucket.before_folder_delete = steps.append
     assert monitor.detect_stuck_jobs()["stuck_jobs_detected"] == 1
 
@@ -285,12 +291,13 @@ def test_the_first_failure_ends_the_cleanup_after_the_rest_of_the_round(
     assert three_stuck_jobs[:2] == ["figures", "pages"] and len(three_stuck_jobs) == 3
     with Session() as db:
         assert {status for status, in db.query(Job.status)} == {JobStatus.FAILED}
-    assert "not checked for 3 failed jobs" in caplog.text
+        ids = sorted(job_id for job_id, in db.query(Job.id))
+    assert all(job_id in caplog.text.split("Unrecorded originals not checked", 1)[1] for job_id in ids)
 
 
 def test_a_slow_storage_does_not_take_more_than_the_budget(monitor, bucket, three_stuck_jobs, monkeypatch):
     clock = iter(range(0, 1000, 15))
-    monkeypatch.setattr(audio_originals.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(audio_originals, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     bucket.before_folder_delete = three_stuck_jobs.append
 
     monitor.detect_stuck_jobs()
@@ -310,22 +317,32 @@ def test_the_time_limit_of_the_task_is_not_taken_for_a_storage_failure(monitor, 
 
 
 @pytest.mark.parametrize("accepts", [True, False], ids=["mute", "refused"])
-def test_the_real_client_gives_up_in_seconds(Session, monkeypatch, accepts):  # noqa: F811
+def test_the_real_client_gives_up_at_the_first_attempt(Session, monkeypatch, caplog, accepts):  # noqa: F811
     """Against a socket: the default client waits 300 s and repeats"""
     add_job(Session, source_type="audio", status=JobStatus.FAILED, path=None)
-    server = socket.create_server(("127.0.0.1", 0))
-    if not accepts:
-        server.close()
-    else:
-        monkeypatch.setattr(audio_originals, "CLEANUP_TIMEOUT", audio_originals.urllib3.Timeout(connect=1, read=1))
-    port = server.getsockname()[1] if accepts else 9
-    monkeypatch.setattr(audio_originals.get_settings(), "minio_endpoint", f"127.0.0.1:{port}")
-    started = time.monotonic()
+    monkeypatch.setattr(audio_originals, "CLEANUP_TIMEOUT", audio_originals.urllib3.Timeout(connect=1, read=1))
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        monkeypatch.setattr(audio_originals.get_settings(), "minio_endpoint", "127.0.0.1:%d" % server.getsockname()[1])
+        if not accepts:
+            server.close()
+        started = time.monotonic()
 
-    audio_originals.delete_unrecorded_originals([JOB_ID] * 3, Session)
+        audio_originals.delete_unrecorded_originals([JOB_ID, JOB_ID], Session, REAL_CLEANUP_CLIENT)
 
-    assert time.monotonic() - started < 4
-    server.close()
+        assert time.monotonic() - started < 5
+        assert f"MinIO did not delete audio/{JOB_ID}/" in caplog.text
+        if accepts:
+            server.settimeout(1)
+            server.accept()[0].close()
+            with pytest.raises(TimeoutError):  # one connection: nothing was repeated
+                server.accept()
+
+
+def test_building_the_real_client_makes_no_request(monkeypatch):
+    """It is built with a job's row locked"""
+    monkeypatch.setattr(audio_originals.urllib3.PoolManager, "urlopen",
+                        lambda *a, **kw: pytest.fail("a request"))
+    assert REAL_CLEANUP_CLIENT().bucket_audio == audio_originals.get_settings().minio_bucket_audio
 
 
 def test_the_real_client_waits_a_few_seconds_at_most():

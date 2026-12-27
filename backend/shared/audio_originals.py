@@ -17,9 +17,9 @@ from minio import Minio
 from sqlalchemy.exc import SQLAlchemyError
 
 from shared.config import get_settings
-from shared.job_source import SourceDeleteError, lock_job
+from shared.job_source import SourceDeleteError
 from shared.minio_client import MinIOClient
-from shared.models import JobStatus
+from shared.models import Job, JobStatus
 
 logger = logging.getLogger(__name__)
 
@@ -59,21 +59,33 @@ def delete_audio_of_deleted_job(job_id: str, minio_factory: Callable) -> None:
             logger.warning(f"Audio objects of deleted job {job_id} were left behind: {e}")
 
 
+class _CleanupStorage(MinIOClient):
+    """
+    Gives up in seconds, at the first attempt. Without the base's checks of every bucket: they
+    are a dozen requests, and this is used with a job's row locked.
+    """
+
+    def __init__(self):
+        settings = get_settings()
+        self.bucket_audio = settings.minio_bucket_audio
+        self.client = Minio(
+            endpoint=settings.minio_endpoint, access_key=settings.minio_access_key,
+            secret_key=settings.minio_secret_key, secure=settings.minio_secure,
+            http_client=urllib3.PoolManager(timeout=CLEANUP_TIMEOUT, retries=False))
+
+
 def cleanup_client() -> MinIOClient:
-    """A client that gives up in seconds, at the first attempt"""
-    settings = get_settings()
-    return MinIOClient(Minio(
-        endpoint=settings.minio_endpoint, access_key=settings.minio_access_key, secret_key=settings.minio_secret_key,
-        secure=settings.minio_secure, http_client=urllib3.PoolManager(timeout=CLEANUP_TIMEOUT, retries=False)))
+    return _CleanupStorage()
 
 
 def _delete_if_unrecorded(job_id: str, session_factory: Callable, minio_factory: Callable) -> None:
     """
-    The job's row stays locked until the object is gone. Whoever stores an original locks it
-    too, and must read the status again before recording the path: the lock only makes it wait.
+    The job's row stays locked until the object is gone, so that a worker storing an original
+    waits; it must read the status again before recording the path. A row someone else holds is
+    left to them: a DELETE clears the prefix itself, and a retry needs it.
     """
     with session_factory() as db:
-        job = lock_job(db, job_id)
+        job = db.query(Job).filter(Job.id == job_id).with_for_update(skip_locked=True).first()
         if (job is not None and job.source_type == "audio" and job.status == JobStatus.FAILED
                 and not job.minio_upload_path):
             delete_audio_original(job_id, minio_factory)
@@ -100,6 +112,5 @@ def delete_unrecorded_originals(job_ids: Iterable[str], session_factory: Callabl
                 continue
             except (SourceDeleteError, SQLAlchemyError) as e:
                 reason = str(e) if isinstance(e, SourceDeleteError) else type(e).__name__
-        logger.warning(f"Unrecorded originals not checked for {len(job_ids) - done} failed jobs, "
-                       f"from {job_id} on: {reason}")
+        logger.warning(f"Unrecorded originals not checked, {reason}: failed jobs {', '.join(job_ids[done:])}")
         return
