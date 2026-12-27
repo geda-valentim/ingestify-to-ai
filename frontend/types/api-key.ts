@@ -46,6 +46,9 @@ export interface APIKeyInfo {
   /** Where this key's uploads go when the request names no project. */
   project?: ProjectRef | null;
   default_service_tier?: ServiceTier | null;
-  /** Absent (older API) or null = full access. A string: the API may know scopes this build does not. */
+  /**
+   * Absent (older API) or null = full access. A string: the API may know scopes this build does not.
+   * "unknown": the API could not read the scope and refuses the key.
+   */
   scope?: string | null;
 }

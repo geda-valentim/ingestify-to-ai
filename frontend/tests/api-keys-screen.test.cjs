@@ -93,6 +93,9 @@ const item = (fields) => render(ApiKeyListItem, { apiKey: key(fields), projects:
 for (const fields of [{}, { scope: null }]) assert.match(item(fields), />Full access</);
 assert.match(item({ scope: "transcription" }), />Transcription only</);
 assert.doesNotMatch(item({ scope: "transcription" }), /Full access/);
+assert.match(item({ scope: "unknown" }), />Unusable<.*refuses this key.*Revoke it and create another one.*aria-label="Revoke ci"/);
+assert.doesNotMatch(item({ scope: "unknown" }), /Full access/);
+for (const scope of [undefined, null, "transcription", "search"]) assert.doesNotMatch(item({ scope }), /Unusable|refuses this key/);
 assert.equal(apiKeyScopeLabel("search"), "Scope: search");
 assert.equal(apiKeyScopeLabel(""), "Scope: ");
 assert.match(item({}), />Never expires</);
@@ -108,6 +111,8 @@ assert.equal(
   apiKeyCountLabel([key({}), key({ expires_at: "2026-01-10T00:00:01" }), key({ expires_at: "2026-01-09T23:59:59" })], now, parse),
   "2 active API key(s), 1 expired",
 );
+assert.equal(apiKeyCountLabel([key({ scope: "transcription" }), key({ scope: "unknown" })], now, parse), "1 active API key(s), 1 unusable");
+assert.equal(apiKeyCountLabel([key({ scope: "unknown", expires_at: "2026-01-09T23:59:59" })], now, parse), "0 active API key(s), 1 expired");
 
 // Page wiring that only the browser runs
 const page = fs.readFileSync(path.join(root, "app/api-keys/page.tsx"), "utf8");
