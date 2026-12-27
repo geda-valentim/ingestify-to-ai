@@ -19,7 +19,7 @@ from shared import audio_originals
 from shared.audio_originals import delete_audio_original
 from shared.job_source import SourceDeleteError
 from shared.models import Job, JobStatus
-from tests.test_purge_source import ALICE, BOB, JOB_ID, FakeMinio, Session, add_job, api, jwt  # noqa: F401
+from tests.test_purge_source import ALICE, BOB, JOB_ID, FakeMinio, Session, add_job, api, jwt, local_copy  # noqa: F401
 from workers import monitoring
 
 AUDIO = "ingestify-audio"
@@ -117,11 +117,9 @@ def test_an_original_stored_while_the_job_is_being_deleted_goes_too(client, buck
     assert bucket.objects == OTHERS
 
 
-@pytest.mark.parametrize("answer", [False, ConnectionError("minio down")])
-def test_a_storage_failure_neither_undoes_the_delete_nor_skips_the_transcripts(  # noqa: F811
-        client, bucket, Session, answer):
+def test_a_prefix_that_is_refused_neither_undoes_the_delete_nor_skips_the_others(client, bucket, Session):  # noqa: F811
     add_job(Session, source_type="audio", status=JobStatus.COMPLETED, path=None)
-    bucket.answers[f"audio/{JOB_ID}/"] = answer
+    bucket.answers[f"audio/{JOB_ID}/"] = False
 
     assert _delete(client).status_code == 200
 
@@ -130,11 +128,29 @@ def test_a_storage_failure_neither_undoes_the_delete_nor_skips_the_transcripts( 
     assert bucket.objects == OTHERS | {(AUDIO, ORIGINAL)}
 
 
+@pytest.mark.parametrize("down", [ConnectionError("minio down"), TimeoutError("no answer")])
+@pytest.mark.parametrize("since, asked", [("audio", ["audio"]), ("pages", ["audio", "transcripts", "uploads", "pages"])])
+def test_a_storage_that_does_not_answer_is_asked_once(client, bucket, Session, down, since, asked):  # noqa: F811
+    """The route waits for each request, and the API with it"""
+    add_job(Session, source_type="audio", status=JobStatus.COMPLETED, path=None)
+    areas = ("audio", "transcripts", "uploads", "pages", "results", "datalake")
+    bucket.answers = {f"{area}/{JOB_ID}/": down for area in areas[areas.index(since):]}
+    calls = []
+    bucket.before_folder_delete = lambda prefix: calls.append(prefix.split("/")[0])
+
+    assert _delete(client).status_code == 200
+
+    with Session() as db:
+        assert db.get(Job, JOB_ID) is None
+    assert [area for area in calls if area in areas] == asked
+
+
 @pytest.mark.parametrize("path, gone", [(None, set()), (ORIGINAL, {(AUDIO, ORIGINAL)})])
 def test_what_stays_when_the_delete_could_not_be_committed(  # noqa: F811
         api, client, bucket, Session, monkeypatch, path, gone):
     """A recorded original goes before the commit, and the row says so; the transcripts stay"""
     add_job(Session, source_type="audio", status=JobStatus.COMPLETED, path=path)
+    bucket.objects |= {PAGE_TEXT, DATALAKE_COPY}
     before = set(bucket.objects)
     commit = api.db.commit
 
@@ -151,8 +167,59 @@ def test_what_stays_when_the_delete_could_not_be_committed(  # noqa: F811
     assert bucket.objects == before - gone
 
 
-def test_the_audio_bucket_is_left_alone_for_a_document(client, bucket, Session):  # noqa: F811
-    add_job(Session, source_type="file", status=JobStatus.COMPLETED)
+@pytest.mark.parametrize("source_type", ["file", "url", "gdrive", "dropbox", None])
+def test_every_kind_of_upload_uses_the_same_prefixes(client, bucket, Session, source_type):  # noqa: F811
+    """/upload and /convert create the job with the kind of its source, whatever the file turns out to be"""
+    add_job(Session, source_type=source_type, status=JobStatus.COMPLETED, filename="aula.mp3", path=None)
+
+    assert _delete(client).status_code == 200
+
+    assert bucket.objects == OTHERS
+
+
+PAGE_TEXT = ("ingestify-results", f"results/{JOB_ID}/page_0001.md")
+DATALAKE_COPY = ("ingestify-results", f"datalake/{JOB_ID}/result.json")
+
+
+def _with_neighbour(bucket, stored):  # noqa: F811
+    """`stored`, and the same object of another job"""
+    neighbour = (stored[0], stored[1].replace(JOB_ID, OTHER_JOB))
+    bucket.objects |= {stored, neighbour}
+    return neighbour
+
+
+@pytest.mark.parametrize("stored, pages", [
+    (PAGE_TEXT, {1: JobStatus.COMPLETED}),
+    (("ingestify-pages", f"pages/{JOB_ID}/page_0001.pdf"), None),  # split, before the rows of the pages
+    (("ingestify-uploads", f"uploads/{JOB_ID}/a.pdf"), None),
+])
+def test_the_files_of_a_document_go_with_it(client, bucket, Session, stored, pages):  # noqa: F811
+    add_job(Session, status=JobStatus.COMPLETED, filename="a.pdf", path=None, pages=pages)
+    neighbour = _with_neighbour(bucket, stored)
+
+    assert _delete(client).status_code == 200
+
+    assert bucket.objects == OTHERS | {neighbour}
+
+
+def test_the_copy_for_the_datalake_goes_after_the_row(client, bucket, Session):  # noqa: F811
+    """So a delivery that is waiting never finds the job without its copy"""
+    add_job(Session, status=JobStatus.COMPLETED, filename="a.pdf", path=None)
+    neighbour, rows = _with_neighbour(bucket, DATALAKE_COPY), []
+
+    def look(prefix):
+        with Session() as db:
+            rows.append((prefix, db.get(Job, JOB_ID)))
+
+    bucket.before_folder_delete = look
+    assert _delete(client).status_code == 200
+
+    assert bucket.objects == OTHERS | {neighbour}
+    assert [row for prefix, row in rows if prefix.startswith("datalake/")] == [None]
+
+
+def test_an_image_job_does_not_touch_the_audio_bucket(client, bucket, Session):  # noqa: F811
+    add_job(Session, source_type="image", status=JobStatus.COMPLETED, path=None)
     before = set(bucket.objects)
 
     assert _delete(client).status_code == 200
@@ -167,6 +234,23 @@ def test_another_user_deletes_nothing(client, bucket, Session):  # noqa: F811
     assert _delete(client, BOB).status_code == 404
 
     assert bucket.objects == before
+
+
+@pytest.mark.parametrize("answer", [True, ConnectionError("minio down")])
+def test_a_local_copy_made_during_the_delete_goes_too(api, client, bucket, Session, tmp_path, answer):  # noqa: F811
+    """The route deletes the local copies first, and a worker may download the original again before the commit"""
+    add_job(Session, source_type="audio", status=JobStatus.PROCESSING, path=None)
+    other = local_copy(tmp_path, OTHER_JOB, "audio", "source.mp3")
+    bucket.answers[f"transcripts/{JOB_ID}/"] = answer
+    copies = []
+
+    def download_again(prefix):
+        copies.append(local_copy(tmp_path, JOB_ID, "audio", "source.mp3"))
+
+    bucket.before_folder_delete = download_again
+    assert _delete(client).status_code == 200
+
+    assert copies and not copies[-1].parent.exists() and other.exists()
 
 
 # --- the monitor ------------------------------------------------------------------------
