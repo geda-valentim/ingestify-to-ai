@@ -1,6 +1,6 @@
 import { formatDistanceToNow } from "date-fns";
 import { Trash2 } from "lucide-react";
-import { apiKeyScopeLabel, isExpired } from "@/lib/api-key-info";
+import { apiKeyScopeLabel, isExpired, isScopeUnreadable } from "@/lib/api-key-info";
 import { parseApiDate } from "@/lib/utils";
 import type { Project } from "@/types/api";
 import type { APIKeyInfo } from "@/types/api-key";
@@ -21,6 +21,7 @@ export function ApiKeyListItem({
   onRevoke: () => void;
   revoking: boolean;
 }) {
+  const unreadable = isScopeUnreadable(apiKey.scope);
   const expired = isExpired(apiKey.expires_at ? parseApiDate(apiKey.expires_at) : null, new Date());
 
   return (
@@ -28,9 +29,19 @@ export function ApiKeyListItem({
       <div className="flex-1 min-w-0 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <p className="min-w-0 break-words font-medium">{apiKey.name}</p>
-          <Badge variant={apiKey.scope ? "secondary" : "outline"} className="min-w-0 break-all">{apiKeyScopeLabel(apiKey.scope)}</Badge>
+          <Badge
+            variant={unreadable ? "destructive" : apiKey.scope ? "secondary" : "outline"}
+            className="min-w-0 break-all"
+          >
+            {apiKeyScopeLabel(apiKey.scope)}
+          </Badge>
           {expired && <Badge variant="destructive">Expired</Badge>}
         </div>
+        {unreadable && (
+          <p className="text-sm text-destructive">
+            The API refuses this key because its access could not be read. Revoke it and create another one.
+          </p>
+        )}
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
           <span>Created {ago(apiKey.created_at)}</span>
           {apiKey.last_used_at && <span>Last used {ago(apiKey.last_used_at)}</span>}
