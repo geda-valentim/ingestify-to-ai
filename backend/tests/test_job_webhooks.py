@@ -32,7 +32,7 @@ from api import webhook_routes
 from shared import webhooks
 from shared.database import get_db
 from shared.models import Job, JobStatus, Page, User
-from workers import sources, tasks, webhook_tasks
+from workers import public_http, tasks, webhook_tasks
 from workers.figure_tasks import STAGE_DESCRIBING
 
 # Shared fixtures and helpers of the purge_source tests (SQLite, fakeredis, fake MinIO)
@@ -392,8 +392,8 @@ def receiver():
 
 @pytest.fixture
 def allow_loopback(monkeypatch):
-    original = sources._is_public_ip
-    monkeypatch.setattr(sources, "_is_public_ip", lambda ip: ip.is_loopback or original(ip))
+    original = public_http.is_public_ip
+    monkeypatch.setattr(public_http, "is_public_ip", lambda ip: ip.is_loopback or original(ip))
 
 
 @pytest.fixture
@@ -527,7 +527,7 @@ def test_a_connection_error_is_retried(delivery):
 ])
 def test_a_host_that_resolves_to_a_private_address_is_refused_without_connecting(
         delivery_base, resolve_to, host, address, error):
-    delivery = delivery_base  # the real _is_public_ip: loopback is private
+    delivery = delivery_base  # the real is_public_ip: loopback is private
     set_job(delivery.Session, callback_url=f"http://{host}:{delivery.receiver.port}/hook")
     resolve_to(address)
 

@@ -91,7 +91,7 @@ def validate_callback_url(url: str) -> str:
     WEBHOOK_ALLOW_HTTP), a host, no credentials, no literal non-public IP, no
     single-label or internal-looking name (redis, minio, *.local...). The names
     that resolve to a private address are refused at delivery
-    (`workers.sources._resolve_public_ips`), when DNS is looked up.
+    (`workers.public_http.resolve_public_ips`), when DNS is looked up.
     """
     url = (url or "").strip()
     if not url:
@@ -118,8 +118,8 @@ def validate_callback_url(url: str) -> str:
     except ValueError:
         literal = None
     if literal is not None:
-        from workers.sources import _is_public_ip
-        if not _is_public_ip(literal):
+        from workers.public_http import is_public_ip
+        if not is_public_ip(literal):
             raise InvalidCallbackUrl("CALLBACK_URL_PRIVATE_ADDRESS")
     else:
         if "." not in host or host == "localhost" or host.endswith(_INTERNAL_SUFFIXES):
