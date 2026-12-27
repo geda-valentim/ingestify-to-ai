@@ -387,7 +387,7 @@ def test_visible_scope_is_model_user_id_equals_me():
     alice = User(id="user-alice")
     for model, perm in ((Job, "jobs.read"), (Project, "projects.read"), (Folder, "folders.read")):
         dep = visible(model, perm)
-        scope = asyncio.run(dep(user=alice))
+        scope = asyncio.run(dep(request=None, user=alice, db=None))
         assert _sql(scope.predicate) == _sql(model.user_id == "user-alice")
         assert (scope.user, scope.permission) == (alice, perm)
 

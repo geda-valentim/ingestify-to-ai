@@ -236,7 +236,7 @@ def test_engine_access_marks_only_routes_still_under_a_0009_guard():
         k for k, decls in routes.items()
         if any(d.kind == "engine_access" for d in decls) and not guards[k] & ENGINE_GUARDS
     )
-    assert not unguarded, f"engine_access() is a marker, not a guard: {unguarded}"
+    assert not unguarded, f"engine_access() only refuses scoped API keys, another guard must decide: {unguarded}"
 
 
 def test_authenticated_is_only_for_self_describing_routes():

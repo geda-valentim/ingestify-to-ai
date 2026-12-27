@@ -352,7 +352,7 @@ def test_scope_predicates_compile_to_the_legacy_filters(mode, model, perm, relat
     import asyncio
 
     me = User(id=ALICE)
-    scope = asyncio.run(visible(model, perm)(user=me))
+    scope = asyncio.run(visible(model, perm)(request=None, user=me, db=None))
     assert _sql(scope.predicate) == _sql(model.user_id == ALICE)
     for other in related:
         assert _sql(scope.of(other)) == _sql(other.user_id == ALICE)

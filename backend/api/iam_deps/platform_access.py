@@ -17,7 +17,7 @@ from api.iam_deps.declaration import (
     request_decider,
     request_principal,
 )
-from shared.auth import get_current_active_user
+from api.iam_deps.key_scope import caller
 from shared.iam import catalog
 from shared.iam.decide import PLATFORM, Decider, Principal, legacy_allows
 from shared.models import User
@@ -57,7 +57,7 @@ def require(permission: str, *, session: bool = False):
     # are blocking DB I/O, so FastAPI runs it in the threadpool.
     def dependency(
         request: Request,
-        user: User = Depends(get_current_active_user),
+        user: User = Depends(caller),
         decider: Decider = Depends(request_decider),
     ) -> User:
         principal = request_principal(request, user)
@@ -95,19 +95,19 @@ def require(permission: str, *, session: bool = False):
 
 
 # ============================================
-# engine_access() — 0009 marker
+# engine_access() — 0009 routes
 # ============================================
 
 def engine_access(note: str = "0009"):
     """
     Marks a 0009 engine/profile/access route in the inventory (0014 §2, §4.7).
 
-    It decides nothing: those routes stay under `access_session` /
-    `require_admin_session` and `shared.access.policy.authorize`, unchanged. The
+    It refuses a scoped API key (spec 0028) and decides nothing else: those routes
+    stay under `access_session` / `require_admin_session` and `shared.access.policy.authorize`, unchanged. The
     coverage test checks that a marked route still has one of those guards.
     """
 
-    def dependency() -> None:
+    async def dependency(_user: User = Depends(caller)) -> None:
         return None
 
     return _declare(dependency, Declaration("engine_access", note), f"engine_access[{note}]")
@@ -150,7 +150,7 @@ def binding_admin(*, write: bool):
 
     def dependency(
         request: Request,
-        user: User = Depends(get_current_active_user),
+        user: User = Depends(caller),
         decider: Decider = Depends(request_decider),
     ) -> BindingAdmin:
         from shared.iam import bindings
@@ -198,7 +198,7 @@ def authenticated():
     and grants nothing, so there is no permission to decide. Returns the user.
     """
 
-    async def dependency(user: User = Depends(get_current_active_user)) -> User:
+    async def dependency(user: User = Depends(caller)) -> User:
         return user
 
     return _declare(dependency, Declaration("authenticated"), "authenticated")
@@ -224,7 +224,8 @@ def platform_view(decider: Decider, principal: Principal, mode: Optional[str] = 
     Never audits: describing a permission is not exercising it (CA8 audits uses).
     """
     mode = mode or _mode()
-    if principal is None or not principal.active:
+    if principal is None or not principal.active or principal.key_scope is not None:
+        # No scope holds a platform permission (spec 0028): `owner=all` stays closed.
         return PlatformView(False, (), frozenset())
     if mode == "enforce":
         return PlatformView(

@@ -54,8 +54,8 @@ from workers.engines.remote import expected_fingerprint as fingerprint_of
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-# 0009 routes: decided by require_admin(_session)/access_session + policy; engine_access only
-# declares them in the IAM inventory (0014 CA1).
+# 0009 routes: decided by require_admin(_session)/access_session + policy; engine_access
+# declares them in the IAM inventory (0014 CA1) and refuses a scoped API key (0028).
 router = APIRouter(prefix="/admin", tags=["Admin - Engines"], dependencies=[Depends(engine_access())],
                    route_class=GuidedRoute)
 

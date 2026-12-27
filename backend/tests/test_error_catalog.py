@@ -37,10 +37,7 @@ SCANNED = [
     "api/access_routes.py",
     "api/access_deps.py",
     "api/iam_routes.py",
-    "api/iam_deps/__init__.py",
-    "api/iam_deps/declaration.py",
-    "api/iam_deps/owned_resources.py",
-    "api/iam_deps/platform_access.py",
+    "api/iam_deps",
     # P-13 slice 1
     "api/deps.py",
     "shared/projects.py",
@@ -118,7 +115,7 @@ def test_api_codes_raised_by_routes_exist_in_the_catalog():
         r"""|\b(?:render|describe)\(\s*["']([A-Z0-9_]+)["']"""
     )
     found = set()
-    for folder in ("api", "shared"):
+    for folder in ("api", "api/iam_deps", "shared"):
         for path in (BACKEND / folder).glob("*.py"):
             found |= {code for groups in pattern.findall(path.read_text()) for code in groups if code}
     assert {"FILE_EMPTY", "FILE_TOO_LARGE", "INVALID_FILE_FORMAT", "PROJECT_LIMIT"} <= found

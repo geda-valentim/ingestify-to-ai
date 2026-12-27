@@ -222,7 +222,7 @@ def _service_tier(request, current_user: User, db: Session, requested, *, wait: 
     try:
         return service_tiers.resolve(
             requested, api_key=getattr(state, "api_key", None), wait=wait is True,
-            allowed=lambda: service_tiers.can_request_priority(db, current_user))
+            allowed=lambda: service_tiers.can_request_priority(db, request_principal(request, current_user)))
     except service_tiers.ServiceTierError as exc:
         raise _coded(exc.status_code, exc.code) from None
 
