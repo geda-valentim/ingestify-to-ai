@@ -122,6 +122,12 @@ Se for gerenciado, siga "Serviços gerenciados: re-registrar".
   docker compose exec worker-media sh -c \
     'celery -A workers.celery_app inspect active -d "ingestify-media@$(hostname)"'
   ```
+
+  A mensagem do download interrompido só volta à fila sozinha depois de 4 h. Um admin pode devolvê-la
+  antes, quando ela aparecer em `GET /admin/broker/unacked` (uns 10 min depois, em duas checagens):
+  `POST /admin/broker/unacked/{delivery_tag}/requeue`. Se o job ainda não falhou, o download recomeça. Um
+  job interrompido depois de guardar o arquivo não se perde: fica em `pending` e retoma quando a mensagem
+  volta, sem baixar de novo.
 - `MEDIA_QUEUE` e `MEDIA_DOWNLOAD_TIMEOUT_SECONDS` precisam ter o mesmo valor na `api` e nele. O tempo vai
   no máximo a 480: acima disso nenhum dos dois sobe. Para mudar um deles, edite o `.env` e siga esta
   ordem, sem juntar os comandos:
