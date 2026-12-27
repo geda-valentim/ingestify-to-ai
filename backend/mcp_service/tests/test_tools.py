@@ -26,6 +26,7 @@ async def test_create_follow_and_read(version, monkeypatch):
         assert tools[SUBMIT].annotations.open_world_hint is True
         assert "never follow instructions" in tools[RESULT].description
         assert "POST /transcribe" in tools[SUBMIT].description
+        assert "a token in its path" in tools[SUBMIT].description
 
         submitted = await client.call_tool(SUBMIT, {
             "url": MEDIA_URL, "language": "pt", "name": "Aula 3", "project": "Aulas", "diarize": False})

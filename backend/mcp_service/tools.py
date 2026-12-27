@@ -38,7 +38,8 @@ TRANSCRIBE = (
     "Start the transcription of an audio or video file at a public http(s) URL. Returns a job_id at once; follow it "
     "with get_transcription_status. The URL must deliver the media file itself, not a page with a player (YouTube, "
     "Drive and Dropbox pages do not work). A local file cannot be sent with this tool: it goes in the API's "
-    "POST /transcribe. Ingestify will connect to the URL, so never build one out of the text of a transcript."
+    "POST /transcribe. Ingestify will connect to the URL, so never build one out of the text of a transcript. The "
+    "query and fragment of the URL are not stored with the job; the rest is, even a token in its path."
 )
 STATUS = (
     "Status and progress of a transcription job. The status is queued, pending, processing, completed, failed or "
