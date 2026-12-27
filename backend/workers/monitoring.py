@@ -31,10 +31,15 @@ settings = get_settings()
 
 
 def _purge_source_if_requested(job_id: str) -> None:
-    """The MAIN job settled: purge_source applies (same hook as the workers; never raises)."""
+    """
+    The MAIN job settled: purge_source applies (same hook as the workers), and the audio
+    original no path was recorded for is deleted. Never raises.
+    """
+    from shared.audio_originals import delete_unrecorded_original
     from shared.job_source import purge_source_if_requested
     from shared.minio_client import get_minio_client
 
+    delete_unrecorded_original(job_id, SessionLocal, get_minio_client)
     purge_source_if_requested(job_id, session_factory=SessionLocal, minio_factory=get_minio_client)
 
 
@@ -88,14 +93,8 @@ def _fail_stuck_job(job_id: str, redis_client) -> bool:
         db.close()
 
     try:
-        redis_client.set_job_status(
-            job_id=job_id,
-            job_type=(job_type or "main").lower(),
-            status="failed",
-            progress=0,
-            error=error_message,
-            completed_at=datetime.utcnow()
-        )
+        redis_client.set_job_status(job_id=job_id, job_type=(job_type or "main").lower(), status="failed", progress=0,
+                                    error=error_message, completed_at=datetime.utcnow())
     except Exception as e:
         logger.error(f"[MONITORING] Failed to update stuck job {job_id} in Redis: {e}")
 

@@ -7,7 +7,7 @@ import functools
 import time
 from fastapi.encoders import jsonable_encoder
 from shared.job_configuration import job_configuration
-from shared import conversion_assets, webhooks
+from shared import audio_originals, conversion_assets, webhooks
 from shared.job_source import (
     DUPLICATE_ALREADY_GONE,
     DUPLICATE_KEPT,
@@ -1961,13 +1961,7 @@ async def delete_job(
         except Exception as e:
             logger.warning(f"Failed to delete the image assets of job {job_id}: {e}")
 
-    # Transcriptions: the stored transcript formats
-    if db_job and db_job.source_type == "audio":
-        try:
-            minio_client = get_minio_client()
-            minio_client.delete_folder(minio_client.bucket_audio, f"transcripts/{job_id}/")
-        except Exception as e:
-            logger.warning(f"Failed to delete audio objects of job {job_id} from MinIO: {e}")
+    is_audio = db_job is not None and db_job.source_type == "audio"  # read while the row exists
 
     if db_job and db_job.source_type == "image":
         try:
@@ -2035,6 +2029,10 @@ async def delete_job(
         logger.info(f"Deleted job {job_id} from Redis")
     except Exception as e:
         logger.warning(f"Failed to delete job {job_id} from Redis: {e}")
+
+    # 4. The audio bucket, by prefix: a worker may have stored the original since the row was read
+    if is_audio:
+        audio_originals.delete_audio_of_deleted_job(job_id, get_minio_client)
 
     return {
         "message": render("JOB_DELETED"),
