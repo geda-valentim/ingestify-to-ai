@@ -214,6 +214,19 @@ def test_an_audio_over_the_limit_fails_the_job_without_a_retry(world, monkeypatc
         assert error["code"] == "AUDIO_DURATION_LIMIT_EXCEEDED" and "30-minute limit" in error["message"]
 
 
+def test_a_download_above_the_size_limit_carries_its_code(world, monkeypatch):
+    from workers.sources import SourceFileTooLarge
+
+    monkeypatch.setattr(tasks, "_resolve_uploaded_file", MagicMock(side_effect=SourceFileTooLarge(1)))
+    world.run()
+
+    with world.Session() as db:
+        job = db.query(Job).filter(Job.id == JOB_ID).first()
+        assert job.status == JobStatus.FAILED
+        error = json.loads(webhooks.build_payload(job, "delivery", "job.failed"))["data"]["error"]
+    assert error["code"] == "FILE_TOO_LARGE" and "1 MB" in error["message"]
+
+
 def test_the_routed_path_settles_a_duration_refusal_terminal(monkeypatch, tmp_path):
     from shared.engines import ledger
     from workers.engines import local

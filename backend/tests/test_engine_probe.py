@@ -4,11 +4,13 @@ fails the job at once, in the dispatcher's probe and in the local worker; a file
 probe cannot measure stays in the backlog.
 """
 
+import json
+
 import pytest
 
 pytest.importorskip("av")
 
-from shared import error_catalog
+from shared import error_catalog, webhooks
 from shared.models import JobStatus
 from tests._engines_world import World
 from workers import tasks
@@ -48,7 +50,10 @@ def test_a_container_no_engine_accepts_fails_the_job_for_good(world, tmp_path, r
     assert (outcome, d.state, d.error_code) == ("failed", "failed", "AUDIO_CONTAINER_UNSUPPORTED")
     job = world.job(d.job_id)
     assert job.status == JobStatus.FAILED
-    assert job.error_message == error_catalog.describe("AUDIO_CONTAINER_UNSUPPORTED")[0]
+    message = error_catalog.describe("AUDIO_CONTAINER_UNSUPPORTED")[0]
+    assert job.error_message == f"AUDIO_CONTAINER_UNSUPPORTED: {message}"
+    assert json.loads(webhooks.build_payload(job, "delivery", "job.failed"))["data"]["error"] == {
+        "code": "AUDIO_CONTAINER_UNSUPPORTED", "message": message}
     # The log names the container found, to tell which ones people do send, and not the file
     [line] = [r.getMessage() for r in caplog.records if "AUDIO_CONTAINER_UNSUPPORTED" in r.getMessage()]
     assert d.job_id in line and "(concat)" in line and path.name not in line
@@ -91,7 +96,7 @@ def test_the_local_worker_fails_the_job_without_a_retry(world, local_worker, cap
     outcome = tasks.process_conversion.run(job_id=job_id, source_type="file", source=str(path),
                                            options={"is_audio": True})
 
-    message = error_catalog.describe("AUDIO_CONTAINER_UNSUPPORTED")[0]
+    message = "AUDIO_CONTAINER_UNSUPPORTED: " + error_catalog.describe("AUDIO_CONTAINER_UNSUPPORTED")[0]
     assert (outcome["status"], outcome["error"]) == ("failed", message)
     assert (world.job(job_id).status, world.job(job_id).error_message) == (JobStatus.FAILED, message)
     assert any("AUDIO_CONTAINER_UNSUPPORTED" in line and "(concat)" in line and path.name not in line

@@ -851,7 +851,7 @@ def test_a_provider_file_over_the_limit_fails_once_without_retry_and_cleans_up(w
     result = tasks.process_conversion.run(**kwargs)
 
     assert result["status"] == "failed"
-    assert result["error"] == "The file is too large. Maximum size: 1 MB."
+    assert result["error"] == "FILE_TOO_LARGE: The file is too large. Maximum size: 1 MB."
     with world.Session() as db:
         job = db.get(Job, job_id)
         assert job.status == JobStatus.FAILED and job.error_message == result["error"]

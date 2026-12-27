@@ -63,7 +63,8 @@ def probe(dispatch_id: int, *, session_factory=None, celery=None, redis_client=N
         except MediaContainerUnsupported as refused:
             # No engine takes it, local or remote: failing here beats waiting for one
             logger.warning(f"[MAIN JOB {d.job_id}] {refused}")  # names the container found, never the file
-            return _fail(db, d, refused.code, error_catalog.describe(refused.code)[0], redis_client)
+            return _fail(db, d, refused.code, f"{refused.code}: {error_catalog.describe(refused.code)[0]}",
+                         redis_client)
         media = Decimal(str(round(seconds, 3))) if seconds is not None else None
         route = routing.load_route(db, d.feature)
         now = datetime.utcnow()

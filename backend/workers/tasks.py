@@ -993,7 +993,7 @@ def process_conversion(
         logger.warning(f"[MAIN JOB {job_id}] {exc}")
         from shared import error_catalog
 
-        error_msg = error_catalog.render("FILE_TOO_LARGE", max_size_mb=exc.max_mb)
+        error_msg = "FILE_TOO_LARGE: " + error_catalog.render("FILE_TOO_LARGE", max_size_mb=exc.max_mb)
         strict = _strict_audio_task(options)
         try:
             if strict:
