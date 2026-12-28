@@ -1305,7 +1305,7 @@ async def convert_document(
     callback_url = _checked_callback_url(callback_url)
     tier = _service_tier(request, current_user, db, service_tier)
 
-    known_media = media_input_kind(file.filename, file.content_type) if file else None
+    known_media = media_input_kind(sanitize_upload_filename(file.filename), file.content_type) if file else None
     image_mode, page_images = _image_options(image_mode, page_images)
     describe_images, ocr_images = _figure_options(describe_images, ocr_images)
     image_options = conversion_assets.requested_options(image_mode, page_images, describe_images, ocr_images)

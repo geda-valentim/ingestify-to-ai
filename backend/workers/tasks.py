@@ -839,9 +839,9 @@ def process_conversion(
         if not (is_audio or file_ext in audio_extensions or is_media_filename(file_path.name)) and options.get('diarization_explicit'):
             raise ValueError('DIARIZATION_MEDIA_REQUIRED')
         if is_audio or file_ext in audio_extensions or is_media_filename(file_path.name):
-            # With a transcription route, audio that only revealed itself here (URL,
-            # Drive, Dropbox, or a route created after the upload) joins the backlog
-            # instead of transcribing in this worker. No route: nothing changes.
+            transcription_language.language_of(options)  # refused before it waits for an engine
+            # With a transcription route, audio that only revealed itself here (URL, Drive, Dropbox, or
+            # a route created after the upload) joins the backlog instead. No route: nothing changes.
             diverted, file_path = _divert_audio_to_backlog(job_id, file_path, options, redis_client)
             if diverted:
                 return {"job_id": job_id, "status": "queued"}
@@ -993,7 +993,7 @@ def process_conversion(
         logger.warning(f"[MAIN JOB {job_id}] {exc}")
         from shared import error_catalog
 
-        error_msg = error_catalog.render("FILE_TOO_LARGE", max_size_mb=exc.max_mb)
+        error_msg = "FILE_TOO_LARGE: " + error_catalog.render("FILE_TOO_LARGE", max_size_mb=exc.max_mb)
         strict = _strict_audio_task(options)
         try:
             if strict:
@@ -1016,8 +1016,8 @@ def process_conversion(
 
     except Exception as exc:
         if _is_duration_limit(exc):
-            # Coded rejection, never retried: the same file is as long the next time
-            error_msg = _audio_refusal_message(exc)
+            # Never retried: the same file is as long the next time. Stored as a routed refusal is
+            error_msg = f"{exc.code}: {_audio_refusal_message(exc)}"
             logger.warning(f"[MAIN JOB {job_id}] {exc}")
             if _strict_audio_task(options):
                 changed = _fail_transcription_attempt(job_id, options, redis_client, error_msg, retry=False)

@@ -1,18 +1,24 @@
 """The language of a transcription: checked where a request enters and again where a worker takes the job."""
+import json
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
 
 from api import live_routes
+from shared import webhooks
 from shared.error_catalog import describe, render
-from shared.models import Engine, EngineFeatureState, EngineUsage, Job, JobStatus
+from shared.engines import ledger
+from shared.models import Engine, EngineFeatureState, EngineUsage, Job, JobDispatch, JobStatus, Project
 from shared.transcription_language import LANGUAGES, REFUSED, TranscriptionLanguageInvalid, language_of, normalized
 from tests._fake_modal import response_for
-from tests.test_remote_engine import MODAL, TOKEN_ID, place_remote, run, world  # noqa: F401  (fixture)
+from tests.test_remote_engine import MODAL, TOKEN_ID, TOKEN_SECRET, place_remote, run, world  # noqa: F401  (fixture)
 from tests.test_upload_projects import db, env, jwt  # noqa: F401  (fixtures)
 from workers import tasks
 from workers.audio import factory
 from workers.engines import pipeline, remote
+from workers.engines.adapters.modal import ModalAdapter
+from workers.engines.modal_apps import protocol
 
 CODE = "AUDIO_LANGUAGE_INVALID"
 ENDPOINTS = ["/upload", "/transcribe", "/convert"]
@@ -62,6 +68,7 @@ def refused(env, response):  # noqa: F811
     assert response.status_code == 422, response.text
     assert response.json()["detail"] == {"code": CODE, "message": render(CODE)}
     assert env.db.query(Job).count() == 0 and env.enqueued == []
+    assert env.db.query(Project).count() == 0 and [p for p in env.tmp.rglob("*") if p.is_file()] == []
 
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
@@ -70,9 +77,15 @@ def test_a_route_refuses_an_unknown_language_before_creating_anything(env, endpo
     refused(env, post(env, endpoint, language=value))
 
 
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+def test_the_kind_is_read_from_the_name_that_is_stored(env, endpoint):  # noqa: F811
+    refused(env, post(env, endpoint, "aula.mp3 ", b"ID3", "application/octet-stream", language="klingon"))
+
+
 @pytest.mark.parametrize("endpoint", ["/upload", "/convert"])
-def test_a_document_ignores_the_language(env, endpoint):  # noqa: F811
-    response = post(env, endpoint, "notes.pdf", b"%PDF-test", "application/pdf", language="pt-BR")
+@pytest.mark.parametrize("name", ["notes.pdf", "notes.pdf "])
+def test_a_document_ignores_the_language(env, endpoint, name):  # noqa: F811
+    response = post(env, endpoint, name, b"%PDF-test", "application/octet-stream", language="pt-BR")
     assert response.status_code == 200, response.text
     assert env.db.get(Job, response.json()["job_id"]).transcription_profile is None
     assert "language" not in (env.enqueued[-1]["options"] or {})
@@ -89,6 +102,16 @@ def test_a_source_of_unknown_kind_is_accepted_without_the_value(env, caplog, sou
     assert env.enqueued[-1]["options"].get("language") == stored
     everywhere = response.text + str(job.transcription_profile) + str(env.enqueued) + caplog.text
     assert "klingon" not in everywhere
+
+
+@pytest.mark.parametrize("endpoint", ["/upload", "/convert"])
+def test_a_file_of_unknown_kind_is_accepted_without_the_value(env, caplog, endpoint):  # noqa: F811
+    response = post(env, endpoint, "recording.bin", b"\0" * 16, "application/octet-stream", language="klingon")
+    assert response.status_code == 200, response.text
+    job = env.db.get(Job, response.json()["job_id"])
+    assert job.transcription_profile["language"] == REFUSED
+    assert env.enqueued[-1]["options"]["language"] == REFUSED
+    assert "klingon" not in response.text + str(job.transcription_profile) + str(env.enqueued) + caplog.text
 
 
 @pytest.mark.parametrize("endpoint", ENDPOINTS)
@@ -145,6 +168,8 @@ def failed_for_good(world, item, job_id):  # noqa: F811
     job = world.job(job_id)
     assert job.status == JobStatus.FAILED and describe(CODE)[0] in job.error_message
     assert "xx" not in job.error_message
+    error = json.loads(webhooks.build_payload(job, "delivery", "job.failed"))["data"]["error"]
+    assert error == {"code": CODE, "message": describe(CODE)[0]}
     if item is not None:
         assert world.item(item).state == "failed"
         with world.Session() as db_:
@@ -215,6 +240,29 @@ def test_a_queued_job_on_a_remote_engine_sends_nothing_and_leaves_it_as_it_was(w
     assert sent == [] and engine_states(world) == before
 
 
+def test_a_resumed_remote_call_is_refused_and_nothing_is_sent_again(world):  # noqa: F811
+    item, usage_id = place_remote(world)
+    job_id = queued_with(world, item, "faster-whisper", "profile")
+    account = world.fake.account(TOKEN_ID)
+    # A worker without the check sent the call, recorded it and died
+    ledger.claim_remote(usage_id, "dead:1", "attempt-x", lambda db, u, e: None, session_factory=world.Session)
+    adapter = ModalAdapter({"slug": "modal_1"}, {"token_id": TOKEN_ID, "token_secret": TOKEN_SECRET},
+                           modal_module=world.fake, clock=world.clock)
+    call = adapter._runner().transcribe.spawn(protocol.build_request(
+        attempt_key="attempt-x", media=b"ID3", suffix=".mp3", options={}, deadline_unix=world.clock.now + 600))
+    spawned = datetime.utcnow() - timedelta(minutes=5)
+    ledger.record_call(usage_id, "dead:1", call.object_id, spawned, spawned + timedelta(minutes=30),
+                       session_factory=world.Session)
+    with world.Session() as db_:
+        db_.get(EngineUsage, usage_id).heartbeat_at = datetime.utcnow() - timedelta(minutes=3)
+        db_.commit()
+    assert run(world, usage_id) == f"failed:{CODE}"
+    assert len(account.spawned) == 1
+    job = world.job(job_id)
+    assert job.status == JobStatus.FAILED and job.error_message == f"{CODE}: {describe(CODE)[0]}"
+    assert world.item(item).state == "failed" and world.item(item).job_failures == 0
+
+
 def downloads(monkeypatch, name, data):
     class Handler:
         async def download(self, source, temp_path, auth_token=None):
@@ -233,6 +281,22 @@ def test_a_downloaded_recording_with_a_refused_language_fails_before_the_engine(
     assert result["status"] == "failed"
     failed_for_good(world, None, job_id)
     assert engine_states(world) == before
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_downloaded_recording_with_a_refused_language_never_joins_the_backlog(  # noqa: F811
+        world, no_engine, monkeypatch, provider):
+    """With a route it would wait for an engine, and hold budget, only to be refused"""
+    downloads(monkeypatch, "episode.mp3", b"ID3" + b"\0" * 64)
+    world.set_route(["eng-local"])
+    world.dispatcher_alive()
+    job_id = world.add_job()
+    result = tasks.process_conversion.run(job_id=job_id, source_type="url", source="https://example.com/a",
+                                          options={"language": REFUSED, "transcriber_provider": provider})
+    assert result["status"] == "failed"
+    failed_for_good(world, None, job_id)
+    with world.Session() as db_:
+        assert db_.query(JobDispatch).count() == 0 and db_.query(EngineUsage).count() == 0
 
 
 def test_a_downloaded_document_converts_whatever_the_language(world, no_engine, monkeypatch):  # noqa: F811

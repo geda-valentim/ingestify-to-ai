@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from shared import webhooks
 from shared.database import Base
 from shared.models import Job, JobStatus, User
 from shared.redis_client import RedisClient
@@ -209,6 +210,21 @@ def test_an_audio_over_the_limit_fails_the_job_without_a_retry(world, monkeypatc
         job = db.query(Job).filter(Job.id == JOB_ID).first()
         assert job.status == JobStatus.FAILED
         assert "30-minute limit" in job.error_message  # the limit of the exception, in minutes
+        error = json.loads(webhooks.build_payload(job, "delivery", "job.failed"))["data"]["error"]
+        assert error["code"] == "AUDIO_DURATION_LIMIT_EXCEEDED" and "30-minute limit" in error["message"]
+
+
+def test_a_download_above_the_size_limit_carries_its_code(world, monkeypatch):
+    from workers.sources import SourceFileTooLarge
+
+    monkeypatch.setattr(tasks, "_resolve_uploaded_file", MagicMock(side_effect=SourceFileTooLarge(1)))
+    world.run()
+
+    with world.Session() as db:
+        job = db.query(Job).filter(Job.id == JOB_ID).first()
+        assert job.status == JobStatus.FAILED
+        error = json.loads(webhooks.build_payload(job, "delivery", "job.failed"))["data"]["error"]
+    assert error["code"] == "FILE_TOO_LARGE" and "1 MB" in error["message"]
 
 
 def test_the_routed_path_settles_a_duration_refusal_terminal(monkeypatch, tmp_path):
