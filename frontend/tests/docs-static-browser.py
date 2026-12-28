@@ -128,6 +128,8 @@ async def main():
                 for term in ('Full Analysis','mode=full','Idempotency-Key','full_options.queries','full_options.regions','full_options.deadline_seconds','partition_values','cancel_requested','generation_metadata','analysis_modes','full_profile','full_limits','?format=json','partial','409','410','504'):
                     assert term in text, (path,term)
                 assert 'import base64' in text and '"mode": "full"' in text, path
+            if path.endswith('/mcp'):
+                assert 'claude mcp add --transport http' in text and '/api-keys' in article.main_links, path
             if path.endswith('/results'):
                 assert 'WEBVTT' in text and 'application/json' in text
         print('Three documentation audiences, bilingual platform guides, real screen actions and reciprocal API links passed.', flush=True)
@@ -145,6 +147,9 @@ async def main():
         assert 'text/plain' in llms.headers['content-type']
         assert '/openapi.json' in await llms.text() and '/docs/datalakes' in await llms.text()
         page = await nojs.new_page()
+        for path in ('/docs/mcp','/pt/docs/mcp'):
+            await page.goto(URL+path,wait_until='load')
+            assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth'), path
         await page.goto(URL+'/docs/transcription',wait_until='load')
         assert await page.locator('#docs-content h1').is_visible()
         assert await page.locator('[data-docs-code-examples] pre').filter(has_text='import requests').is_visible()

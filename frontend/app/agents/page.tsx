@@ -14,6 +14,7 @@ import { Brand } from "@/components/brand";
 import { PublicHeader } from "@/components/public-header";
 import { GITHUB } from "@/components/landing/content";
 import { DOCS_ORIGIN } from "../docs/config";
+import { AgentsFaq } from "./faq";
 import { AgentWorkflow } from "./workflow";
 import styles from "./agents.module.css";
 
@@ -76,29 +77,6 @@ const tools = [
   ],
   ["Search indexed content", "GET /search?query=…", "/api/openapi.json"],
 ];
-const faq = [
-  [
-    "How does my agent connect?",
-    "Define HTTP tools in your agent application that call the Ingestify API using X-API-Key. Upload files from your application, retain the returned job ID, check status and retrieve results. The agent framework and reasoning model remain your choice.",
-  ],
-  [
-    "Can I use MCP?",
-    "You can wrap the HTTP API in your own MCP adapter. A native Ingestify MCP server is not included today. The same ingest, status, read and search operations are the foundation for that integration.",
-  ],
-  [
-    "Does a project-bound API key isolate an agent?",
-    "A bound key supplies a default project for uploads. Access still follows the user account’s permissions; project binding is not a separate authorization boundary. Design agent access around those account permissions.",
-  ],
-  [
-    "Is this a vector database or a complete RAG system?",
-    "Ingestify prepares source data and exposes conversion results, metadata and search over indexed content. Your downstream application handles chunking, embeddings, retrieval strategy and agent reasoning.",
-  ],
-  [
-    "Can the data stay on infrastructure I control?",
-    "You can self-host Ingestify and run local workers. Configure processing routes and storage destinations appropriate for your deployment; data sent to an external provider follows the route you enable.",
-  ],
-];
-
 export default function AgentsPage() {
   return (
     <div className={styles.page} lang="en">
@@ -367,27 +345,7 @@ export default function AgentsPage() {
             </a>
           </div>
         </section>
-        <section className={`${styles.section} ${styles.faq}`}>
-          <div>
-            <span className={styles.eyebrow}>BEFORE YOU BUILD</span>
-            <h2>
-              A few practical
-              <br />
-              <span>answers.</span>
-            </h2>
-          </div>
-          <div>
-            {faq.map(([question, answer]) => (
-              <details key={question}>
-                <summary>
-                  {question}
-                  <span aria-hidden="true">+</span>
-                </summary>
-                <p>{answer}</p>
-              </details>
-            ))}
-          </div>
-        </section>
+        <AgentsFaq />
         <section className={`${styles.section} ${styles.final}`}>
           <span className={styles.eyebrow}>
             START WITH ONE FILE. BUILD FROM THERE.

@@ -2,28 +2,11 @@
 process.env.TZ = "America/Sao_Paulo";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const Module = require("node:module");
 const path = require("node:path");
-const ts = require("typescript");
+const { render } = require("./render-components.cjs");
 
-// The API keys components, rendered to HTML with the real code behind them ("@/" is the app root).
+// The API keys components, rendered to HTML with the real code behind them.
 const root = path.join(__dirname, "..");
-const resolve = Module._resolveFilename;
-Module._resolveFilename = function (request, ...rest) {
-  return resolve.call(this, request.startsWith("@/") ? path.join(root, request.slice(2)) : request, ...rest);
-};
-for (const extension of [".ts", ".tsx"]) {
-  require.extensions[extension] = (module, file) => {
-    const { outputText } = ts.transpileModule(fs.readFileSync(file, "utf8"), {
-      fileName: file,
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-    });
-    module._compile(outputText, file);
-  };
-}
-const { createElement: h } = require("react");
-const { renderToStaticMarkup } = require("react-dom/server");
-const { QueryClient, QueryClientProvider } = require("@tanstack/react-query");
 const { CreateApiKeyForm } = require("@/components/api-keys/create-api-key-form");
 const { CreatedApiKey } = require("@/components/api-keys/created-api-key");
 const { ApiKeyListItem } = require("@/components/api-keys/api-key-list-item");
@@ -31,9 +14,6 @@ const { EMPTY_API_KEY_DRAFT } = require("@/lib/api-key-create");
 const { apiKeyCountLabel, apiKeyScopeLabel, isExpired } = require("@/lib/api-key-info");
 
 const noop = () => {};
-const client = new QueryClient();
-const render = (type, props) =>
-  renderToStaticMarkup(h(QueryClientProvider, { client }, h(type, props))).replaceAll("&#x27;", "'");
 const form = (draft, props = {}) => render(CreateApiKeyForm, {
   draft: { ...EMPTY_API_KEY_DRAFT, name: "ci", ...draft },
   onChange: noop, projects: [], pending: false, error: null, onSubmit: noop, onCancel: noop, ...props,
@@ -83,6 +63,18 @@ assert.match(form({}, { error: "Nope" }), />Cancel<\/button><\/div><p role="aler
 // Created: a key the API did not limit says so
 const created = (scopeIgnored) => render(CreatedApiKey, { apiKey: "sk", scopeIgnored, onDismiss: noop });
 assert.doesNotMatch(created(false), /full access/);
+// The MCP command goes only with a key the MCP server accepts
+const connect = (scope) => render(CreatedApiKey, { apiKey: "sk-1", scope, scopeIgnored: false, onDismiss: noop });
+process.env.NEXT_PUBLIC_API_URL = "https://files.example.com/api";
+assert.match(connect("transcription"),
+  /claude mcp add [^<]* https:\/\/files\.example\.com\/api\/mcp --header &quot;X-API-Key: sk-1&quot;<.*href="\/docs\/mcp"/);
+for (const scope of [undefined, null, "search"]) assert.doesNotMatch(connect(scope), /mcp/i);
+// and only to this installation: never a real key in a command for another host
+for (const url of ["", "http://files.example.com:8000"]) {
+  process.env.NEXT_PUBLIC_API_URL = url;
+  assert.doesNotMatch(connect("transcription"), /claude mcp add|ingestify\.ai/);
+  assert.match(connect("transcription"), /href="\/docs\/mcp"/);
+}
 assert.match(created(true), /role="alert".*created it with full access/);
 
 // List: scope badge and lifetime
@@ -117,6 +109,7 @@ assert.equal(apiKeyCountLabel([key({ scope: "unknown", expires_at: "2026-01-09T2
 // Page wiring that only the browser runs
 const page = fs.readFileSync(path.join(root, "app/api-keys/page.tsx"), "utf8");
 assert.match(page, /isScopeIgnored\(request\.scope, data\)/);
+assert.match(page, /[{,] scope: data\.scope,/, "the connection command follows the scope the API confirmed");
 assert.match(page, /\n\s*setDraft\(EMPTY_API_KEY_DRAFT\);/);
 assert.match(page, /if \(createMutation\.isError\) createMutation\.reset\(\);/);
 assert.match(page, /if \(!projectFound\) clearCreateError\(\);/);
